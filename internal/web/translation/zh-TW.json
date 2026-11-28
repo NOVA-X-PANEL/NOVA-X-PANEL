@@ -729,6 +729,7 @@
           "custom": "自訂"
         },
         "autoFill": "自動填入",
+        "presets": "Presets",
         "xdrive": {
           "service": "儲存服務",
           "serviceLocal": "本機資料夾",
@@ -2231,7 +2232,10 @@
         "disableCookiesHint": "永不傳送 cookie reply——消除一個 DPI 指紋，但會削弱抗洪泛能力。",
         "listenPort": "Listen Port (optional)",
         "listenPortHint": "Fixed local UDP source port. Leave 0 to pick one automatically.",
-        "outboundObfuscationHint": "Must exactly match the server side parameters."
+        "outboundObfuscationHint": "Must exactly match the server side parameters.",
+        "kernelMode": "Kernel mode",
+        "kernelModeHint": "Serve this inbound with the kernel AmneziaWG module instead of the userspace implementation. The host must have the kernel module and awg tools installed.",
+        "kernelUnavailable": "Kernel AmneziaWG is not available on this host."
       },
       "tuic": {
         "congestionControl": "壅塞控制演算法",

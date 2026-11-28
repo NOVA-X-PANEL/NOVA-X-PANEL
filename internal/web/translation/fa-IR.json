@@ -734,6 +734,7 @@
           "custom": "سفارشی"
         },
         "autoFill": "تکمیل خودکار",
+        "presets": "Presets",
         "xdrive": {
           "service": "سرویس ذخیره‌سازی",
           "serviceLocal": "پوشهٔ محلی",
@@ -2236,7 +2237,10 @@
         "disableCookiesHint": "هرگز پاسخ کوکی ارسال نشود — اثر انگشت DPI را حذف می‌کند اما دفاع در برابر سیل‌آسا را ضعیف می‌کند.",
         "listenPort": "Listen Port (optional)",
         "listenPortHint": "Fixed local UDP source port. Leave 0 to pick one automatically.",
-        "outboundObfuscationHint": "Must exactly match the server side parameters."
+        "outboundObfuscationHint": "Must exactly match the server side parameters.",
+        "kernelMode": "Kernel mode",
+        "kernelModeHint": "Serve this inbound with the kernel AmneziaWG module instead of the userspace implementation. The host must have the kernel module and awg tools installed.",
+        "kernelUnavailable": "Kernel AmneziaWG is not available on this host."
       },
       "tuic": {
         "congestionControl": "کنترل ازدحام",

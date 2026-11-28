@@ -729,6 +729,7 @@
           "custom": "Tùy chỉnh"
         },
         "autoFill": "Tự động điền",
+        "presets": "Presets",
         "xdrive": {
           "service": "Dịch vụ lưu trữ",
           "serviceLocal": "Thư mục cục bộ",
@@ -2231,7 +2232,10 @@
         "disableCookiesHint": "Không bao giờ gửi cookie reply — xóa một dấu vết DPI nhưng làm yếu khả năng chống flood.",
         "listenPort": "Listen Port (optional)",
         "listenPortHint": "Fixed local UDP source port. Leave 0 to pick one automatically.",
-        "outboundObfuscationHint": "Must exactly match the server side parameters."
+        "outboundObfuscationHint": "Must exactly match the server side parameters.",
+        "kernelMode": "Kernel mode",
+        "kernelModeHint": "Serve this inbound with the kernel AmneziaWG module instead of the userspace implementation. The host must have the kernel module and awg tools installed.",
+        "kernelUnavailable": "Kernel AmneziaWG is not available on this host."
       },
       "tuic": {
         "congestionControl": "Kiểm soát tắc nghẽn",

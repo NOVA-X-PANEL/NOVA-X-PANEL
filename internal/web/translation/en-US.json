@@ -510,6 +510,7 @@
       },
       "form": {
         "autoFill": "Auto Fill",
+        "presets": "Presets",
         "moveUp": "Move up",
         "moveDown": "Move down",
         "addAll": "Add all",
@@ -2354,7 +2355,10 @@
         "disableCookiesHint": "Never send cookie replies — removes a DPI fingerprint; weakens flood mitigation.",
         "listenPort": "Listen Port (optional)",
         "listenPortHint": "Fixed local UDP source port. Leave 0 to pick one automatically.",
-        "outboundObfuscationHint": "Must exactly match the server side parameters."
+        "outboundObfuscationHint": "Must exactly match the server side parameters.",
+        "kernelMode": "Kernel mode",
+        "kernelModeHint": "Serve this inbound with the kernel AmneziaWG module instead of the userspace implementation. The host must have the kernel module and awg tools installed.",
+        "kernelUnavailable": "Kernel AmneziaWG is not available on this host."
       },
       "tuic": {
         "congestionControl": "Congestion Control",

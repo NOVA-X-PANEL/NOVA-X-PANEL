@@ -505,6 +505,7 @@
       },
       "form": {
         "autoFill": "Автозаполнение",
+        "presets": "Presets",
         "echSockopt": "ECH Sockopt",
         "echSockoptTip": "Параметры сокета для соединения, через которое Xray получает список конфигураций ECH (например, можно направить запрос через исходящее dialerProxy). Оставьте отключённым для значений по умолчанию.",
         "curvePreferences": "Предпочтения кривых",
@@ -2231,7 +2232,10 @@
         "disableCookiesHint": "Не отправлять cookie reply — убирает сигнатуру для DPI, но ослабляет защиту от флуда.",
         "listenPort": "Listen Port (optional)",
         "listenPortHint": "Fixed local UDP source port. Leave 0 to pick one automatically.",
-        "outboundObfuscationHint": "Must exactly match the server side parameters."
+        "outboundObfuscationHint": "Must exactly match the server side parameters.",
+        "kernelMode": "Kernel mode",
+        "kernelModeHint": "Serve this inbound with the kernel AmneziaWG module instead of the userspace implementation. The host must have the kernel module and awg tools installed.",
+        "kernelUnavailable": "Kernel AmneziaWG is not available on this host."
       },
       "tuic": {
         "congestionControl": "Контроль перегрузок",

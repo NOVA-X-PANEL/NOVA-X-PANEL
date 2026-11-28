@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
@@ -64,6 +65,12 @@ func (a *InboundController) broadcastInboundsUpdate(userId int) {
 	websocket.BroadcastInbounds(inbounds)
 }
 
+// getAmneziaWGKernelReadiness reports whether this host can run an AmneziaWG
+// inbound on the kernel module, so the form can disable the toggle and say why.
+func (a *InboundController) getAmneziaWGKernelReadiness(c *gin.Context) {
+	jsonObj(c, amneziawgkern.HostReadiness(), nil)
+}
+
 // inboundServiceFor tells the service whether this request is a master's
 // node-sync push, so the node stores the row instead of re-judging it.
 func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundService {
@@ -90,6 +97,7 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 		panelPermissionRequirement{Section: "inbounds", Permission: "view"},
 		panelPermissionRequirement{Section: "inbounds", Permission: "viewSimple"},
 	), a.getInboundOptions)
+	g.GET("/amneziawgKernelReadiness", requirePanelPermission("inbounds", "view"), a.getAmneziaWGKernelReadiness)
 	g.GET("/allLinks", requirePanelPermission("inbounds", "update"), a.getAllInboundLinks)
 	g.GET("/get/:id", requirePanelPermission("inbounds", "update"), a.getInbound)
 	g.GET("/:id/fallbacks", requirePanelPermission("inbounds", "view"), a.getFallbacks)

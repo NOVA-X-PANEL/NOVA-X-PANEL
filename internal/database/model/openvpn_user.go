@@ -12,6 +12,7 @@ type OpenVPNUser struct {
 	LimitIP    int    `json:"limitIp" gorm:"default:0"`    // 0 means unlimited; >0 max concurrent IPs
 	Up           int64  `json:"up" gorm:"default:0"`         // cumulative bytes uploaded
 	Down         int64  `json:"down" gorm:"default:0"`       // cumulative bytes downloaded
+	CombinedBlock bool  `json:"combinedBlock" gorm:"column:combined_block;default:false"` // set by the shared-quota job when the cross-module total for this SubId is exhausted/expired
 	OwnerAdminId int    `json:"ownerAdminId" gorm:"column:owner_admin_id;default:0;index"`
 	SubId        string `json:"subId" gorm:"column:sub_id;default:'';index"`
 	Email        string `json:"email" gorm:"column:email;default:'';index"`

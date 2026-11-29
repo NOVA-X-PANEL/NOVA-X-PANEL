@@ -252,6 +252,14 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	openvpn := api.Group("/openvpn")
 	NewOpenVPNController(openvpn)
 
+	// OpenConnect / Cisco AnyConnect Management (NOVA X PANEL)
+	openconnect := api.Group("/openconnect")
+	NewOpenConnectController(openconnect)
+
+	// L2TP/IPsec Management (NOVA X PANEL)
+	l2tp := api.Group("/l2tp")
+	NewL2TPController(l2tp)
+
 	// Extra routes
 	api.POST("/backuptotgbot", requireOwnerRole(), a.BackuptoTgbot)
 }

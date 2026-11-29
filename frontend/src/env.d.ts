@@ -30,6 +30,37 @@ interface SubPageData {
     password?: string;
     downloadUrl?: string;
   } | null;
+  openconnect?: {
+    enabled?: boolean;
+    name?: string;
+    password?: string;
+    server?: string;
+    port?: number;
+    certPin?: string;
+    url?: string;
+  } | null;
+  l2tp?: {
+    enabled?: boolean;
+    name?: string;
+    password?: string;
+    server?: string;
+    psk?: string;
+    mobileconfigUrl?: string;
+    ikev2?: {
+      server?: string;
+      username?: string;
+      password?: string;
+      remoteId?: string;
+    };
+  } | null;
+  plan?: {
+    used?: number;
+    up?: number;
+    down?: number;
+    limit?: number;
+    expiry?: number;
+    combined?: boolean;
+  } | null;
 }
 
 interface Window {

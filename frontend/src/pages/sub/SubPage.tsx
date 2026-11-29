@@ -32,6 +32,8 @@ const subSupportUrl = subData.subSupportUrl || '';
 const updateHours = Number(subData.subUpdates || 0);
 const announce = subData.announce || '';
 const openvpn = subData.openvpn || null;
+const openconnect = subData.openconnect || null;
+const l2tp = subData.l2tp || null;
 const links: string[] = Array.isArray(subData.links) ? subData.links : [];
 const linkEmails: string[] = Array.isArray(subData.emails) ? subData.emails : [];
 const totalByte = Number(subData.totalByte || 0);
@@ -104,7 +106,7 @@ export default function SubPage() {
 
   const tabs = useMemo(() => {
     const items: NonNullable<TabsProps['items']> = [];
-    if (subUrl || subJsonUrl || subClashUrl || openvpn?.enabled) {
+    if (subUrl || subJsonUrl || subClashUrl || openvpn?.enabled || openconnect?.enabled || l2tp?.enabled) {
       items.push({
         key: 'subscription',
         icon: <LinkOutlined />,
@@ -115,6 +117,8 @@ export default function SubPage() {
             subJsonUrl={subJsonUrl}
             subClashUrl={subClashUrl}
             openvpn={openvpn}
+            openconnect={openconnect}
+            l2tp={l2tp}
             onCopy={copy}
           />
         ),

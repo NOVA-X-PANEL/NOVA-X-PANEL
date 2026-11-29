@@ -12,6 +12,8 @@ const GroupsPage = lazy(() => import('@/pages/groups/GroupsPage'));
 const NodesPage = lazy(() => import('@/pages/nodes/NodesPage'));
 const HashemPage = lazy(() => import('@/pages/hashem/HashemPage'));
 const OpenVPNPage = lazy(() => import('@/pages/openvpn/OpenVPNPage'));
+const OpenConnectPage = lazy(() => import('@/pages/openconnect/OpenConnectPage'));
+const L2tpPage = lazy(() => import('@/pages/l2tp/L2tpPage'));
 const TelegramShopPage = lazy(() => import('@/pages/telegram-shop/TelegramShopPage'));
 const AdminsPage = lazy(() => import('@/pages/admins/AdminsPage'));
 const AdminRolesPage = lazy(() => import('@/pages/admin-roles/AdminRolesPage'));
@@ -61,6 +63,8 @@ const routes: RouteObject[] = [
       { path: 'tunnel', element: <Navigate to="/nova-tunnel" replace /> },
       { path: 'hashem', element: <Navigate to="/nova-tunnel" replace /> },
       { path: 'openvpn', element: withSuspense(<OpenVPNPage />) },
+      { path: 'openconnect', element: withSuspense(<OpenConnectPage />) },
+      { path: 'l2tp', element: withSuspense(<L2tpPage />) },
       { path: 'telegram-shop', element: withSuspense(<TelegramShopPage />) },
       { path: 'admins', element: withSuspense(<AdminsPage />) },
       { path: 'my-api', element: withSuspense(<MyApiPage />) },

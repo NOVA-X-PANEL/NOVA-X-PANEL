@@ -411,6 +411,9 @@ const (
 	cadenceAmneziaWG     = "@every 10s"
 	cadenceTuic          = "@every 10s"
 	cadenceOpenVPN       = "@every 10s"
+	cadenceOpenConnect   = "@every 10s"
+	cadenceL2TP          = "@every 10s"
+	cadenceSharedQuota   = "@every 30s"
 	cadenceClientIPScan  = "@every 10s"
 	cadenceNodeHeartbeat = "@every 5s"
 	cadenceNodeTraffic   = "@every 5s"
@@ -464,6 +467,20 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	ovpnJob := job.NewOpenVPNJob()
 	_, _ = s.cron.AddJob(cadenceOpenVPN, ovpnJob)
 	go ovpnJob.Run()
+
+	// OpenConnect (ocserv) accounting + enforcement
+	ocJob := job.NewOpenConnectJob()
+	_, _ = s.cron.AddJob(cadenceOpenConnect, ocJob)
+	go ocJob.Run()
+
+	// L2TP/IPsec accounting + enforcement
+	l2tpJob := job.NewL2TPJob()
+	_, _ = s.cron.AddJob(cadenceL2TP, l2tpJob)
+	go l2tpJob.Run()
+
+	// Combined cross-module quota enforcement (runs after the module jobs
+	// have folded their latest deltas; cadence documented in the service).
+	_, _ = s.cron.AddJob(cadenceSharedQuota, job.NewSharedQuotaJob())
 
 	// check client ips from log file every 10 sec
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())

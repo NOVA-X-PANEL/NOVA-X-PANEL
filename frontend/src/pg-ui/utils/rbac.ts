@@ -93,6 +93,16 @@ const ROUTE_PERMISSIONS: Record<string, RoutePermission[]> = {
     { resource: 'openvpn', action: 'read_simple' },
     { resource: 'openvpn', action: 'view' },
   ],
+  '/openconnect': [
+    { resource: 'openconnect', action: 'read' },
+    { resource: 'openconnect', action: 'read_simple' },
+    { resource: 'openconnect', action: 'view' },
+  ],
+  '/l2tp': [
+    { resource: 'l2tp', action: 'read' },
+    { resource: 'l2tp', action: 'read_simple' },
+    { resource: 'l2tp', action: 'view' },
+  ],
 }
 
 const FALLBACK_ROUTE = '/api-docs'

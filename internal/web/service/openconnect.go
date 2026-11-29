@@ -1,0 +1,1346 @@
+package service
+
+import (
+	"context"
+	"crypto/sha1"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// OpenConnect (Cisco AnyConnect) module — a sibling of the OpenVPN module
+// built on the stock ocserv daemon, following the same shape:
+//
+//   - the panel installs and owns the daemon config (/etc/ocserv/ocserv.conf),
+//   - users live in model.OpenConnectUser rows keyed by SubId,
+//   - credentials are synced to /etc/ocserv/ocpasswd by driving the ocpasswd
+//     tool (the file only ever contains crypt(3) hashes),
+//   - live sessions and per-session byte counters come from
+//     `occtl --json show users`,
+//   - ocserv's disconnect-script drops a spool record with the session's
+//     final STATS_BYTES_IN/OUT so the accounting job can finalize a session
+//     exactly instead of losing the tail since the last poll,
+//   - a periodic job folds deltas into the DB and enforces quota / expiry /
+//     disabled state with `occtl terminate` + `ocpasswd -l`.
+//
+// Direction convention (same as OpenVPN): Up = bytes client -> server,
+// Down = bytes server -> client. occtl reports RX/TX from the server's point
+// of view, so RX maps to Up and TX maps to Down.
+
+const (
+	ocservDir           = "/etc/ocserv"
+	ocservConfPath      = "/etc/ocserv/ocserv.conf"
+	ocservPasswdPath    = "/etc/ocserv/ocpasswd"
+	ocservPerUserDir    = "/etc/ocserv/config-per-user"
+	ocservCertPath      = "/etc/ocserv/server-cert.pem"
+	ocservKeyPath       = "/etc/ocserv/server-key.pem"
+	ocservUnitName      = "ocserv.service"
+	ocservSpoolDir      = "/var/lib/x-ui/ocserv-spool"
+	ocservBinDir        = "/usr/local/x-ui/bin"
+	ocservConnectScript = "/usr/local/x-ui/bin/ocserv-connect.sh"
+	ocservDiscScript    = "/usr/local/x-ui/bin/ocserv-disconnect.sh"
+
+	defaultOCSubnet = "10.11.0.0/24"
+	defaultOCPort   = 443
+)
+
+// Path overrides used by tests (same pattern as the OpenVPN module's
+// ccdDirOverride).
+var (
+	ocservConfPathOverride   string
+	ocservPasswdPathOverride string
+	ocservPerUserOverride    string
+	ocservSpoolDirOverride   string
+	ocservCertPathOverride   string
+)
+
+func getOcservConfPath() string {
+	if ocservConfPathOverride != "" {
+		return ocservConfPathOverride
+	}
+	return ocservConfPath
+}
+
+func getOcservPasswdPath() string {
+	if ocservPasswdPathOverride != "" {
+		return ocservPasswdPathOverride
+	}
+	return ocservPasswdPath
+}
+
+func getOcservPerUserDir() string {
+	if ocservPerUserOverride != "" {
+		return ocservPerUserOverride
+	}
+	return ocservPerUserDir
+}
+
+func getOcservSpoolDir() string {
+	if ocservSpoolDirOverride != "" {
+		return ocservSpoolDirOverride
+	}
+	return ocservSpoolDir
+}
+
+func getOcservCertPath() string {
+	if ocservCertPathOverride != "" {
+		return ocservCertPathOverride
+	}
+	return ocservCertPath
+}
+
+var ocservTrafficMu sync.Mutex
+
+// desired ocpasswd lock state cache, so the enforcement job does not shell
+// out to ocpasswd for every user on every cycle. Package-level because
+// service instances are created per controller/job.
+var (
+	ocLockMu    sync.Mutex
+	ocLockState = map[string]bool{}
+)
+
+// OpenConnectSettings is the module's persisted configuration.
+type OpenConnectSettings struct {
+	RemoteHost       string `json:"remote_host"`
+	RemotePort       int    `json:"remote_port"` // public port shown to users (defaults to TCPPort)
+	TCPPort          int    `json:"tcp_port"`
+	UDPPort          int    `json:"udp_port"`
+	Subnet           string `json:"subnet"`
+	CamouflageSecret string `json:"camouflage_secret"`
+}
+
+func loadOpenConnectSettings() OpenConnectSettings {
+	tcpPort, _ := strconv.Atoi(moduleSettingGet("openconnect_tcp_port", strconv.Itoa(defaultOCPort)))
+	if tcpPort <= 0 || tcpPort > 65535 {
+		tcpPort = defaultOCPort
+	}
+	udpPort, _ := strconv.Atoi(moduleSettingGet("openconnect_udp_port", strconv.Itoa(tcpPort)))
+	if udpPort <= 0 || udpPort > 65535 {
+		udpPort = tcpPort
+	}
+	remotePort, _ := strconv.Atoi(moduleSettingGet("openconnect_remote_port", "0"))
+	if remotePort <= 0 || remotePort > 65535 {
+		remotePort = tcpPort
+	}
+	subnet := moduleSettingGet("openconnect_subnet", defaultOCSubnet)
+	if subnet == "" {
+		subnet = defaultOCSubnet
+	}
+	return OpenConnectSettings{
+		RemoteHost:       moduleSettingGet("openconnect_remote_host", ""),
+		RemotePort:       remotePort,
+		TCPPort:          tcpPort,
+		UDPPort:          udpPort,
+		Subnet:           subnet,
+		CamouflageSecret: moduleSettingGet("openconnect_camouflage_secret", ""),
+	}
+}
+
+// remoteHost resolves the address users connect to: the configured remote
+// host, else the server's detected public IP (same fallback as OpenVPN).
+func (st OpenConnectSettings) remoteHost() string {
+	if h := strings.TrimSpace(st.RemoteHost); h != "" {
+		return h
+	}
+	return detectServerIP()
+}
+
+// OpenConnectSubEndpoint returns the public endpoint + certificate pin the
+// subscription page shows for the AnyConnect block.
+func OpenConnectSubEndpoint() (host string, port int, certPin string) {
+	st := loadOpenConnectSettings()
+	svc := NewOpenConnectService()
+	return st.remoteHost(), st.RemotePort, svc.CertPin()
+}
+
+// OpenConnectLiveSession is one session parsed from `occtl --json show users`.
+type OpenConnectLiveSession struct {
+	Name          string
+	SessionId     string
+	RealAddress   string
+	VirtualIp     string
+	BytesReceived int64 // client -> server (user upload)
+	BytesSent     int64 // server -> client (user download)
+	ConnectedAt   int64 // unix seconds, 0 when occtl does not report it
+}
+
+// normalizeOcctlKey lower-cases a JSON key and strips non-alphanumerics so
+// the parser tolerates occtl's spelling drift across versions
+// ("Bytes RX", "bytes_rx", "RX" all collapse to the same lookup).
+func normalizeOcctlKey(k string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(k) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func occtlField(m map[string]any, names ...string) (any, bool) {
+	for k, v := range m {
+		nk := normalizeOcctlKey(k)
+		for _, n := range names {
+			if nk == n {
+				return v, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func occtlString(m map[string]any, names ...string) string {
+	if v, ok := occtlField(m, names...); ok {
+		switch t := v.(type) {
+		case string:
+			return strings.TrimSpace(t)
+		case float64:
+			return strconv.FormatInt(int64(t), 10)
+		}
+	}
+	return ""
+}
+
+func occtlInt(m map[string]any, names ...string) int64 {
+	if v, ok := occtlField(m, names...); ok {
+		switch t := v.(type) {
+		case float64:
+			return int64(t)
+		case string:
+			n, _ := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+			return n
+		}
+	}
+	return 0
+}
+
+// ParseOcctlUsers parses `occtl --json show users` output. occtl versions
+// differ in key spelling and in whether counters are strings or numbers, and
+// some wrap the array in an object; all of those shapes are accepted.
+// Sessions without a username are dropped.
+func ParseOcctlUsers(data []byte) ([]OpenConnectLiveSession, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return []OpenConnectLiveSession{}, nil
+	}
+	var rawList []map[string]any
+	if strings.HasPrefix(trimmed, "[") {
+		if err := json.Unmarshal([]byte(trimmed), &rawList); err != nil {
+			return nil, fmt.Errorf("parse occtl users json: %w", err)
+		}
+	} else {
+		var wrapper map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &wrapper); err != nil {
+			return nil, fmt.Errorf("parse occtl users json: %w", err)
+		}
+		found := false
+		for k, v := range wrapper {
+			if normalizeOcctlKey(k) == "users" {
+				if arr, ok := v.([]any); ok {
+					for _, item := range arr {
+						if m, ok := item.(map[string]any); ok {
+							rawList = append(rawList, m)
+						}
+					}
+					found = true
+				}
+			}
+		}
+		if !found {
+			// A single bare session object.
+			rawList = []map[string]any{wrapper}
+		}
+	}
+
+	sessions := make([]OpenConnectLiveSession, 0, len(rawList))
+	for _, m := range rawList {
+		name := occtlString(m, "username", "user", "name")
+		if name == "" {
+			continue
+		}
+		sessions = append(sessions, OpenConnectLiveSession{
+			Name:          name,
+			SessionId:     occtlString(m, "id", "sessionid"),
+			RealAddress:   occtlString(m, "remoteip", "realip", "fromip"),
+			VirtualIp:     occtlString(m, "localip", "vpnip", "ipv4", "ip"),
+			BytesReceived: occtlInt(m, "rx", "bytesrx", "bytesin", "inbytes", "received"),
+			BytesSent:     occtlInt(m, "tx", "bytestx", "bytesout", "outbytes", "sent"),
+			ConnectedAt:   occtlInt(m, "connectedat", "connectedsince", "since"),
+		})
+	}
+	return sessions, nil
+}
+
+// RenderOcservConfig renders the panel-owned ocserv.conf for the given
+// settings. Pure function — unit tested.
+func RenderOcservConfig(st OpenConnectSettings) string {
+	subnet := st.Subnet
+	if subnet == "" {
+		subnet = defaultOCSubnet
+	}
+	var b strings.Builder
+	b.WriteString("# Managed by NOVA X Panel — do not edit by hand.\n")
+	b.WriteString("auth = \"plain[passwd=" + getOcservPasswdPath() + "]\"\n")
+	fmt.Fprintf(&b, "tcp-port = %d\n", st.TCPPort)
+	fmt.Fprintf(&b, "udp-port = %d\n", st.UDPPort)
+	b.WriteString("run-as-user = nobody\n")
+	b.WriteString("run-as-group = nogroup\n")
+	fmt.Fprintf(&b, "socket-file = %s\n", "/var/run/ocserv-socket")
+	b.WriteString("server-cert = " + getOcservCertPath() + "\n")
+	b.WriteString("server-key = " + ocservKeyPath + "\n")
+	b.WriteString("device = tun\n")
+	b.WriteString("ipv4-network = " + subnet + "\n")
+	b.WriteString("dns = 1.1.1.1\n")
+	b.WriteString("dns = 8.8.8.8\n")
+	b.WriteString("route = default\n")
+	b.WriteString("cisco-client-compat = true\n")
+	b.WriteString("dtls-legacy = true\n")
+	b.WriteString("use-occtl = true\n")
+	b.WriteString("pid-file = /var/run/ocserv.pid\n")
+	b.WriteString("max-clients = 0\n")
+	b.WriteString("max-same-clients = 0\n")
+	b.WriteString("keepalive = 32400\n")
+	b.WriteString("dpd = 90\n")
+	b.WriteString("mobile-dpd = 1800\n")
+	// Short session-resume window (Ovira lesson): a user cut for quota or
+	// expiry must not be able to keep resuming a cached session cookie.
+	b.WriteString("session-control = true\n")
+	b.WriteString("cookie-timeout = 300\n")
+	b.WriteString("auth-timeout = 240\n")
+	b.WriteString("config-per-user = " + getOcservPerUserDir() + "\n")
+	b.WriteString("connect-script = " + ocservConnectScript + "\n")
+	b.WriteString("disconnect-script = " + ocservDiscScript + "\n")
+	if secret := strings.TrimSpace(st.CamouflageSecret); secret != "" {
+		// Camouflage (ocserv >= 1.2.0): the login page only answers on
+		// https://host/?<secret>; everything else gets the refusal realm.
+		b.WriteString("enable-camouflage = true\n")
+		b.WriteString("camouflage-secret = \"" + secret + "\"\n")
+		b.WriteString("camouflage-realm = \"Restricted Content\"\n")
+	}
+	return b.String()
+}
+
+// CertPinSHA1 computes the SHA-1 fingerprint (colon-separated upper-case hex)
+// of the first certificate in a PEM bundle — the pin AnyConnect shows and
+// the subscription page displays for comparison. Pure function.
+func CertPinSHA1(pemBytes []byte) (string, error) {
+	for {
+		var block *pem.Block
+		block, pemBytes = pem.Decode(pemBytes)
+		if block == nil {
+			return "", errors.New("no certificate found in PEM data")
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return "", fmt.Errorf("parse certificate: %w", err)
+		}
+		sum := sha1.Sum(block.Bytes)
+		parts := make([]string, len(sum))
+		for i, v := range sum {
+			parts[i] = fmt.Sprintf("%02X", v)
+		}
+		return strings.Join(parts, ":"), nil
+	}
+}
+
+// OpenConnectStatus mirrors OpenVPNStatus's JSON shape for the module page.
+type OpenConnectStatus struct {
+	Installed        bool                         `json:"installed"`
+	Running          bool                         `json:"running"`
+	Port             int                          `json:"port"`
+	UdpPort          int                          `json:"udp_port"`
+	Proto            string                       `json:"proto"`
+	Subnet           string                       `json:"subnet"`
+	DirectIP         string                       `json:"direct_ip"`
+	RemoteHost       string                       `json:"remote_host"`
+	RemotePort       int                          `json:"remote_port"`
+	CertPin          string                       `json:"cert_pin"`
+	Camouflage       bool                         `json:"camouflage"`
+	TotalClients     int                          `json:"total_clients"`
+	OnlineClients    int                          `json:"online_clients"`
+	TotalUp          int64                        `json:"total_up"`
+	TotalDown        int64                        `json:"total_down"`
+	TotalUsed        int64                        `json:"total_used"`
+	TotalUsedStr     string                       `json:"total_used_str"`
+	TotalUpStr       string                       `json:"total_up_str"`
+	TotalDownStr     string                       `json:"total_down_str"`
+	ConnectedClients []OpenConnectConnectedClient `json:"connected_clients"`
+	Clients          []OpenConnectClientInfo      `json:"clients"`
+	AdminStats       []OpenVPNAdminUsage          `json:"admin_stats"`
+}
+
+// OpenConnectService manages the ocserv daemon, its users and accounting.
+type OpenConnectService struct {
+	lock sync.Mutex
+}
+
+func NewOpenConnectService() *OpenConnectService {
+	return &OpenConnectService{}
+}
+
+// CertPin returns the SHA-1 pin of the configured ocserv certificate, or ""
+// when no certificate exists yet.
+func (s *OpenConnectService) CertPin() string {
+	data, err := os.ReadFile(getOcservCertPath())
+	if err != nil {
+		return ""
+	}
+	pin, err := CertPinSHA1(data)
+	if err != nil {
+		return ""
+	}
+	return pin
+}
+
+func (s *OpenConnectService) isInstalled() bool {
+	if _, err := exec.LookPath("ocserv"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/usr/sbin/ocserv"); err == nil {
+		return true
+	}
+	_, err := os.Stat(getOcservConfPath())
+	return err == nil
+}
+
+func (s *OpenConnectService) isRunning() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	out, err := execModulePrivileged(ctx, "systemctl", "is-active", ocservUnitName)
+	if err == nil && strings.TrimSpace(string(out)) == "active" {
+		return true
+	}
+	// Fall back to occtl: if it answers, the daemon is up.
+	_, err = s.QueryLiveSessions()
+	return err == nil
+}
+
+// QueryLiveSessions returns the sessions occtl currently reports.
+func (s *OpenConnectService) QueryLiveSessions() ([]OpenConnectLiveSession, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := execModulePrivileged(ctx, "occtl", "--json", "show", "users")
+	if err != nil {
+		return nil, fmt.Errorf("occtl show users: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return ParseOcctlUsers(out)
+}
+
+// occtlRun executes one occtl command (best effort wrapper).
+func (s *OpenConnectService) occtlRun(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := execModulePrivileged(ctx, "occtl", args...)
+	if err != nil {
+		return fmt.Errorf("occtl %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// ocpasswdSet creates or updates one user's ocpasswd entry (hashed by the
+// ocpasswd tool itself; the panel never writes the file directly).
+func (s *OpenConnectService) ocpasswdSet(name, password string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stdin := password + "\n" + password + "\n"
+	out, err := execModulePrivilegedStdin(ctx, stdin, "ocpasswd", "-c", getOcservPasswdPath(), name)
+	if err != nil {
+		return fmt.Errorf("ocpasswd set %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (s *OpenConnectService) ocpasswdDelete(name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := execModulePrivileged(ctx, "ocpasswd", "-c", getOcservPasswdPath(), "-d", name)
+	if err != nil {
+		return fmt.Errorf("ocpasswd delete %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// ocpasswdSetLocked locks or unlocks a user, skipping the shell-out when the
+// cached desired state already matches.
+func (s *OpenConnectService) ocpasswdSetLocked(name string, locked bool) {
+	ocLockMu.Lock()
+	if cur, ok := ocLockState[name]; ok && cur == locked {
+		ocLockMu.Unlock()
+		return
+	}
+	ocLockMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	flag := "-u"
+	if locked {
+		flag = "-l"
+	}
+	_, err := execModulePrivileged(ctx, "ocpasswd", "-c", getOcservPasswdPath(), flag, name)
+	if err == nil {
+		ocLockMu.Lock()
+		ocLockState[name] = locked
+		ocLockMu.Unlock()
+	}
+}
+
+func (s *OpenConnectService) ocpasswdForgetLock(name string) {
+	ocLockMu.Lock()
+	delete(ocLockState, name)
+	ocLockMu.Unlock()
+}
+
+// syncPerUserConfig writes (or removes) the config-per-user file carrying
+// the user's concurrent-session cap. ocserv re-reads these at connect time.
+func (s *OpenConnectService) syncPerUserConfig(name string, limitIP int) {
+	if !validClientNameRegexp.MatchString(name) {
+		return
+	}
+	path := filepath.Join(getOcservPerUserDir(), name)
+	if limitIP <= 0 {
+		_ = os.Remove(path)
+		return
+	}
+	if err := os.MkdirAll(getOcservPerUserDir(), 0755); err != nil {
+		return
+	}
+	content := fmt.Sprintf("max-same-clients = %d\n", limitIP)
+	_ = os.WriteFile(path, []byte(content), 0644)
+}
+
+// KillClient terminates every live session of the user and invalidates the
+// session cookies, so a cut user cannot silently resume (occtl terminate,
+// not disconnect).
+func (s *OpenConnectService) KillClient(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	return s.occtlRun("terminate", "user", name)
+}
+
+// CanManageClient enforces the caller's scope against one client row.
+func (s *OpenConnectService) CanManageClient(scope OpenConnectAccessScope, name string) error {
+	db := database.GetDB()
+	owner := -1
+	if db != nil {
+		var user model.OpenConnectUser
+		if err := db.Where("name = ?", name).First(&user).Error; err == nil {
+			owner = user.OwnerAdminId
+		}
+	}
+	return canManageModuleClient(scope, name, owner, "OpenConnect")
+}
+
+func (s *OpenConnectService) GetStatus(scopes ...OpenConnectAccessScope) (*OpenConnectStatus, error) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	scope := OpenConnectAccessScope{Mode: 2, IsOwner: true}
+	if len(scopes) > 0 {
+		scope = scopes[0]
+	}
+	st := loadOpenConnectSettings()
+
+	status := &OpenConnectStatus{
+		Installed:        s.isInstalled(),
+		Port:             st.TCPPort,
+		UdpPort:          st.UDPPort,
+		Proto:            "tcp+udp",
+		Subnet:           st.Subnet,
+		DirectIP:         detectServerIP(),
+		RemoteHost:       st.RemoteHost,
+		RemotePort:       st.RemotePort,
+		CertPin:          s.CertPin(),
+		Camouflage:       st.CamouflageSecret != "",
+		ConnectedClients: []OpenConnectConnectedClient{},
+		Clients:          []OpenConnectClientInfo{},
+		AdminStats:       []OpenVPNAdminUsage{},
+	}
+	if status.Installed {
+		status.Running = s.isRunning()
+	}
+
+	liveSessions, _ := s.QueryLiveSessions()
+	onlineIPs := map[string][]string{}
+	connectedByName := map[string][]OpenConnectLiveSession{}
+	for _, sess := range liveSessions {
+		key := strings.ToLower(sess.Name)
+		addr := sess.RealAddress
+		if addr == "" {
+			addr = sess.VirtualIp
+		}
+		if addr != "" {
+			onlineIPs[key] = append(onlineIPs[key], addr)
+		}
+		connectedByName[key] = append(connectedByName[key], sess)
+		status.ConnectedClients = append(status.ConnectedClients, OpenConnectConnectedClient{
+			CommonName:     sess.Name,
+			RealAddress:    sess.RealAddress,
+			BytesReceived:  FormatBytes(sess.BytesReceived),
+			BytesSent:      FormatBytes(sess.BytesSent),
+			ConnectedSince: strconv.FormatInt(sess.ConnectedAt, 10),
+		})
+	}
+	status.OnlineClients = len(connectedByName)
+
+	db := database.GetDB()
+	if db == nil {
+		return status, nil
+	}
+	var users []model.OpenConnectUser
+	q := db.Model(&model.OpenConnectUser{})
+	if scope.Mode == 1 && !scope.IsOwner {
+		q = q.Where("owner_admin_id = ?", scope.AdminID)
+	} else if scope.Mode == 0 && !scope.IsOwner {
+		q = q.Where("1 = 0")
+	}
+	if err := q.Order("id ASC").Find(&users).Error; err != nil {
+		return status, err
+	}
+
+	adminNames := adminUsernamesById()
+	ovpnSvc := NewOpenVPNService()
+	nowMs := time.Now().UnixMilli()
+	adminAgg := map[int]*OpenVPNAdminUsage{}
+	for _, u := range users {
+		status.TotalUp += u.Up
+		status.TotalDown += u.Down
+		info := moduleClientInfo(u.Name, u.Password, u.Enable, u.TotalGB, u.ExpiryTime, u.LimitIP,
+			u.Up, u.Down, u.CreatedAt, u.OwnerAdminId, adminNames[u.OwnerAdminId], u.SubId,
+			ovpnSvc.BuildClientSubUrl(u.SubId), onlineIPs, nowMs)
+		if sess, ok := connectedByName[strings.ToLower(u.Name)]; ok && len(sess) > 0 && sess[0].ConnectedAt > 0 {
+			info.Since = time.Unix(sess[0].ConnectedAt, 0).Format("2006-01-02 15:04:05")
+		}
+		status.Clients = append(status.Clients, info)
+
+		agg, ok := adminAgg[u.OwnerAdminId]
+		if !ok {
+			agg = &OpenVPNAdminUsage{AdminID: u.OwnerAdminId, Username: adminNames[u.OwnerAdminId]}
+			adminAgg[u.OwnerAdminId] = agg
+		}
+		agg.ClientCount++
+		agg.TotalUp += u.Up
+		agg.TotalDown += u.Down
+		if _, online := connectedByName[strings.ToLower(u.Name)]; online {
+			agg.OnlineCount++
+		}
+	}
+	status.TotalClients = len(users)
+	status.TotalUsed = status.TotalUp + status.TotalDown
+	status.TotalUsedStr = FormatBytes(status.TotalUsed)
+	status.TotalUpStr = FormatBytes(status.TotalUp)
+	status.TotalDownStr = FormatBytes(status.TotalDown)
+
+	adminIds := make([]int, 0, len(adminAgg))
+	for id := range adminAgg {
+		adminIds = append(adminIds, id)
+	}
+	sort.Ints(adminIds)
+	for _, id := range adminIds {
+		agg := adminAgg[id]
+		agg.TotalUsed = agg.TotalUp + agg.TotalDown
+		agg.TrafficUsedStr = FormatBytes(agg.TotalUsed)
+		var adminUser model.User
+		if err := db.Where("id = ?", id).First(&adminUser).Error; err == nil {
+			agg.DataLimit = adminUser.DataLimit
+			agg.DataLimitStr = FormatBytes(adminUser.DataLimit)
+			if adminUser.DataLimit > 0 {
+				agg.IsLimited = true
+				agg.UsagePercent = float64(agg.TotalUsed) / float64(adminUser.DataLimit) * 100
+			}
+		}
+		status.AdminStats = append(status.AdminStats, *agg)
+	}
+	return status, nil
+}
+
+// AddClient creates the ocpasswd entry and the DB row for a new user.
+func (s *OpenConnectService) AddClient(name string, password string, totalGB int64, expiryTime int64, limitIP int, ownerAdminId ...int) error {
+	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, "", "", ownerAdminId...)
+}
+
+// AddClientWithSub creates (or refreshes) the user bound to a subscription
+// identity — the shape the panel's client service uses for combined accounts.
+func (s *OpenConnectService) AddClientWithSub(name string, password string, totalGB int64, expiryTime int64, limitIP int, subId string, email string, ownerAdminId ...int) error {
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	var existing model.OpenConnectUser
+	found := false
+	if subId != "" && db.Where("sub_id = ?", subId).First(&existing).Error == nil && existing.Id > 0 {
+		found = true
+	} else if email != "" && db.Where("email = ?", email).First(&existing).Error == nil && existing.Id > 0 {
+		found = true
+	} else if name != "" && db.Where("name = ?", name).First(&existing).Error == nil && existing.Id > 0 {
+		found = true
+	}
+	if found {
+		existing.Enable = true
+		existing.TotalGB = totalGB
+		existing.ExpiryTime = expiryTime
+		if password != "" {
+			existing.Password = password
+		}
+		if subId != "" {
+			existing.SubId = subId
+		}
+		if email != "" {
+			existing.Email = email
+		}
+		if err := db.Save(&existing).Error; err != nil {
+			return err
+		}
+		if existing.Password != "" {
+			_ = s.ocpasswdSet(existing.Name, existing.Password)
+		}
+		s.ocpasswdSetLocked(existing.Name, false)
+		s.syncPerUserConfig(existing.Name, existing.LimitIP)
+		return nil
+	}
+	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, subId, email, ownerAdminId...)
+}
+
+func (s *OpenConnectService) addClientInternal(name string, password string, totalGB int64, expiryTime int64, limitIP int, subId string, email string, ownerAdminId ...int) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	name = strings.TrimSpace(name)
+	password = strings.TrimSpace(password)
+	if !validClientNameRegexp.MatchString(name) {
+		name = SanitizeOpenVPNClientName(name, subId)
+	}
+	if name == "server" {
+		return fmt.Errorf("client name 'server' is reserved")
+	}
+	if password == "" {
+		password = RandomOpenVPNSubId()
+	}
+
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	var count int64
+	db.Model(&model.OpenConnectUser{}).Where("name = ?", name).Count(&count)
+	if count > 0 {
+		return fmt.Errorf("client '%s' already exists in database", name)
+	}
+
+	uOwner := 0
+	if len(ownerAdminId) > 0 {
+		uOwner = ownerAdminId[0]
+	}
+	if adminDataLimitReached(uOwner) {
+		return errors.New("سهمیه ترافیک مجاز این ادمین به پایان رسیده است و امکان ساخت کلاینت جدید وجود ندارد")
+	}
+
+	if err := s.ocpasswdSet(name, password); err != nil {
+		return err
+	}
+	s.ocpasswdForgetLock(name)
+
+	user := &model.OpenConnectUser{
+		Name:         name,
+		Password:     password,
+		Enable:       true,
+		TotalGB:      totalGB,
+		ExpiryTime:   expiryTime,
+		LimitIP:      limitIP,
+		OwnerAdminId: uOwner,
+		SubId:        subId,
+		Email:        email,
+	}
+	if user.SubId == "" {
+		user.SubId = RandomOpenVPNSubId()
+	}
+	if err := db.Create(user).Error; err != nil {
+		return fmt.Errorf("ocpasswd entry created but failed to save to database: %w", err)
+	}
+	s.syncPerUserConfig(name, limitIP)
+	return nil
+}
+
+// UpdateClient updates limits/password/enable state and re-syncs ocserv.
+func (s *OpenConnectService) UpdateClient(name string, password string, totalGB int64, expiryTime int64, limitIP int, enable bool) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	name = strings.TrimSpace(name)
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	var user model.OpenConnectUser
+	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
+		return fmt.Errorf("client '%s' not found", name)
+	}
+
+	passwordChanged := false
+	if password != "" && password != user.Password {
+		user.Password = password
+		passwordChanged = true
+	}
+	user.TotalGB = totalGB
+	user.ExpiryTime = expiryTime
+	user.LimitIP = limitIP
+	user.Enable = enable
+	if err := db.Save(&user).Error; err != nil {
+		return err
+	}
+
+	if passwordChanged {
+		if err := s.ocpasswdSet(name, user.Password); err != nil {
+			return err
+		}
+		s.ocpasswdForgetLock(name)
+	}
+	s.ocpasswdSetLocked(name, !enable)
+	if !enable {
+		_ = s.KillClient(name)
+	}
+	s.syncPerUserConfig(name, limitIP)
+	return nil
+}
+
+// ResetClientTraffic zeroes the user's counters and session bookkeeping.
+func (s *OpenConnectService) ResetClientTraffic(name string) error {
+	name = strings.TrimSpace(name)
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	var user model.OpenConnectUser
+	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
+		return fmt.Errorf("client '%s' not found", name)
+	}
+	if err := db.Model(&user).Updates(map[string]any{"up": 0, "down": 0}).Error; err != nil {
+		return err
+	}
+	_ = db.Where("name = ?", name).Delete(&model.OpenConnectSession{}).Error
+	return nil
+}
+
+// DeleteClient removes the ocpasswd entry, per-user config, sessions and row.
+func (s *OpenConnectService) DeleteClient(name string) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	name = strings.TrimSpace(name)
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	var user model.OpenConnectUser
+	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
+		return fmt.Errorf("client '%s' not found", name)
+	}
+	_ = s.KillClient(name)
+	_ = s.ocpasswdDelete(name)
+	s.ocpasswdForgetLock(name)
+	_ = os.Remove(filepath.Join(getOcservPerUserDir(), name))
+	_ = db.Where("name = ?", name).Delete(&model.OpenConnectSession{}).Error
+	return db.Delete(&user).Error
+}
+
+// FindUserBySubIdOrEmail resolves a subscription identity to the OC user.
+func (s *OpenConnectService) FindUserBySubIdOrEmail(id string) (*model.OpenConnectUser, error) {
+	var user model.OpenConnectUser
+	db := database.GetDB()
+	if err := db.Where("sub_id = ?", id).First(&user).Error; err == nil && user.Id > 0 {
+		return &user, nil
+	}
+	if err := db.Where("name = ? OR email = ?", id, id).First(&user).Error; err == nil && user.Id > 0 {
+		return &user, nil
+	}
+	return nil, errors.New("openconnect user not found")
+}
+
+// ApplyLiveSessionDeltas folds occtl session counters into user totals and
+// maintains open_connect_sessions. Sessions that vanished from occtl output
+// are marked Ended (their final totals arrive via the disconnect spool).
+func (s *OpenConnectService) ApplyLiveSessionDeltas(liveSessions []OpenConnectLiveSession) error {
+	ocservTrafficMu.Lock()
+	defer ocservTrafficMu.Unlock()
+
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+
+	var existing []model.OpenConnectSession
+	_ = db.Where("ended = ?", false).Find(&existing).Error
+	byKey := make(map[string]*model.OpenConnectSession, len(existing))
+	for i := range existing {
+		sess := &existing[i]
+		byKey[ocSessionKey(sess.Name, sess.SessionId, sess.VirtualIp)] = sess
+	}
+
+	activeKeys := map[string]bool{}
+	nowMs := time.Now().UnixMilli()
+	type delta struct{ up, down int64 }
+	userDeltas := map[string]*delta{}
+
+	for _, sess := range liveSessions {
+		name := strings.TrimSpace(sess.Name)
+		if name == "" {
+			continue
+		}
+		key := ocSessionKey(name, sess.SessionId, sess.VirtualIp)
+		activeKeys[key] = true
+
+		var dRx, dTx int64
+		if row, found := byKey[key]; found {
+			dRx = counterDelta(row.LastRx, sess.BytesReceived)
+			dTx = counterDelta(row.LastTx, sess.BytesSent)
+			row.LastRx = sess.BytesReceived
+			row.LastTx = sess.BytesSent
+			row.RealIp = sess.RealAddress
+			row.UpdatedAt = nowMs
+			_ = db.Model(row).Updates(map[string]any{
+				"last_rx": sess.BytesReceived, "last_tx": sess.BytesSent,
+				"real_ip": sess.RealAddress, "updated_at": nowMs,
+			}).Error
+		} else {
+			// First sighting: the session's counters so far belong to this
+			// session (occtl counters start at 0 per session).
+			dRx = sess.BytesReceived
+			dTx = sess.BytesSent
+			connectedAt := sess.ConnectedAt * 1000
+			if connectedAt <= 0 {
+				connectedAt = nowMs
+			}
+			row := &model.OpenConnectSession{
+				Name:        name,
+				SessionId:   sess.SessionId,
+				RealIp:      sess.RealAddress,
+				VirtualIp:   sess.VirtualIp,
+				LastRx:      sess.BytesReceived,
+				LastTx:      sess.BytesSent,
+				ConnectedAt: connectedAt,
+				UpdatedAt:   nowMs,
+			}
+			_ = db.Create(row).Error
+			byKey[key] = row
+		}
+		if dRx > 0 || dTx > 0 {
+			d, ok := userDeltas[name]
+			if !ok {
+				d = &delta{}
+				userDeltas[name] = d
+			}
+			d.up += dRx
+			d.down += dTx
+		}
+	}
+
+	// Sessions no longer reported: mark ended; the disconnect spool will
+	// finalize them (see processDisconnectSpool).
+	for key, row := range byKey {
+		if !activeKeys[key] && !row.Ended {
+			_ = db.Model(row).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error
+		}
+	}
+
+	for name, d := range userDeltas {
+		if d.up > 0 || d.down > 0 {
+			_ = db.Model(&model.OpenConnectUser{}).
+				Where("LOWER(name) = ?", strings.ToLower(name)).
+				Updates(map[string]any{
+					"up":   gorm.Expr("up + ?", d.up),
+					"down": gorm.Expr("down + ?", d.down),
+				}).Error
+		}
+	}
+	return nil
+}
+
+func ocSessionKey(name, sessionId, virtualIp string) string {
+	id := sessionId
+	if id == "" {
+		id = virtualIp
+	}
+	return strings.ToLower(name) + "|" + id
+}
+
+// counterDelta returns cur-last, treating a counter reset (cur < last) as a
+// fresh session counter (the whole current value is new traffic).
+func counterDelta(last, cur int64) int64 {
+	if cur >= last {
+		return cur - last
+	}
+	return cur
+}
+
+// ocservDisconnectRecord is one spool file written by the disconnect script.
+type ocservDisconnectRecord struct {
+	User     string `json:"user"`
+	BytesIn  int64  `json:"bytes_in"`  // client -> server (up)
+	BytesOut int64  `json:"bytes_out"` // server -> client (down)
+	Duration int64  `json:"duration"`
+	At       int64  `json:"at"` // unix seconds
+}
+
+// parseOcservDisconnectRecord parses one spool file's JSON content.
+func parseOcservDisconnectRecord(data []byte) (*ocservDisconnectRecord, error) {
+	var rec ocservDisconnectRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return nil, err
+	}
+	if rec.User == "" {
+		return nil, errors.New("disconnect record without user")
+	}
+	return &rec, nil
+}
+
+// processDisconnectSpool drains disconnect-script records: for each, the
+// oldest Ended session row of that user is finalized with the remainder
+// (final total - already counted) and deleted.
+func (s *OpenConnectService) processDisconnectSpool() {
+	dir := getOcservSpoolDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	db := database.GetDB()
+	if db == nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		rec, err := parseOcservDisconnectRecord(data)
+		if err != nil {
+			_ = os.Remove(path) // malformed record: drop it, never retry forever
+			continue
+		}
+		var row model.OpenConnectSession
+		err = db.Where("LOWER(name) = ? AND ended = ?", strings.ToLower(rec.User), true).
+			Order("ended_at ASC").First(&row).Error
+		if err != nil {
+			// The live sync has not marked the row ended yet (this spool
+			// pass runs first in the job cycle): finalize the user's
+			// oldest still-open row instead of dropping the record and
+			// losing the session's tail.
+			err = db.Where("LOWER(name) = ? AND ended = ?", strings.ToLower(rec.User), false).
+				Order("id ASC").First(&row).Error
+		}
+		if err == nil {
+			remUp := rec.BytesIn - row.LastRx
+			if remUp < 0 {
+				remUp = 0
+			}
+			remDown := rec.BytesOut - row.LastTx
+			if remDown < 0 {
+				remDown = 0
+			}
+			if remUp > 0 || remDown > 0 {
+				_ = db.Model(&model.OpenConnectUser{}).
+					Where("LOWER(name) = ?", strings.ToLower(rec.User)).
+					Updates(map[string]any{
+						"up":   gorm.Expr("up + ?", remUp),
+						"down": gorm.Expr("down + ?", remDown),
+					}).Error
+			}
+			_ = db.Delete(&row).Error
+		}
+		_ = os.Remove(path)
+	}
+
+	// Drop ended rows whose spool record never arrived (script disabled or
+	// daemon killed) after 24h — the tail since the last poll is lost, the
+	// same window the OpenVPN module accepts on daemon restart.
+	cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
+	_ = db.Where("ended = ? AND ended_at > 0 AND ended_at < ?", true, cutoff).
+		Delete(&model.OpenConnectSession{}).Error
+}
+
+// SyncTraffic polls occtl, folds deltas, and finalizes ended sessions.
+func (s *OpenConnectService) SyncTraffic() error {
+	s.processDisconnectSpool()
+	sessions, err := s.QueryLiveSessions()
+	if err != nil {
+		return err
+	}
+	return s.ApplyLiveSessionDeltas(sessions)
+}
+
+// SyncTrafficAndEnforceLimits is the module job body: accounting + quota /
+// expiry / disabled / combined-block enforcement + per-user session caps.
+func (s *OpenConnectService) SyncTrafficAndEnforceLimits() {
+	_ = s.SyncTraffic()
+
+	db := database.GetDB()
+	if db == nil {
+		return
+	}
+	var users []model.OpenConnectUser
+	if err := db.Find(&users).Error; err != nil {
+		return
+	}
+	liveSessions, _ := s.QueryLiveSessions()
+	liveByName := map[string][]OpenConnectLiveSession{}
+	for _, sess := range liveSessions {
+		key := strings.ToLower(sess.Name)
+		liveByName[key] = append(liveByName[key], sess)
+	}
+
+	nowMs := time.Now().UnixMilli()
+	for _, u := range users {
+		totalUsed := u.Up + u.Down
+		isExpired := u.ExpiryTime > 0 && nowMs >= u.ExpiryTime
+		isExceeded := u.TotalGB > 0 && totalUsed >= u.TotalGB*1024*1024*1024
+		blocked := !u.Enable || isExpired || isExceeded || u.CombinedBlock
+		s.ocpasswdSetLocked(u.Name, blocked)
+		sessions := liveByName[strings.ToLower(u.Name)]
+		if blocked {
+			if len(sessions) > 0 {
+				_ = s.KillClient(u.Name)
+			}
+			continue
+		}
+		// Per-user concurrent session cap (config-per-user also enforces it
+		// at connect time; this sweep covers config edits mid-session).
+		if u.LimitIP > 0 && len(sessions) > u.LimitIP {
+			for _, extra := range sessions[u.LimitIP:] {
+				if extra.SessionId != "" {
+					_ = s.occtlRun("disconnect", "id", extra.SessionId)
+				}
+			}
+		}
+	}
+}
+
+// writeConfigAndScripts renders ocserv.conf and the connect/disconnect hook
+// scripts from current settings.
+func (s *OpenConnectService) writeConfigAndScripts() error {
+	st := loadOpenConnectSettings()
+	if err := os.MkdirAll(ocservDir, 0755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(getOcservPerUserDir(), 0755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(getOcservSpoolDir(), 0755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(ocservBinDir, 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(getOcservConfPath(), []byte(RenderOcservConfig(st)), 0644); err != nil {
+		return err
+	}
+	connectScript := "#!/bin/sh\n# NOVA X Panel: ocserv connect hook (no-op placeholder for parity with the disconnect hook).\nexit 0\n"
+	// Usernames are restricted to [a-zA-Z0-9_-] by panel validation, so the
+	// JSON below needs no escaping.
+	discScript := fmt.Sprintf(`#!/bin/sh
+# NOVA X Panel: ocserv disconnect hook. ocserv exports STATS_BYTES_IN (client
+# -> server), STATS_BYTES_OUT (server -> client) and STATS_DURATION for the
+# finished session; drop one JSON record per disconnect for the panel's
+# accounting job to finalize the session exactly.
+[ -n "$USERNAME" ] || exit 0
+mkdir -p %[1]s
+f="%[1]s/disc-$(date +%%s)-$$.json"
+printf '{"user":"%%s","bytes_in":%%s,"bytes_out":%%s,"duration":%%s,"at":%%s}' \
+  "$USERNAME" "${STATS_BYTES_IN:-0}" "${STATS_BYTES_OUT:-0}" "${STATS_DURATION:-0}" "$(date +%%s)" \
+  > "$f.tmp" && mv "$f.tmp" "$f"
+exit 0
+`, getOcservSpoolDir())
+	if err := os.WriteFile(ocservConnectScript, []byte(connectScript), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(ocservDiscScript, []byte(discScript), 0755)
+}
+
+// ensureCertificate generates a self-signed server certificate when none is
+// configured (clients then rely on the SHA-1 pin shown on the sub page; a
+// real certificate can replace these files at any time).
+func (s *OpenConnectService) ensureCertificate() error {
+	if _, err := os.Stat(getOcservCertPath()); err == nil {
+		if _, err := os.Stat(ocservKeyPath); err == nil {
+			return nil
+		}
+	}
+	st := loadOpenConnectSettings()
+	host := st.remoteHost()
+	san := "DNS:" + host
+	if isIP := strings.Count(host, ".") == 3 && strings.Trim(host, "0123456789.") == ""; isIP {
+		san = "IP:" + host
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	script := fmt.Sprintf(`
+openssl req -new -x509 -days 3650 -nodes -newkey rsa:2048 \
+  -keyout %s -out %s -subj "/CN=%s" \
+  -addext "subjectAltName=%s" >/dev/null 2>&1
+chmod 600 %s
+`, ocservKeyPath, getOcservCertPath(), host, san, ocservKeyPath)
+	_, err := execModuleBash(ctx, script)
+	return err
+}
+
+// SaveSettings persists module settings, rewrites the daemon config and
+// restarts ocserv when it is installed.
+func (s *OpenConnectService) SaveSettings(remoteHost string, remotePort int, tcpPort int, udpPort int, subnet string, camouflageSecret string) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	if tcpPort > 0 && tcpPort <= 65535 {
+		if inUse, reason := isPortInUseByInbounds(tcpPort); inUse {
+			return errors.New(reason)
+		}
+		_ = moduleSettingSet("openconnect_tcp_port", strconv.Itoa(tcpPort))
+	}
+	if udpPort > 0 && udpPort <= 65535 {
+		_ = moduleSettingSet("openconnect_udp_port", strconv.Itoa(udpPort))
+	}
+	if remotePort > 0 && remotePort <= 65535 {
+		_ = moduleSettingSet("openconnect_remote_port", strconv.Itoa(remotePort))
+	}
+	_ = moduleSettingSet("openconnect_remote_host", strings.TrimSpace(remoteHost))
+	if subnet = strings.TrimSpace(subnet); subnet != "" {
+		_ = moduleSettingSet("openconnect_subnet", subnet)
+	}
+	_ = moduleSettingSet("openconnect_camouflage_secret", strings.TrimSpace(camouflageSecret))
+
+	if s.isInstalled() {
+		if err := s.writeConfigAndScripts(); err != nil {
+			return err
+		}
+		ensureModuleNAT(loadOpenConnectSettings().Subnet)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = execModulePrivileged(ctx, "systemctl", "restart", ocservUnitName)
+	}
+	return nil
+}
+
+// RestartService rewrites the config and restarts ocserv.
+func (s *OpenConnectService) RestartService() error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	if err := s.writeConfigAndScripts(); err != nil {
+		return err
+	}
+	ensureModuleNAT(loadOpenConnectSettings().Subnet)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := execModulePrivileged(ctx, "systemctl", "restart", ocservUnitName); err != nil {
+		diagOut, _ := execModuleBash(ctx, "journalctl -u ocserv -n 12 --no-pager 2>&1")
+		return fmt.Errorf("restart failed: %v\nDiagnostic logs:\n%s", err, strings.TrimSpace(string(diagOut)))
+	}
+	return nil
+}
+
+// AutoInstallOpenConnect installs ocserv, writes config + hooks + cert,
+// syncs every DB user into ocpasswd, sets up NAT and starts the service.
+func (s *OpenConnectService) AutoInstallOpenConnect(port int) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	if port > 0 && port <= 65535 {
+		if inUse, reason := isPortInUseByInbounds(port); inUse {
+			return errors.New(reason)
+		}
+		_ = moduleSettingSet("openconnect_tcp_port", strconv.Itoa(port))
+		_ = moduleSettingSet("openconnect_udp_port", strconv.Itoa(port))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	script := `
+export DEBIAN_FRONTEND=noninteractive
+if ! command -v ocserv >/dev/null 2>&1 || ! command -v occtl >/dev/null 2>&1 || ! command -v ocpasswd >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update -y || true
+        apt-get install -y ocserv openssl iptables || true
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y ocserv openssl iptables || true
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y ocserv openssl iptables || true
+    elif command -v pacman >/dev/null 2>&1; then
+        pacman -Sy --noconfirm ocserv openssl iptables || true
+    fi
+fi
+mkdir -p /etc/ocserv /var/run
+[ -f /etc/ocserv/ocpasswd ] || touch /etc/ocserv/ocpasswd
+chmod 600 /etc/ocserv/ocpasswd
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+`
+	if _, err := execModuleBash(ctx, script); err != nil {
+		return fmt.Errorf("auto-install failed: %w", err)
+	}
+	if err := s.ensureCertificate(); err != nil {
+		return fmt.Errorf("failed to prepare ocserv certificate: %w", err)
+	}
+	if err := s.writeConfigAndScripts(); err != nil {
+		return err
+	}
+
+	// Sync every existing DB user into ocpasswd (self-healing after reinstall).
+	db := database.GetDB()
+	if db != nil {
+		var users []model.OpenConnectUser
+		_ = db.Find(&users).Error
+		for _, u := range users {
+			if u.Password != "" {
+				_ = s.ocpasswdSet(u.Name, u.Password)
+			}
+			s.ocpasswdForgetLock(u.Name)
+			s.ocpasswdSetLocked(u.Name, !u.Enable || u.CombinedBlock)
+			s.syncPerUserConfig(u.Name, u.LimitIP)
+		}
+	}
+
+	ensureModuleNAT(loadOpenConnectSettings().Subnet)
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel2()
+	_, _ = execModulePrivileged(ctx2, "systemctl", "enable", ocservUnitName)
+	if _, err := execModulePrivileged(ctx2, "systemctl", "restart", ocservUnitName); err != nil {
+		diagOut, _ := execModuleBash(ctx2, "journalctl -u ocserv -n 12 --no-pager 2>&1")
+		return fmt.Errorf("ocserv start failed: %v\nDiagnostic logs:\n%s", err, strings.TrimSpace(string(diagOut)))
+	}
+	return nil
+}
+
+// GetLog returns recent ocserv journal records.
+func (s *OpenConnectService) GetLog() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := execModuleBash(ctx, "journalctl -u ocserv -n 100 --no-pager 2>/dev/null")
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// OpenConnectSettingsForPanel exposes the settings to the controller layer.
+func (s *OpenConnectService) Settings() OpenConnectSettings {
+	return loadOpenConnectSettings()
+}

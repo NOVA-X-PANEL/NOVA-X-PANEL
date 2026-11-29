@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, QRCode, Tag } from 'antd';
 import {
@@ -17,11 +18,38 @@ export interface OpenVPNSubData {
   downloadUrl?: string;
 }
 
+export interface OpenConnectSubData {
+  enabled?: boolean;
+  name?: string;
+  password?: string;
+  server?: string;
+  port?: number;
+  certPin?: string;
+  url?: string;
+}
+
+export interface L2tpSubData {
+  enabled?: boolean;
+  name?: string;
+  password?: string;
+  server?: string;
+  psk?: string;
+  mobileconfigUrl?: string;
+  ikev2?: {
+    server?: string;
+    username?: string;
+    password?: string;
+    remoteId?: string;
+  };
+}
+
 interface SubLinksTabProps {
   subUrl: string;
   subJsonUrl: string;
   subClashUrl: string;
   openvpn?: OpenVPNSubData | null;
+  openconnect?: OpenConnectSubData | null;
+  l2tp?: L2tpSubData | null;
   onCopy: (value: string) => void;
 }
 
@@ -37,9 +65,67 @@ export default function SubLinksTab({
   subJsonUrl,
   subClashUrl,
   openvpn,
+  openconnect,
+  l2tp,
   onCopy,
 }: SubLinksTabProps) {
   const { t } = useTranslation();
+
+  const credentialRow = (label: string, value?: string) =>
+    value ? (
+      <div
+        key={label}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '8px',
+        }}
+      >
+        <span className="sub-muted" style={{ fontSize: '12px', textTransform: 'uppercase' }}>
+          {label}
+        </span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          <code style={{ fontFamily: 'monospace', fontWeight: 700 }} dir="ltr">
+            {value}
+          </code>
+          <Button
+            size="small"
+            type="text"
+            icon={<CopyOutlined />}
+            onClick={() => onCopy(value)}
+            aria-label={t('copy')}
+          />
+        </span>
+      </div>
+    ) : null;
+
+  const moduleCard = (
+    title: string,
+    hint: string,
+    rows: (ReactNode | null)[],
+    footer?: ReactNode,
+  ) => (
+    <div
+      className="sub-openvpn-cyber-card"
+      style={{
+        borderRadius: '16px',
+        padding: '20px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '12px',
+        marginTop: '16px',
+      }}
+    >
+      <div style={{ fontWeight: 700, fontSize: '16px' }}>{title}</div>
+      <div className="sub-muted" style={{ fontSize: '13px' }}>
+        {hint}
+      </div>
+      {rows}
+      {footer}
+    </div>
+  );
 
   return (
     <div className="sub-rows">
@@ -466,6 +552,48 @@ export default function SubLinksTab({
           </div>
         </div>
       )}
+
+      {openconnect?.enabled &&
+        moduleCard(t('subscription.openconnectTitle'), t('subscription.openconnectHint'), [
+          credentialRow(t('subscription.server'), openconnect.server),
+          credentialRow(
+            t('subscription.port'),
+            openconnect.port ? String(openconnect.port) : undefined,
+          ),
+          credentialRow(t('subscription.username'), openconnect.name),
+          credentialRow(t('subscription.password'), openconnect.password),
+          credentialRow(t('subscription.certPin'), openconnect.certPin),
+        ])}
+
+      {l2tp?.enabled &&
+        moduleCard(
+          t('subscription.l2tpTitle'),
+          t('subscription.l2tpHint'),
+          [
+            credentialRow(t('subscription.server'), l2tp.server),
+            credentialRow(t('subscription.username'), l2tp.name),
+            credentialRow(t('subscription.password'), l2tp.password),
+            credentialRow(t('subscription.psk'), l2tp.psk),
+          ],
+          <>
+            {l2tp.mobileconfigUrl && (
+              <div>
+                <Button
+                  type="primary"
+                  href={l2tp.mobileconfigUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  icon={<DownloadOutlined />}
+                >
+                  {t('subscription.downloadMobileConfig')}
+                </Button>
+              </div>
+            )}
+            <div className="sub-muted" style={{ fontSize: '13px' }}>
+              <strong>{t('subscription.ikev2Title')}:</strong> {t('subscription.ikev2Hint')}
+            </div>
+          </>,
+        )}
 
       {subUrl && (
         <div className="sub-qr-card">

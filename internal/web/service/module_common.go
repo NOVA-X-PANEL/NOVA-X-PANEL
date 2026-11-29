@@ -1,0 +1,277 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// This file holds the shared building blocks for the panel's standalone VPN
+// daemon modules (OpenVPN, OpenConnect/ocserv, L2TP/IPsec). The OpenVPN
+// module predates the others and keeps its own copies of some of these; the
+// newer modules share the helpers here so their behaviour (status JSON
+// shape, RBAC scoping, privileged exec, NAT) stays identical.
+
+// VPNAccessScope defines the permission boundary for the acting admin.
+// Mode: 0 = None, 1 = Own, 2 = All. Mirrors OpenVPNAccessScope.
+type VPNAccessScope struct {
+	AdminID int
+	Mode    int
+	IsOwner bool
+}
+
+// Per-module aliases so each service keeps its own public type name, exactly
+// like OpenVPNService uses OpenVPNAccessScope.
+type OpenConnectAccessScope = VPNAccessScope
+type L2TPAccessScope = VPNAccessScope
+
+// VPNClientInfo is the client row shape returned by every module's status
+// endpoint. It intentionally matches OpenVPNClientInfo's JSON field names so
+// the frontend can render all modules' client tables with one component.
+type VPNClientInfo struct {
+	Name               string   `json:"name"`
+	Password           string   `json:"password"`
+	Enable             bool     `json:"enable"`
+	TotalGB            int64    `json:"total_gb"`
+	ExpiryTime         int64    `json:"expiry_time"`
+	LimitIP            int      `json:"limit_ip"`
+	Up                 int64    `json:"up"`
+	Down               int64    `json:"down"`
+	TotalUsed          int64    `json:"total_used"`
+	TrafficUsedStr     string   `json:"traffic_used_str"`
+	TrafficLimitStr    string   `json:"traffic_limit_str"`
+	TrafficPercent     float64  `json:"traffic_percent"`
+	CreatedAt          string   `json:"created_at"`
+	IsConnected        bool     `json:"is_connected"`
+	ConnectedIPs       []string `json:"connected_ips"`
+	CurrentConnections int      `json:"current_connections"`
+	Since              string   `json:"since,omitempty"`
+	IsExpired          bool     `json:"is_expired"`
+	IsTrafficExceeded  bool     `json:"is_traffic_exceeded"`
+	OwnerAdminId       int      `json:"owner_admin_id"`
+	OwnerAdminUsername string   `json:"owner_admin_username"`
+	SubId              string   `json:"sub_id"`
+	SubUrl             string   `json:"sub_url"`
+}
+
+type OpenConnectClientInfo = VPNClientInfo
+type L2TPClientInfo = VPNClientInfo
+
+// VPNConnectedClient is one live session row in a module's status payload.
+type VPNConnectedClient struct {
+	CommonName     string `json:"common_name"`
+	RealAddress    string `json:"real_address"`
+	BytesReceived  string `json:"bytes_received"`
+	BytesSent      string `json:"bytes_sent"`
+	ConnectedSince string `json:"connected_since"`
+}
+
+type OpenConnectConnectedClient = VPNConnectedClient
+type L2TPConnectedClient = VPNConnectedClient
+
+// execModulePrivileged runs a command through systemd-run when available
+// (same escalation path OpenVPNService.execPrivileged uses), falling back to
+// a direct exec.
+func execModulePrivileged(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+		sdArgs := append([]string{"--quiet", "--pipe", "--wait", name}, args...)
+		cmd := exec.CommandContext(ctx, systemdRun, sdArgs...)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return out, nil
+		}
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	return cmd.CombinedOutput()
+}
+
+// execModulePrivilegedStdin is execModulePrivileged with stdin attached
+// (ocpasswd reads the new password from stdin when there is no TTY).
+func execModulePrivilegedStdin(ctx context.Context, stdin string, name string, args ...string) ([]byte, error) {
+	run := func(bin string, binArgs []string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, bin, binArgs...)
+		cmd.Stdin = strings.NewReader(stdin)
+		return cmd.CombinedOutput()
+	}
+	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+		sdArgs := append([]string{"--quiet", "--pipe", "--wait", name}, args...)
+		if out, err := run(systemdRun, sdArgs); err == nil {
+			return out, nil
+		}
+	}
+	return run(name, args)
+}
+
+// execModuleBash runs a shell script with the same escalation policy as
+// OpenVPNService.execPrivilegedBash.
+func execModuleBash(ctx context.Context, script string) ([]byte, error) {
+	tmpFile, err := os.CreateTemp("", "vpn_module_*.sh")
+	if err == nil {
+		defer os.Remove(tmpFile.Name())
+		if _, err := tmpFile.WriteString(script); err == nil {
+			_ = tmpFile.Close()
+			_ = os.Chmod(tmpFile.Name(), 0755)
+			if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+				cmd := exec.CommandContext(ctx, systemdRun, "--quiet", "--pipe", "--wait", "bash", tmpFile.Name())
+				out, err := cmd.CombinedOutput()
+				if err == nil {
+					return out, nil
+				}
+			}
+			cmd := exec.CommandContext(ctx, "bash", tmpFile.Name())
+			return cmd.CombinedOutput()
+		}
+	}
+	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+		cmd := exec.CommandContext(ctx, systemdRun, "--quiet", "--pipe", "--wait", "bash", "-c", script)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return out, nil
+		}
+	}
+	cmd := exec.CommandContext(ctx, "bash", "-c", script)
+	return cmd.CombinedOutput()
+}
+
+// moduleSettingGet / moduleSettingSet read and write the panel's key/value
+// settings table. They are thin exported-for-the-package wrappers over the
+// same storage the OpenVPN module uses (getOpenVPNSetting/setOpenVPNSetting)
+// so every module's settings live side by side.
+func moduleSettingGet(key, fallback string) string { return getOpenVPNSetting(key, fallback) }
+func moduleSettingSet(key, val string) error       { return setOpenVPNSetting(key, val) }
+
+// ensureModuleNAT enables IPv4 forwarding and installs a scoped MASQUERADE +
+// FORWARD pair for one module subnet (same shape as OpenVPNService.EnsureNAT,
+// minus the OpenVPN-specific config surgery).
+func ensureModuleNAT(subnetCIDR string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	script := fmt.Sprintf(`
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+grep -q "^net.ipv4.ip_forward=1" /etc/sysctl.conf 2>/dev/null || echo "net.ipv4.ip_forward=1" >> /etc/sysctl.conf 2>/dev/null
+IFACE=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1)
+[ -z "$IFACE" ] && IFACE="eth0"
+iptables -t nat -C POSTROUTING -s %[1]s -o "$IFACE" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s %[1]s -o "$IFACE" -j MASQUERADE
+iptables -C FORWARD -s %[1]s -j ACCEPT 2>/dev/null || iptables -A FORWARD -s %[1]s -j ACCEPT
+iptables -C FORWARD -d %[1]s -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -d %[1]s -m state --state RELATED,ESTABLISHED -j ACCEPT
+netfilter-persistent save >/dev/null 2>&1 || true
+`, subnetCIDR)
+	_, _ = execModuleBash(ctx, script)
+}
+
+// moduleClientInfo builds the shared status-row for one module user.
+// onlineIPs maps a lower-cased user name to its live session addresses.
+func moduleClientInfo(
+	name, password string,
+	enable bool,
+	totalGB, expiryTime int64,
+	limitIP int,
+	up, down int64,
+	createdAtMs int64,
+	ownerAdminId int,
+	ownerUsername string,
+	subId, subUrl string,
+	onlineIPs map[string][]string,
+	nowMs int64,
+) VPNClientInfo {
+	totalUsed := up + down
+	totalBytes := totalGB * 1024 * 1024 * 1024
+	percent := float64(0)
+	limitStr := "∞"
+	if totalBytes > 0 {
+		percent = float64(totalUsed) / float64(totalBytes) * 100
+		if percent > 100 {
+			percent = 100
+		}
+		limitStr = FormatBytes(totalBytes)
+	}
+	ips := onlineIPs[strings.ToLower(name)]
+	if ips == nil {
+		ips = []string{}
+	}
+	created := ""
+	if createdAtMs > 0 {
+		created = time.UnixMilli(createdAtMs).Format("2006-01-02 15:04:05")
+	}
+	return VPNClientInfo{
+		Name:               name,
+		Password:           password,
+		Enable:             enable,
+		TotalGB:            totalGB,
+		ExpiryTime:         expiryTime,
+		LimitIP:            limitIP,
+		Up:                 up,
+		Down:               down,
+		TotalUsed:          totalUsed,
+		TrafficUsedStr:     FormatBytes(totalUsed),
+		TrafficLimitStr:    limitStr,
+		TrafficPercent:     percent,
+		CreatedAt:          created,
+		IsConnected:        len(ips) > 0,
+		ConnectedIPs:       ips,
+		CurrentConnections: len(ips),
+		IsExpired:          expiryTime > 0 && nowMs >= expiryTime,
+		IsTrafficExceeded:  totalBytes > 0 && totalUsed >= totalBytes,
+		OwnerAdminId:       ownerAdminId,
+		OwnerAdminUsername: ownerUsername,
+		SubId:              subId,
+		SubUrl:             subUrl,
+	}
+}
+
+// canManageModuleClient enforces an access scope against one module user row
+// (owner of the row), mirroring OpenVPNService.CanManageClient. ownerAdminId
+// is the row's owner; pass -1 when the row does not exist.
+func canManageModuleClient(scope VPNAccessScope, displayName string, ownerAdminId int, moduleLabel string) error {
+	if scope.IsOwner || scope.Mode == 2 {
+		return nil
+	}
+	if scope.Mode == 0 {
+		return fmt.Errorf("شما اجازه دسترسی به کلاینت‌های %s را ندارید", moduleLabel)
+	}
+	if ownerAdminId < 0 {
+		return fmt.Errorf("کلاینت '%s' یافت نشد", displayName)
+	}
+	if ownerAdminId != scope.AdminID {
+		return fmt.Errorf("شما فقط مجاز به مدیریت کلاینت‌های اختصاصی خود هستید")
+	}
+	return nil
+}
+
+// adminUsernamesById loads id -> username for owner display in status lists.
+func adminUsernamesById() map[int]string {
+	out := map[int]string{}
+	db := database.GetDB()
+	if db == nil {
+		return out
+	}
+	var admins []model.User
+	_ = db.Find(&admins).Error
+	for _, a := range admins {
+		out[a.Id] = a.Username
+	}
+	return out
+}
+
+// adminDataLimitReached reports whether the owning admin's panel data quota
+// is exhausted (same gate OpenVPNService.AddClient applies).
+func adminDataLimitReached(ownerAdminId int) bool {
+	if ownerAdminId <= 0 {
+		return false
+	}
+	db := database.GetDB()
+	if db == nil {
+		return false
+	}
+	var adminUser model.User
+	if err := db.Where("id = ?", ownerAdminId).First(&adminUser).Error; err != nil {
+		return false
+	}
+	return adminUser.DataLimit > 0 && adminUser.UsedBytes >= adminUser.DataLimit
+}

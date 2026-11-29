@@ -514,7 +514,7 @@ func (s *OpenVPNService) SyncAllCCD() error {
 		isTrafficExceeded := u.TotalGB > 0 && totalUsed >= (u.TotalGB*1024*1024*1024)
 		isAdminExceeded := u.OwnerAdminId > 0 && adminLimitMap[u.OwnerAdminId]
 
-		shouldBlock := !u.Enable || isExpired || isTrafficExceeded || isAdminExceeded
+		shouldBlock := !u.Enable || isExpired || isTrafficExceeded || isAdminExceeded || u.CombinedBlock
 		_ = setClientBlocked(u.Name, shouldBlock)
 
 		if shouldBlock && onlineMap[strings.ToLower(u.Name)] {

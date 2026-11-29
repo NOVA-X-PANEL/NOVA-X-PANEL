@@ -152,6 +152,32 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { resource: 'openvpn', action: 'config', scoped: true },
     ],
   },
+  {
+    labelKey: 'openconnect',
+    actions: [
+      { resource: 'openconnect', action: 'read', scoped: true },
+      { resource: 'openconnect', action: 'read_simple', scoped: true },
+      { resource: 'openconnect', action: 'create' },
+      { resource: 'openconnect', action: 'update', scoped: true },
+      { resource: 'openconnect', action: 'delete', scoped: true },
+      { resource: 'openconnect', action: 'reset_usage', scoped: true },
+      { resource: 'openconnect', action: 'kill', scoped: true },
+      { resource: 'openconnect', action: 'config', scoped: true },
+    ],
+  },
+  {
+    labelKey: 'l2tp',
+    actions: [
+      { resource: 'l2tp', action: 'read', scoped: true },
+      { resource: 'l2tp', action: 'read_simple', scoped: true },
+      { resource: 'l2tp', action: 'create' },
+      { resource: 'l2tp', action: 'update', scoped: true },
+      { resource: 'l2tp', action: 'delete', scoped: true },
+      { resource: 'l2tp', action: 'reset_usage', scoped: true },
+      { resource: 'l2tp', action: 'kill', scoped: true },
+      { resource: 'l2tp', action: 'config', scoped: true },
+    ],
+  },
 ]
 
 export const LIMIT_KEYS = ['max_users', 'data_limit_min', 'data_limit_max', 'expire_days_min', 'expire_days_max', 'download_mbps_min', 'download_mbps_max', 'upload_mbps_min', 'upload_mbps_max'] as const

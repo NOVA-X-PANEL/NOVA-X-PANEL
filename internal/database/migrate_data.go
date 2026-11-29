@@ -66,6 +66,10 @@ func migrationModels() []any {
 		&model.TuicTrafficReceipt{},
 		&model.OpenVPNUser{},
 		&model.OpenVPNSession{},
+		&model.OpenConnectUser{},
+		&model.OpenConnectSession{},
+		&model.L2TPUser{},
+		&model.L2TPSession{},
 	}
 }
 

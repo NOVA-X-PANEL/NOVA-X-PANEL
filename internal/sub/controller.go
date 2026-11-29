@@ -355,6 +355,10 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 		rg.HEAD(":subid/openvpn.ovpn", a.subOpenVPN)
 		rg.GET(":subid/ovpn", a.subOpenVPN)
 		rg.HEAD(":subid/ovpn", a.subOpenVPN)
+		rg.GET(":subid/l2tp.mobileconfig", a.subL2TPMobileConfig)
+		rg.HEAD(":subid/l2tp.mobileconfig", a.subL2TPMobileConfig)
+		rg.GET(":subid/l2tp", a.subL2TPMobileConfig)
+		rg.HEAD(":subid/l2tp", a.subL2TPMobileConfig)
 		rg.GET(":subid/hwid-status", a.hwidStatus)
 		rg.HEAD(":subid/hwid-status", a.hwidStatus)
 		rg.GET(":subid/clash", a.subClashs)
@@ -476,14 +480,40 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 
 	var ovpnUser model.OpenVPNUser
 	db := database.GetDB()
-	if db.Where("sub_id = ? OR name = ? OR email = ?", subId, subId, subId).First(&ovpnUser).Error == nil && ovpnUser.Id > 0 {
+	// NOVA: Module-only identities (an OpenVPN user and NO Xray clients) keep
+	// the historical behaviour: the page shows the OpenVPN profile instead of
+	// links. Combined identities (Xray clients AND module users) fall through
+	// to the normal page — getSubs has already folded the module usage into
+	// the traffic aggregate, and the page renders per-protocol cards.
+	if db.Where("sub_id = ? OR name = ? OR email = ?", subId, subId, subId).First(&ovpnUser).Error == nil && ovpnUser.Id > 0 && len(subs) == 0 {
+		// Fold sibling modules (OpenConnect / L2TP) into the module totals.
+		identity := resolveModuleIdentity(subId, []string{ovpnUser.Name, ovpnUser.Email})
 		totalByte := ovpnUser.TotalGB * 1024 * 1024 * 1024
+		up := ovpnUser.Up
+		down := ovpnUser.Down
+		expiry := ovpnUser.ExpiryTime
+		foldSibling := func(sUp, sDown, sTotalGB, sExpiry int64) {
+			up += sUp
+			down += sDown
+			if lim := sTotalGB * 1024 * 1024 * 1024; lim > totalByte {
+				totalByte = lim
+			}
+			if sExpiry > 0 && (expiry == 0 || sExpiry < expiry) {
+				expiry = sExpiry
+			}
+		}
+		if identity.oc != nil {
+			foldSibling(identity.oc.Up, identity.oc.Down, identity.oc.TotalGB, identity.oc.ExpiryTime)
+		}
+		if identity.l2tp != nil {
+			foldSibling(identity.l2tp.Up, identity.l2tp.Down, identity.l2tp.TotalGB, identity.l2tp.ExpiryTime)
+		}
 		traffic = xray.ClientTraffic{
 			Email:      ovpnUser.Name,
-			Up:         ovpnUser.Up,
-			Down:       ovpnUser.Down,
+			Up:         up,
+			Down:       down,
 			Total:      totalByte,
-			ExpiryTime: ovpnUser.ExpiryTime,
+			ExpiryTime: expiry,
 			Enable:     ovpnUser.Enable,
 		}
 		emails = []string{ovpnUser.Name}
@@ -574,6 +604,10 @@ func (a *SUBController) subs(c *gin.Context) {
 	case "openvpn", "ovpn":
 		a.subOpenVPN(c)
 		logSubscriptionRoute(userAgent, "openvpn")
+		return
+	case "l2tp", "mobileconfig":
+		a.subL2TPMobileConfig(c)
+		logSubscriptionRoute(userAgent, "l2tp")
 		return
 	case "plain", "raw":
 		if !a.enforceHwid(c) {
@@ -685,6 +719,61 @@ func (a *SUBController) subOpenVPN(c *gin.Context) {
 	setNoCacheHeaders(c)
 	c.Header("Content-Type", "application/x-openvpn-profile")
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.ovpn\"", ovpnUser.Name))
+	c.String(http.StatusOK, conf)
+}
+
+// subL2TPMobileConfig serves the per-user Apple .mobileconfig (L2TP
+// profile) for a subscription identity — the L2TP sibling of subOpenVPN.
+func (a *SUBController) subL2TPMobileConfig(c *gin.Context) {
+	subId := c.Param("subid")
+	db := database.GetDB()
+
+	identity := resolveModuleIdentity(subId, nil)
+	l2tpUser := identity.l2tp
+	if l2tpUser == nil {
+		// Fall back to the identity's Xray client emails / client record,
+		// mirroring subOpenVPN's resolution chain.
+		_, host, _, _ := a.subService.ResolveRequest(c)
+		subReq := a.subService.ForRequest(host)
+		inbounds, _ := subReq.getInboundsBySubId(subId)
+		var clientEmails []string
+		for _, ib := range inbounds {
+			for _, cl := range subReq.matchingClients(ib, subId) {
+				if cl.Email != "" {
+					clientEmails = append(clientEmails, cl.Email)
+				}
+			}
+		}
+		if len(clientEmails) == 0 {
+			var clientRec model.ClientRecord
+			if db.Where("sub_id = ?", subId).First(&clientRec).Error == nil && clientRec.Email != "" {
+				clientEmails = append(clientEmails, clientRec.Email)
+			}
+		}
+		if len(clientEmails) > 0 {
+			identity = resolveModuleIdentity(subId, clientEmails)
+			l2tpUser = identity.l2tp
+		}
+	}
+
+	if l2tpUser == nil {
+		c.String(http.StatusNotFound, "L2TP profile not found for this subscription")
+		return
+	}
+	if !l2tpUser.Enable {
+		c.String(http.StatusForbidden, "L2TP account is disabled")
+		return
+	}
+
+	conf, err := service.NewL2TPService().GenerateMobileConfig(l2tpUser)
+	if err != nil {
+		c.String(http.StatusInternalServerError, "failed to generate configuration: "+err.Error())
+		return
+	}
+
+	setNoCacheHeaders(c)
+	c.Header("Content-Type", "application/x-apple-aspen-config")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.mobileconfig\"", l2tpUser.Name))
 	c.String(http.StatusOK, conf)
 }
 
@@ -939,6 +1028,87 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		}
 	}
 
+	// NOVA: OpenConnect + L2TP delivery data and the combined plan block.
+	// Identities without module rows get nil maps, exactly like OpenVPN.
+	var ocMap map[string]any
+	var l2tpMap map[string]any
+	var planMap map[string]any
+	identity := resolveModuleIdentity(page.SId, page.Emails)
+	if identity.ovpn == nil && hasOvpn {
+		identity.ovpn = &ovpnUser
+	}
+	if identity.any() {
+		base := strings.TrimSuffix(page.SubUrl, "/")
+		if base == "" {
+			base = "/sub/" + page.SId
+		}
+		if vpnMap == nil {
+			vpnMap = map[string]any{}
+		}
+		if identity.oc != nil && identity.oc.Enable {
+			ocHost, ocPort, ocPin := service.OpenConnectSubEndpoint()
+			ocMap = map[string]any{
+				"enabled":  true,
+				"name":     identity.oc.Name,
+				"password": identity.oc.Password,
+				"server":   ocHost,
+				"port":     ocPort,
+				"certPin":  ocPin,
+				"url":      fmt.Sprintf("https://%s:%d", ocHost, ocPort),
+			}
+			vpnMap["openconnect"] = map[string]any{
+				"server":   ocHost,
+				"port":     ocPort,
+				"username": identity.oc.Name,
+				"password": identity.oc.Password,
+				"certPin":  ocPin,
+			}
+		}
+		if identity.l2tp != nil && identity.l2tp.Enable {
+			l2tpHost, l2tpPSK := service.L2TPSubEndpoint()
+			mcUrl := base + "/l2tp.mobileconfig"
+			l2tpMap = map[string]any{
+				"enabled":         true,
+				"name":            identity.l2tp.Name,
+				"password":        identity.l2tp.Password,
+				"server":          l2tpHost,
+				"psk":             l2tpPSK,
+				"mobileconfigUrl": mcUrl,
+				"ikev2": map[string]any{
+					"server":   l2tpHost,
+					"username": identity.l2tp.Name,
+					"password": identity.l2tp.Password,
+					"remoteId": l2tpHost,
+				},
+			}
+			vpnMap["l2tp"] = map[string]any{
+				"server":          l2tpHost,
+				"username":        identity.l2tp.Name,
+				"password":        identity.l2tp.Password,
+				"psk":             l2tpPSK,
+				"mobileconfigUrl": mcUrl,
+			}
+		}
+		xrayAgg, _ := a.subService.AggregateTrafficByEmails(page.Emails)
+		mUp, mDown, mLimit, mExpiry := identity.usage()
+		planLimit := xrayAgg.Total
+		if mLimit > planLimit {
+			planLimit = mLimit
+		}
+		planExpiry := xrayAgg.ExpiryTime
+		if mExpiry > 0 && (planExpiry == 0 || mExpiry < planExpiry) {
+			planExpiry = mExpiry
+		}
+		planMap = map[string]any{
+			"used":     xrayAgg.Up + xrayAgg.Down + mUp + mDown,
+			"up":       xrayAgg.Up + mUp,
+			"down":     xrayAgg.Down + mDown,
+			"limit":    planLimit,
+			"expiry":   planExpiry,
+			"combined": true,
+		}
+	}
+
 	return map[string]any{
 		"sId":           page.SId,
 		"enabled":       page.Enabled,
@@ -964,6 +1134,9 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"datepicker":    datepicker,
 		"announce":      page.SubAnnounce,
 		"openvpn":       ovpnMap,
+		"openconnect":   ocMap,
+		"l2tp":          l2tpMap,
+		"plan":          planMap,
 		"vpn":           vpnMap,
 	}
 }

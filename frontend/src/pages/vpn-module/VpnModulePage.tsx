@@ -443,7 +443,7 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
                 <Title level={2}>
                   {config.icon} {t(`${ns}.title`)}
                 </Title>
-                <Paragraph type="secondary">{t(`${ns}.description`)}</Paragraph>
+                <Paragraph type="secondary">{t(`${ns}.desc`)}</Paragraph>
               </div>
 
               <Card loading={loading}>

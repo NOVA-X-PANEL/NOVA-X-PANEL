@@ -2753,7 +2753,7 @@
       "serverAddress": "Server",
       "port": "Port",
       "title": "OpenConnect (Cisco AnyConnect)",
-      "description": "Manage the ocserv server: AnyConnect / OpenConnect clients, traffic quotas and settings.",
+      "desc": "Manage the ocserv server: AnyConnect / OpenConnect clients, traffic quotas and settings.",
       "tcpPort": "TCP port",
       "udpPort": "UDP port (DTLS)",
       "remotePort": "Public port (shown to users)",
@@ -2812,7 +2812,7 @@
       "serverAddress": "Server",
       "port": "Port",
       "title": "L2TP / IPsec",
-      "description": "Manage the L2TP/IPsec server (strongSwan + xl2tpd): clients, traffic quotas and settings. The same credentials also work for IKEv2.",
+      "desc": "Manage the L2TP/IPsec server (strongSwan + xl2tpd): clients, traffic quotas and settings. The same credentials also work for IKEv2.",
       "psk": "Pre-shared key (PSK)",
       "dns1": "DNS 1",
       "dns2": "DNS 2"

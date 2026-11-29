@@ -2772,7 +2772,7 @@
       "serverAddress": "سرور",
       "port": "پورت",
       "title": "OpenConnect (سیسکو AnyConnect)",
-      "description": "مدیریت سرور ocserv: کاربران AnyConnect / OpenConnect، سهمیه ترافیک و تنظیمات.",
+      "desc": "مدیریت سرور ocserv: کاربران AnyConnect / OpenConnect، سهمیه ترافیک و تنظیمات.",
       "tcpPort": "پورت TCP",
       "udpPort": "پورت UDP (DTLS)",
       "remotePort": "پورت عمومی (نمایش به کاربران)",
@@ -2831,7 +2831,7 @@
       "serverAddress": "سرور",
       "port": "پورت",
       "title": "L2TP / IPsec",
-      "description": "مدیریت سرور L2TP/IPsec (strongSwan + xl2tpd): کاربران، سهمیه ترافیک و تنظیمات. همین اطلاعات برای IKEv2 هم کار می‌کند.",
+      "desc": "مدیریت سرور L2TP/IPsec (strongSwan + xl2tpd): کاربران، سهمیه ترافیک و تنظیمات. همین اطلاعات برای IKEv2 هم کار می‌کند.",
       "psk": "کلید از پیش مشترک (PSK)",
       "dns1": "DNS ۱",
       "dns2": "DNS ۲"

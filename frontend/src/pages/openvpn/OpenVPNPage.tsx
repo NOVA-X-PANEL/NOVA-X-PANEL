@@ -54,6 +54,7 @@ import {
   LinkOutlined,
 } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
+import { UnifiedClientButton } from '../vpn-module/UnifiedClientModal';
 import { useTheme } from '@/hooks/useTheme';
 import AppSidebar from '@/layouts/AppSidebar';
 import { useAdmin } from '@/pg-ui/hooks/use-admin';
@@ -1995,20 +1996,25 @@ export default function OpenVPNPage() {
               className="openvpn-card"
               title="لیست کلاینت‌ها و کاربران OpenVPN"
               extra={
-                canCreate && (
-                  <Button
-                    type="primary"
-                    icon={<PlusOutlined />}
-                    onClick={() => setIsAddModalOpen(true)}
-                    style={{
-                      background: 'linear-gradient(135deg, #00f2fe 0%, #38bdf8 100%)',
-                      border: 'none',
-                      color: '#000',
-                      fontWeight: 600,
-                    }}
-                  >
-                    افزودن کاربر
-                  </Button>
+                (canCreate || isOwnerAdmin) && (
+                  <Space>
+                    {isOwnerAdmin && <UnifiedClientButton onCreated={() => void fetchStatus()} />}
+                    {canCreate && (
+                      <Button
+                        type="primary"
+                        icon={<PlusOutlined />}
+                        onClick={() => setIsAddModalOpen(true)}
+                        style={{
+                          background: 'linear-gradient(135deg, #00f2fe 0%, #38bdf8 100%)',
+                          border: 'none',
+                          color: '#000',
+                          fontWeight: 600,
+                        }}
+                      >
+                        افزودن کاربر
+                      </Button>
+                    )}
+                  </Space>
                 )
               }
             >

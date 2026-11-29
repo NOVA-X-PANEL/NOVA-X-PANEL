@@ -2854,6 +2854,32 @@
       "msgInboundDeleted": "Inbound eliminado",
       "kindIkev2": "IKEv2",
       "kindL2tp": "L2TP"
+    },
+    "unifiedClient": {
+      "button": "Cliente unificado",
+      "title": "Crear cliente unificado",
+      "desc": "Crea el cliente en cada módulo seleccionado con el mismo nombre, contraseña, plan e ID de suscripción: un único enlace de suscripción combinado para todos los protocolos.",
+      "name": "Nombre de usuario",
+      "password": "Contraseña",
+      "passwordHint": "Déjelo vacío para generarla automáticamente",
+      "subId": "ID de suscripción",
+      "subIdHint": "Déjelo vacío para generarlo automáticamente",
+      "totalGB": "Tráfico total (GB, 0 = ilimitado)",
+      "expiryDate": "Fecha de caducidad",
+      "limitIp": "Conexiones máx. (0 = ilimitado)",
+      "protocols": "Protocolos y entradas",
+      "openvpn": "OpenVPN",
+      "openconnect": "OpenConnect (Cisco)",
+      "ikev2": "IKEv2",
+      "l2tp": "L2TP",
+      "noInbounds": "No hay entradas configuradas",
+      "selectAtLeastOne": "Seleccione al menos una entrada de protocolo",
+      "nameRequired": "El nombre de usuario es obligatorio",
+      "create": "Crear cliente",
+      "created": "Cliente creado correctamente",
+      "subLink": "Enlace de suscripción",
+      "createError": "No se pudo crear el cliente unificado",
+      "loadError": "No se pudieron cargar las entradas"
     }
   },
   "tgbot": {

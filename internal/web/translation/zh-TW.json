@@ -2854,6 +2854,32 @@
       "msgInboundDeleted": "入站已刪除",
       "kindIkev2": "IKEv2",
       "kindL2tp": "L2TP"
+    },
+    "unifiedClient": {
+      "button": "統一客戶",
+      "title": "建立統一客戶",
+      "desc": "在每個選定的模組中以相同的名稱、密碼、方案和訂閱 ID 建立客戶——一個適用於所有協定的合併訂閱連結。",
+      "name": "使用者名稱",
+      "password": "密碼",
+      "passwordHint": "留空自動產生",
+      "subId": "訂閱 ID",
+      "subIdHint": "留空自動產生",
+      "totalGB": "總流量 (GB，0 = 不限)",
+      "expiryDate": "到期日期",
+      "limitIp": "最大連線數 (0 = 不限)",
+      "protocols": "協定與入站",
+      "openvpn": "OpenVPN",
+      "openconnect": "OpenConnect (Cisco)",
+      "ikev2": "IKEv2",
+      "l2tp": "L2TP",
+      "noInbounds": "尚未設定入站",
+      "selectAtLeastOne": "至少選擇一個協定入站",
+      "nameRequired": "使用者名稱為必填項",
+      "create": "建立客戶",
+      "created": "客戶建立成功",
+      "subLink": "訂閱連結",
+      "createError": "建立統一客戶失敗",
+      "loadError": "載入入站失敗"
     }
   },
   "tgbot": {

@@ -2873,6 +2873,32 @@
       "msgInboundDeleted": "Inbound deleted",
       "kindIkev2": "IKEv2",
       "kindL2tp": "L2TP"
+    },
+    "unifiedClient": {
+      "button": "Unified customer",
+      "title": "Create unified customer",
+      "desc": "Creates the customer in every selected module with the same name, password, plan and subscription ID — one combined subscription link for all protocols.",
+      "name": "Username",
+      "password": "Password",
+      "passwordHint": "Leave empty to auto-generate",
+      "subId": "Subscription ID",
+      "subIdHint": "Leave empty to auto-generate",
+      "totalGB": "Total traffic (GB, 0 = unlimited)",
+      "expiryDate": "Expiry date",
+      "limitIp": "Max connections (0 = unlimited)",
+      "protocols": "Protocols and inbounds",
+      "openvpn": "OpenVPN",
+      "openconnect": "OpenConnect (Cisco)",
+      "ikev2": "IKEv2",
+      "l2tp": "L2TP",
+      "noInbounds": "No inbounds configured",
+      "selectAtLeastOne": "Select at least one protocol inbound",
+      "nameRequired": "Username is required",
+      "create": "Create customer",
+      "created": "Customer created successfully",
+      "subLink": "Subscription link",
+      "createError": "Failed to create the unified customer",
+      "loadError": "Failed to load inbounds"
     }
   },
   "tgbot": {

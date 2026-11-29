@@ -2854,6 +2854,32 @@
       "msgInboundDeleted": "インバウンドを削除しました",
       "kindIkev2": "IKEv2",
       "kindL2tp": "L2TP"
+    },
+    "unifiedClient": {
+      "button": "統合顧客",
+      "title": "統合顧客を作成",
+      "desc": "選択したすべてのモジュールに、同じ名前・パスワード・プラン・サブスクリプションIDで顧客を作成します。全プロトコル共通の単一サブスクリプションリンクが発行されます。",
+      "name": "ユーザー名",
+      "password": "パスワード",
+      "passwordHint": "空欄で自動生成",
+      "subId": "サブスクリプションID",
+      "subIdHint": "空欄で自動生成",
+      "totalGB": "総トラフィック (GB、0 = 無制限)",
+      "expiryDate": "有効期限",
+      "limitIp": "最大接続数 (0 = 無制限)",
+      "protocols": "プロトコルとインバウンド",
+      "openvpn": "OpenVPN",
+      "openconnect": "OpenConnect (Cisco)",
+      "ikev2": "IKEv2",
+      "l2tp": "L2TP",
+      "noInbounds": "インバウンドが設定されていません",
+      "selectAtLeastOne": "プロトコルのインバウンドを少なくとも1つ選択してください",
+      "nameRequired": "ユーザー名は必須です",
+      "create": "顧客を作成",
+      "created": "顧客を作成しました",
+      "subLink": "サブスクリプションリンク",
+      "createError": "統合顧客の作成に失敗しました",
+      "loadError": "インバウンドの読み込みに失敗しました"
     }
   },
   "tgbot": {

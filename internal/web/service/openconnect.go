@@ -700,6 +700,14 @@ func (s *OpenConnectService) AddClientWithSub(name string, password string, tota
 	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, subId, email, "", 0, ownerAdminId...)
 }
 
+// AddClientWithSubInbounds creates a fresh user bound to a subscription
+// identity with an explicit inbound entitlement — the shape unified
+// customer creation uses, where the caller has already verified that the
+// name and the SubId are unused (so no refresh-upsert semantics apply).
+func (s *OpenConnectService) AddClientWithSubInbounds(name string, password string, totalGB int64, expiryTime int64, limitIP int, subId string, email string, inboundIds string, speedLimit int, ownerAdminId ...int) error {
+	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, subId, email, normalizeInboundIdsInput(inboundIds), speedLimit, ownerAdminId...)
+}
+
 func (s *OpenConnectService) addClientInternal(name string, password string, totalGB int64, expiryTime int64, limitIP int, subId string, email string, inboundIds string, speedLimit int, ownerAdminId ...int) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()

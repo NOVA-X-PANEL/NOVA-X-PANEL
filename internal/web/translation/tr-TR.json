@@ -2854,6 +2854,32 @@
       "msgInboundDeleted": "Inbound silindi",
       "kindIkev2": "IKEv2",
       "kindL2tp": "L2TP"
+    },
+    "unifiedClient": {
+      "button": "Birleşik müşteri",
+      "title": "Birleşik müşteri oluştur",
+      "desc": "Müşteriyi seçilen her modülde aynı ad, parola, plan ve abonelik kimliğiyle oluşturur — tüm protokoller için tek bir birleşik abonelik bağlantısı.",
+      "name": "Kullanıcı adı",
+      "password": "Parola",
+      "passwordHint": "Otomatik oluşturmak için boş bırakın",
+      "subId": "Abonelik kimliği",
+      "subIdHint": "Otomatik oluşturmak için boş bırakın",
+      "totalGB": "Toplam trafik (GB, 0 = sınırsız)",
+      "expiryDate": "Bitiş tarihi",
+      "limitIp": "Maks. bağlantı (0 = sınırsız)",
+      "protocols": "Protokoller ve inbound'lar",
+      "openvpn": "OpenVPN",
+      "openconnect": "OpenConnect (Cisco)",
+      "ikev2": "IKEv2",
+      "l2tp": "L2TP",
+      "noInbounds": "Yapılandırılmış inbound yok",
+      "selectAtLeastOne": "En az bir protokol inbound'ı seçin",
+      "nameRequired": "Kullanıcı adı zorunludur",
+      "create": "Müşteri oluştur",
+      "created": "Müşteri başarıyla oluşturuldu",
+      "subLink": "Abonelik bağlantısı",
+      "createError": "Birleşik müşteri oluşturulamadı",
+      "loadError": "Inbound'lar yüklenemedi"
     }
   },
   "tgbot": {

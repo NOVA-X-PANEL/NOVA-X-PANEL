@@ -2854,6 +2854,32 @@
       "msgInboundDeleted": "Đã xóa inbound",
       "kindIkev2": "IKEv2",
       "kindL2tp": "L2TP"
+    },
+    "unifiedClient": {
+      "button": "Khách hàng hợp nhất",
+      "title": "Tạo khách hàng hợp nhất",
+      "desc": "Tạo khách hàng trong mọi mô-đun đã chọn với cùng tên, mật khẩu, gói và ID đăng ký — một liên kết đăng ký kết hợp duy nhất cho mọi giao thức.",
+      "name": "Tên người dùng",
+      "password": "Mật khẩu",
+      "passwordHint": "Để trống để tự động tạo",
+      "subId": "ID đăng ký",
+      "subIdHint": "Để trống để tự động tạo",
+      "totalGB": "Tổng lưu lượng (GB, 0 = không giới hạn)",
+      "expiryDate": "Ngày hết hạn",
+      "limitIp": "Kết nối tối đa (0 = không giới hạn)",
+      "protocols": "Giao thức và inbound",
+      "openvpn": "OpenVPN",
+      "openconnect": "OpenConnect (Cisco)",
+      "ikev2": "IKEv2",
+      "l2tp": "L2TP",
+      "noInbounds": "Chưa cấu hình inbound nào",
+      "selectAtLeastOne": "Chọn ít nhất một inbound giao thức",
+      "nameRequired": "Tên người dùng là bắt buộc",
+      "create": "Tạo khách hàng",
+      "created": "Đã tạo khách hàng thành công",
+      "subLink": "Liên kết đăng ký",
+      "createError": "Không thể tạo khách hàng hợp nhất",
+      "loadError": "Không thể tải danh sách inbound"
     }
   },
   "tgbot": {

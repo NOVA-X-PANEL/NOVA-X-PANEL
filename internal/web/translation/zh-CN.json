@@ -2854,6 +2854,32 @@
       "msgInboundDeleted": "入站已删除",
       "kindIkev2": "IKEv2",
       "kindL2tp": "L2TP"
+    },
+    "unifiedClient": {
+      "button": "统一客户",
+      "title": "创建统一客户",
+      "desc": "在每个选定的模块中以相同的名称、密码、套餐和订阅 ID 创建客户——一个适用于所有协议的合并订阅链接。",
+      "name": "用户名",
+      "password": "密码",
+      "passwordHint": "留空自动生成",
+      "subId": "订阅 ID",
+      "subIdHint": "留空自动生成",
+      "totalGB": "总流量 (GB，0 = 不限)",
+      "expiryDate": "到期日期",
+      "limitIp": "最大连接数 (0 = 不限)",
+      "protocols": "协议与入站",
+      "openvpn": "OpenVPN",
+      "openconnect": "OpenConnect (Cisco)",
+      "ikev2": "IKEv2",
+      "l2tp": "L2TP",
+      "noInbounds": "尚未配置入站",
+      "selectAtLeastOne": "至少选择一个协议入站",
+      "nameRequired": "用户名为必填项",
+      "create": "创建客户",
+      "created": "客户创建成功",
+      "subLink": "订阅链接",
+      "createError": "创建统一客户失败",
+      "loadError": "加载入站失败"
     }
   },
   "tgbot": {

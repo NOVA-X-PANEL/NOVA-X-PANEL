@@ -40,6 +40,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { HttpUtil } from '@/utils';
+import { UnifiedClientButton } from './UnifiedClientModal';
 import { useTheme } from '@/hooks/useTheme';
 import AppSidebar from '@/layouts/AppSidebar';
 import { useAdmin } from '@/pg-ui/hooks/use-admin';
@@ -850,10 +851,17 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
               <Card
                 title={t(`${ns}.clients`)}
                 extra={
-                  canCreate ? (
-                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
-                      {t(`${ns}.addClient`)}
-                    </Button>
+                  canCreate || ownerAdmin ? (
+                    <Space>
+                      {ownerAdmin && (
+                        <UnifiedClientButton onCreated={() => void fetchStatus()} />
+                      )}
+                      {canCreate && (
+                        <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
+                          {t(`${ns}.addClient`)}
+                        </Button>
+                      )}
+                    </Space>
                   ) : null
                 }
               >

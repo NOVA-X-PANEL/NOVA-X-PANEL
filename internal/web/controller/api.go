@@ -260,6 +260,10 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	l2tp := api.Group("/l2tp")
 	NewL2TPController(l2tp)
 
+	// Unified multi-module customer creation (NOVA X PANEL)
+	unifiedClients := api.Group("/unified-clients")
+	NewUnifiedClientController(unifiedClients)
+
 	// Extra routes
 	api.POST("/backuptotgbot", requireOwnerRole(), a.BackuptoTgbot)
 }

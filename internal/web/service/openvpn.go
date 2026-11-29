@@ -75,6 +75,18 @@ func setClientBlocked(name string, blocked bool) error {
 	if !validClientNameRegexp.MatchString(name) || name == "server" {
 		return fmt.Errorf("invalid client name")
 	}
+	// Multi-inbound path: update the CCD entry of every inbound the user
+	// is entitled to (and clear stale entries elsewhere).
+	if db := database.GetDB(); db != nil {
+		var user model.OpenVPNUser
+		svc := &OpenVPNService{}
+		if err := db.Where("name = ?", name).First(&user).Error; err == nil {
+			if inbounds := svc.listOpenVPNInbounds(); len(inbounds) > 0 {
+				svc.syncCCDForUser(&user, inbounds, blocked)
+				return nil
+			}
+		}
+	}
 	if err := ensureCcdDir(); err != nil {
 		return err
 	}
@@ -129,6 +141,12 @@ type OpenVPNClientInfo struct {
 	OwnerAdminUsername string   `json:"owner_admin_username"`
 	SubId              string   `json:"sub_id"`
 	SubUrl             string   `json:"sub_url"`
+	// InboundIds is the stored entitlement (JSON id list, "" = default
+	// inbound only); StaticIp is the optional pinned tunnel address.
+	// Additive fields for the multi-inbound UI — existing fields are
+	// untouched so the shop bot's parsing keeps working.
+	InboundIds string `json:"inboundIds"`
+	StaticIp   string `json:"staticIp"`
 }
 
 // OpenVPNAccessScope defines the permission boundary for the acting admin.
@@ -179,6 +197,9 @@ type OpenVPNStatus struct {
 	ConnectedClients   []OpenVPNConnectedClient `json:"connected_clients"`
 	Clients            []OpenVPNClientInfo      `json:"clients"`
 	AdminStats         []OpenVPNAdminUsage      `json:"admin_stats"`
+	// Inbounds lists every openvpn VpnInbound (always present, possibly
+	// empty on a fresh install before the registry migration ran).
+	Inbounds []model.VpnInbound `json:"inbounds"`
 }
 
 // OpenVPNService manages OpenVPN server, easy-rsa certificates, client configs, and accounting.
@@ -246,40 +267,41 @@ func FormatBytes(bytes int64) string {
 	return fmt.Sprintf("%.2f GB", float64(bytes)/(1024*1024*1024))
 }
 
-// KillClient disconnects any active OpenVPN session matching common_name via management socket.
+// KillClient disconnects any active OpenVPN session matching common_name.
+// It tries the management socket of every inbound the client is entitled
+// to, so a client connected on a non-default inbound is kicked too.
 func (s *OpenVPNService) KillClient(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil
 	}
-
-	sessions, _ := s.QueryManagementSessions()
-
-	conn, err := net.DialTimeout("tcp", getMgmtAddress(), 1*time.Second)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-
-	reader := bufio.NewReader(conn)
-	_, _ = reader.ReadString('\n') // read banner
-
-	// 1. Kill by common name
-	_, _ = fmt.Fprintf(conn, "kill %s\n", name)
-
-	// 2. Kill by exact IP:port for all matching sessions
-	for _, sess := range sessions {
-		if strings.EqualFold(sess.CommonName, name) && sess.RealAddress != "" {
-			_, _ = fmt.Fprintf(conn, "kill %s\n", sess.RealAddress)
+	var firstErr error
+	killed := false
+	for _, addr := range s.entitledMgmtAddrs(name) {
+		sessions, _ := s.QueryManagementSessionsFor(addr)
+		if err := s.killClientAt(addr, name, sessions); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		killed = true
+	}
+	if !killed {
+		return firstErr
 	}
 	return nil
 }
 
-// QueryManagementSessions reads all live connected sessions from the OpenVPN management interface.
+// QueryManagementSessions reads all live connected sessions from the
+// default inbound's management interface.
 func (s *OpenVPNService) QueryManagementSessions() ([]OpenVPNLiveSession, error) {
-	conn, err := net.DialTimeout("tcp", getMgmtAddress(), 1*time.Second)
+	return s.queryManagementSessionsAt(getMgmtAddress())
+}
+
+// queryManagementSessionsAt reads live sessions from one management socket.
+func (s *OpenVPNService) queryManagementSessionsAt(mgmtAddr string) ([]OpenVPNLiveSession, error) {
+	conn, err := net.DialTimeout("tcp", effectiveMgmtAddr(mgmtAddr), 1*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -468,13 +490,12 @@ func (s *OpenVPNService) ApplyLiveSessionDeltas(liveSessions []OpenVPNLiveSessio
 	return nil
 }
 
-// SyncTraffic scrapes live sessions from the management socket and records traffic deltas in DB.
+// SyncTraffic scrapes live sessions from every inbound's management
+// socket and records the combined traffic deltas in DB. Sessions are
+// aggregated first and applied in one pass so the delta bookkeeping
+// never mistakes a session on another inbound for a disconnect.
 func (s *OpenVPNService) SyncTraffic() error {
-	sessions, err := s.QueryManagementSessions()
-	if err != nil {
-		return err
-	}
-	return s.ApplyLiveSessionDeltas(sessions)
+	return s.ApplyLiveSessionDeltas(s.aggregateSessions())
 }
 
 // SyncAllCCD synchronizes all client CCD files against current database quotas and expiration state.
@@ -500,7 +521,7 @@ func (s *OpenVPNService) SyncAllCCD() error {
 		}
 	}
 
-	liveSessions, _ := s.QueryManagementSessions()
+	liveSessions := s.aggregateSessions()
 	onlineMap := make(map[string]bool)
 	for _, sess := range liveSessions {
 		if sess.CommonName != "" && sess.CommonName != "UNDEF" {
@@ -508,14 +529,15 @@ func (s *OpenVPNService) SyncAllCCD() error {
 		}
 	}
 
-	for _, u := range users {
-		totalUsed := u.Up + u.Down
-		isExpired := u.ExpiryTime > 0 && nowMs >= u.ExpiryTime
-		isTrafficExceeded := u.TotalGB > 0 && totalUsed >= (u.TotalGB*1024*1024*1024)
-		isAdminExceeded := u.OwnerAdminId > 0 && adminLimitMap[u.OwnerAdminId]
-
-		shouldBlock := !u.Enable || isExpired || isTrafficExceeded || isAdminExceeded || u.CombinedBlock
-		_ = setClientBlocked(u.Name, shouldBlock)
+	inbounds := s.listOpenVPNInbounds()
+	for i := range users {
+		u := &users[i]
+		shouldBlock := openVPNUserBlocked(u, adminLimitMap, nowMs)
+		if len(inbounds) > 0 {
+			s.syncCCDForUser(u, inbounds, shouldBlock)
+		} else {
+			_ = setClientBlocked(u.Name, shouldBlock)
+		}
 
 		if shouldBlock && onlineMap[strings.ToLower(u.Name)] {
 			_ = s.KillClient(u.Name)
@@ -537,25 +559,29 @@ func (s *OpenVPNService) EnforceDeviceLimits() {
 		return
 	}
 
-	sessions, err := s.QueryManagementSessions()
-	if err != nil || len(sessions) == 0 {
-		return
-	}
-
 	userLimitMap := make(map[string]int)
 	for _, u := range limitedUsers {
 		userLimitMap[strings.ToLower(strings.TrimSpace(u.Name))] = u.LimitIP
 	}
 
-	// Group sessions by common name
-	sessionsByCN := make(map[string][]OpenVPNLiveSession)
-	for _, sess := range sessions {
-		cn := strings.ToLower(strings.TrimSpace(sess.CommonName))
-		if cn == "" || cn == "undef" || cn == "server" {
-			continue
-		}
-		if _, ok := userLimitMap[cn]; ok {
-			sessionsByCN[cn] = append(sessionsByCN[cn], sess)
+	// Group sessions by common name ACROSS all inbounds: the device
+	// limit is per client, not per inbound. Each session remembers the
+	// management socket it lives on so excess sessions are killed on
+	// the right instance.
+	type locatedSession struct {
+		addr string
+		sess OpenVPNLiveSession
+	}
+	sessionsByCN := make(map[string][]locatedSession)
+	for addr, sessions := range s.sessionsByMgmt() {
+		for _, sess := range sessions {
+			cn := strings.ToLower(strings.TrimSpace(sess.CommonName))
+			if cn == "" || cn == "undef" || cn == "server" {
+				continue
+			}
+			if _, ok := userLimitMap[cn]; ok {
+				sessionsByCN[cn] = append(sessionsByCN[cn], locatedSession{addr, sess})
+			}
 		}
 	}
 
@@ -563,22 +589,34 @@ func (s *OpenVPNService) EnforceDeviceLimits() {
 		return
 	}
 
-	conn, dialErr := net.DialTimeout("tcp", getMgmtAddress(), 1*time.Second)
-	if dialErr != nil {
-		return
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-
 	for cn, userSessions := range sessionsByCN {
 		limit := userLimitMap[cn]
-		if limit > 0 && len(userSessions) > limit {
-			// Kill excess sessions beyond limit
-			for i := limit; i < len(userSessions); i++ {
-				if userSessions[i].RealAddress != "" {
-					_, _ = fmt.Fprintf(conn, "kill %s\n", userSessions[i].RealAddress)
-				}
+		if limit <= 0 || len(userSessions) <= limit {
+			continue
+		}
+		// Kill excess sessions beyond limit, each on its own socket.
+		conns := map[string]net.Conn{}
+		defer func() {
+			for _, conn := range conns {
+				_ = conn.Close()
 			}
+		}()
+		for i := limit; i < len(userSessions); i++ {
+			ls := userSessions[i]
+			if ls.sess.RealAddress == "" {
+				continue
+			}
+			conn, ok := conns[ls.addr]
+			if !ok {
+				dialed, dialErr := net.DialTimeout("tcp", effectiveMgmtAddr(ls.addr), 1*time.Second)
+				if dialErr != nil {
+					continue
+				}
+				_ = dialed.SetDeadline(time.Now().Add(2 * time.Second))
+				conns[ls.addr] = dialed
+				conn = dialed
+			}
+			_, _ = fmt.Fprintf(conn, "kill %s\n", ls.sess.RealAddress)
 		}
 	}
 }
@@ -1283,12 +1321,37 @@ func getIranTunnelIP() string {
 }
 
 func (s *OpenVPNService) GetStatus(scopes ...OpenVPNAccessScope) (*OpenVPNStatus, error) {
+	return s.getStatus("", scopes...)
+}
+
+// GetStatusForInbound is GetStatus scoped to one inbound (ref = "" for
+// the default, a numeric id, or an inbound name): port/proto/subnet and
+// the online-client view describe that inbound only. The payload always
+// carries the full inbounds list either way.
+func (s *OpenVPNService) GetStatusForInbound(ref string, scopes ...OpenVPNAccessScope) (*OpenVPNStatus, error) {
+	return s.getStatus(ref, scopes...)
+}
+
+func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessScope) (*OpenVPNStatus, error) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
 	scope := OpenVPNAccessScope{Mode: 2, IsOwner: true}
 	if len(scopes) > 0 {
 		scope = scopes[0]
+	}
+
+	// Resolve the optional inbound scope ("" keeps the legacy
+	// whole-module view, aggregated across inbounds).
+	var scopedIB *model.VpnInbound
+	if inboundRef != "" && database.GetDB() != nil {
+		if ib, err := NewVpnInboundService().ResolveInboundByRef(model.VpnInboundKindOpenVPN, inboundRef); err == nil {
+			scopedIB = ib
+		}
+	}
+	allInbounds := s.listOpenVPNInbounds()
+	if allInbounds == nil {
+		allInbounds = []model.VpnInbound{}
 	}
 
 	status := &OpenVPNStatus{
@@ -1303,6 +1366,7 @@ func (s *OpenVPNService) GetStatus(scopes ...OpenVPNAccessScope) (*OpenVPNStatus
 		ConnectedClients:   []OpenVPNConnectedClient{},
 		Clients:            []OpenVPNClientInfo{},
 		AdminStats:         []OpenVPNAdminUsage{},
+		Inbounds:           allInbounds,
 	}
 
 	hasOpenvpn := false
@@ -1333,10 +1397,14 @@ func (s *OpenVPNService) GetStatus(scopes ...OpenVPNAccessScope) (*OpenVPNStatus
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "systemctl", "is-active", openvpnUnitName).Output()
+	unitName := openvpnUnitName
+	if scopedIB != nil && !scopedIB.IsDefault {
+		unitName = ovpnInboundRuntime(scopedIB).Unit + ".service"
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", "is-active", unitName).Output()
 	if err == nil && strings.TrimSpace(string(out)) == "active" {
 		status.Running = true
-	} else {
+	} else if scopedIB == nil || scopedIB.IsDefault {
 		outAlt, errAlt := exec.CommandContext(ctx, "systemctl", "is-active", "openvpn@server.service").Output()
 		if errAlt == nil && strings.TrimSpace(string(outAlt)) == "active" {
 			status.Running = true
@@ -1394,8 +1462,34 @@ func (s *OpenVPNService) GetStatus(scopes ...OpenVPNAccessScope) (*OpenVPNStatus
 	status.RemoteHost = savedHost
 	status.RemotePort = savedPort
 
-	// Read live sessions via management socket and sync deltas to DB
-	liveSessions, _ := s.QueryManagementSessions()
+	// A scoped view describes the resolved inbound's own endpoint.
+	if scopedIB != nil {
+		if scopedIB.Port > 0 {
+			status.Port = scopedIB.Port
+		}
+		if scopedIB.Proto != "" {
+			status.Proto = scopedIB.Proto
+		}
+		if scopedIB.Subnet != "" {
+			status.Subnet = scopedIB.Subnet
+		}
+		if scopedIB.RemoteHost != "" {
+			status.RemoteHost = scopedIB.RemoteHost
+		}
+		if rp := scopedIB.PublicRemotePort(); rp > 0 {
+			status.RemotePort = rp
+		}
+	}
+
+	// Read live sessions via the management socket(s) and sync deltas
+	// to DB: only the scoped inbound's socket when scoped, otherwise
+	// every inbound aggregated in a single delta pass.
+	var liveSessions []OpenVPNLiveSession
+	if scopedIB != nil {
+		liveSessions, _ = s.QueryManagementSessionsFor(ovpnInboundRuntime(scopedIB).MgmtAddr)
+	} else {
+		liveSessions = s.aggregateSessions()
+	}
 	_ = s.ApplyLiveSessionDeltas(liveSessions)
 
 	var sessionsByCN = make(map[string][]OpenVPNLiveSession)
@@ -1564,6 +1658,8 @@ func (s *OpenVPNService) GetStatus(scopes ...OpenVPNAccessScope) (*OpenVPNStatus
 			OwnerAdminUsername: adminNameMap[u.OwnerAdminId],
 			SubId:              u.SubId,
 			SubUrl:             subUrl,
+			InboundIds:         u.InboundIds,
+			StaticIp:           u.StaticIp,
 		}
 
 		status.Clients = append(status.Clients, clientInfo)
@@ -1678,31 +1774,8 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		return fmt.Errorf("client '%s' already exists in certificates", name)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	cmd := fmt.Sprintf("cd %s && ./easyrsa --batch build-client-full %s nopass", defaultEasyRsaDir, name)
-	out, err := s.execPrivilegedBash(ctx, cmd)
-	if err != nil || func() bool { _, e := os.Stat(crtFile); return e != nil }() {
-		opensslCmd := fmt.Sprintf(`
-mkdir -p /etc/openvpn/easy-rsa/pki/reqs /etc/openvpn/easy-rsa/pki/issued /etc/openvpn/easy-rsa/pki/private /etc/openvpn/easy-rsa/pki/inline
-[ -f /etc/openvpn/easy-rsa/vars ] || touch /etc/openvpn/easy-rsa/vars
-openssl req -new -nodes -newkey rsa:2048 \
-    -keyout /etc/openvpn/easy-rsa/pki/private/%s.key \
-    -out /tmp/%s.csr -subj "/CN=%s" >/dev/null 2>&1
-cat << 'EOF_EXT' > /tmp/%s.ext
-basicConstraints = CA:FALSE
-keyUsage = digitalSignature
-extendedKeyUsage = clientAuth
-EOF_EXT
-openssl x509 -req -in /tmp/%s.csr \
-    -CA /etc/openvpn/server/ca.crt -CAkey /etc/openvpn/server/ca.key \
-    -CAcreateserial -out /etc/openvpn/easy-rsa/pki/issued/%s.crt -days 3650 -extfile /tmp/%s.ext >/dev/null 2>&1
-rm -f /tmp/%s.csr /tmp/%s.ext
-`, name, name, name, name, name, name, name, name, name)
-		if outOss, errOss := s.execPrivilegedBash(ctx, opensslCmd); errOss != nil {
-			return fmt.Errorf("failed to create client: %v (output: %s / openssl: %s)", err, string(out), string(outOss))
-		}
+	if err := s.issueClientCert(name); err != nil {
+		return err
 	}
 
 	uOwner := 0
@@ -1960,24 +2033,40 @@ func (s *OpenVPNService) UpdateClient(name string, password string, totalGB int6
 	if shouldBlock {
 		_ = s.KillClient(name)
 	} else if user.LimitIP > 0 {
-		// Enforce concurrent limit immediately on active sessions
-		if sessions, err := s.QueryManagementSessions(); err == nil {
-			var matching []OpenVPNLiveSession
+		// Enforce concurrent limit immediately on active sessions,
+		// counted across every entitled inbound.
+		type locatedSession struct {
+			addr string
+			sess OpenVPNLiveSession
+		}
+		var matching []locatedSession
+		for addr, sessions := range s.sessionsByMgmt() {
 			for _, sess := range sessions {
 				if strings.EqualFold(sess.CommonName, name) {
-					matching = append(matching, sess)
+					matching = append(matching, locatedSession{addr, sess})
 				}
 			}
-			if len(matching) > user.LimitIP {
-				conn, dialErr := net.DialTimeout("tcp", getMgmtAddress(), 1*time.Second)
-				if dialErr == nil {
-					for i := user.LimitIP; i < len(matching); i++ {
-						if matching[i].RealAddress != "" {
-							_, _ = fmt.Fprintf(conn, "kill %s\n", matching[i].RealAddress)
-						}
-					}
-					_ = conn.Close()
+		}
+		if len(matching) > user.LimitIP {
+			conns := map[string]net.Conn{}
+			for i := user.LimitIP; i < len(matching); i++ {
+				ls := matching[i]
+				if ls.sess.RealAddress == "" {
+					continue
 				}
+				conn, ok := conns[ls.addr]
+				if !ok {
+					dialed, dialErr := net.DialTimeout("tcp", effectiveMgmtAddr(ls.addr), 1*time.Second)
+					if dialErr != nil {
+						continue
+					}
+					conns[ls.addr] = dialed
+					conn = dialed
+				}
+				_, _ = fmt.Fprintf(conn, "kill %s\n", ls.sess.RealAddress)
+			}
+			for _, conn := range conns {
+				_ = conn.Close()
 			}
 		}
 	}
@@ -2002,8 +2091,8 @@ func (s *OpenVPNService) ResetClientTraffic(name string) error {
 		return err
 	}
 
-	if sessions, err := s.QueryManagementSessions(); err == nil {
-		for _, sess := range sessions {
+	{
+		for _, sess := range s.aggregateSessions() {
 			if strings.EqualFold(sess.CommonName, name) {
 				realAddr := strings.TrimSpace(sess.RealAddress)
 				realIp := realAddr
@@ -2048,12 +2137,7 @@ func (s *OpenVPNService) DeleteClient(name string) error {
 	_ = s.KillClient(name)
 	_ = setClientBlocked(name, false)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	cmd := fmt.Sprintf("mkdir -p %s/pki/reqs %s/pki/inline && [ -f %s/vars ] || touch %s/vars && cd %s && (./easyrsa --batch revoke %s >/dev/null 2>&1 || true) && rm -f pki/issued/%s.crt pki/private/%s.key pki/reqs/%s.req pki/inline/%s.inline",
-		defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, name, name, name, name, name)
-	_, _ = s.execPrivilegedBash(ctx, cmd)
+	s.revokeClientCert(name)
 
 	db := database.GetDB()
 	_ = db.Where("LOWER(name) = ?", strings.ToLower(name)).Delete(&model.OpenVPNSession{}).Error
@@ -2096,31 +2180,9 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 		remotePort = savedPort
 	}
 
-	caPath := filepath.Join(defaultServerDir, "ca.crt")
-	if _, err := os.Stat(caPath); os.IsNotExist(err) {
-		caPath = filepath.Join(defaultEasyRsaDir, "pki", "ca.crt")
-	}
-	crtPath := filepath.Join(defaultEasyRsaDir, "pki", "issued", name+".crt")
-	keyPath := filepath.Join(defaultEasyRsaDir, "pki", "private", name+".key")
-
-	caData, err := os.ReadFile(caPath)
+	caData, cleanCert, keyData, err := readClientCertMaterial(name)
 	if err != nil {
-		return "", fmt.Errorf("failed to read ca.crt: %w", err)
-	}
-	crtRaw, err := os.ReadFile(crtPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to read %s.crt: %w", name, err)
-	}
-	keyData, err := os.ReadFile(keyPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to read %s.key: %w", name, err)
-	}
-
-	certRegex := regexp.MustCompile(`(?s)-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----`)
-	matches := certRegex.FindAllString(string(crtRaw), -1)
-	cleanCert := string(crtRaw)
-	if len(matches) > 0 {
-		cleanCert = matches[0]
+		return "", err
 	}
 
 	authPassBlock := openVPNAuthPassBlock(user.Name, user.Password, inlineAuth)
@@ -2130,38 +2192,7 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 		proto = "tcp"
 	}
 
-	ovpn := fmt.Sprintf(`client
-dev tun
-proto %s
-remote %s %d
-resolv-retry infinite
-nobind
-persist-key
-persist-tun
-;remote-cert-tls server
-data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
-data-ciphers-fallback AES-256-GCM
-cipher AES-256-GCM
-auth SHA256
-tun-mtu 1400
-mssfix 1240
-sndbuf 524288
-rcvbuf 524288
-tcp-nodelay
-verb 3
-%s
-<ca>
-%s
-</ca>
-<cert>
-%s
-</cert>
-<key>
-%s
-</key>
-`, proto, remoteIP, remotePort, authPassBlock, strings.TrimSpace(string(caData)), strings.TrimSpace(cleanCert), strings.TrimSpace(string(keyData)))
-
-	return ovpn, nil
+	return buildClientProfile(proto, remoteIP, remotePort, authPassBlock, caData, cleanCert, keyData, ""), nil
 }
 
 // GetGenericClientConfig returns a generic .ovpn profile template that authenticates via username and password.

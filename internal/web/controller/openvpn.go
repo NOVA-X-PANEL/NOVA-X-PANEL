@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -53,6 +54,16 @@ func (a *OpenVPNController) initRouter(g *gin.RouterGroup) {
 	), a.genericConfig)
 	g.POST("/restart", requireOwnerRole(), a.restart)
 	g.GET("/log", requireOwnerRole(), a.log)
+	g.GET("/inbounds", requireAnyPanelPermission(
+		panelPermissionRequirement{"openvpn", "read"},
+		panelPermissionRequirement{"openvpn", "view"},
+		panelPermissionRequirement{"openvpn", "read_simple"},
+	), a.listInbounds)
+	g.POST("/inbounds/add", requireOwnerRole(), a.addInbound)
+	g.POST("/inbounds/update", requireOwnerRole(), a.updateInbound)
+	g.POST("/inbounds/del", requireOwnerRole(), a.delInbound)
+	g.GET("/config", requireOwnerRole(), a.inboundConfig)
+	g.POST("/replaceCert", requireAnyPanelPermission(panelPermissionRequirement{"openvpn", "update"}), a.replaceCert)
 }
 
 func (a *OpenVPNController) openvpnScope(c *gin.Context, permission string) service.OpenVPNAccessScope {
@@ -162,7 +173,7 @@ func (a *OpenVPNController) loginUser(c *gin.Context) *model.User {
 
 func (a *OpenVPNController) status(c *gin.Context) {
 	scope := a.openvpnScope(c, "read")
-	status, err := a.openvpnService.GetStatus(scope)
+	status, err := a.openvpnService.GetStatusForInbound(strings.TrimSpace(c.Query("inbound")), scope)
 	jsonObj(c, status, err)
 }
 
@@ -173,6 +184,10 @@ type openVPNAddForm struct {
 	ExpiryTime   int64  `json:"expiryTime" form:"expiryTime"`
 	LimitIP      int    `json:"limitIp" form:"limitIp"`
 	OwnerAdminId int    `json:"ownerAdminId" form:"ownerAdminId"`
+	// InboundIds accepts a JSON array string ("[1,2]") or a comma list
+	// ("1,2"); StaticIp optionally pins the client's tunnel address.
+	InboundIds string `json:"inboundIds" form:"inboundIds"`
+	StaticIp   string `json:"staticIp" form:"staticIp"`
 }
 
 func (a *OpenVPNController) addClient(c *gin.Context) {
@@ -199,7 +214,34 @@ func (a *OpenVPNController) addClient(c *gin.Context) {
 	}
 
 	err := a.openvpnService.AddClient(name, password, form.TotalGB, form.ExpiryTime, form.LimitIP, ownerAdminId)
+	if err == nil && (form.InboundIds != "" || form.StaticIp != "") {
+		err = a.applyClientEntitlement(c, name, form.InboundIds, form.StaticIp)
+	}
 	jsonMsg(c, fmt.Sprintf("Client '%s' created successfully", name), err)
+}
+
+// applyClientEntitlement normalises and persists a client's inbound
+// entitlement / static IP from the add/update forms. Fields absent from
+// the request leave the stored values untouched (update semantics).
+func (a *OpenVPNController) applyClientEntitlement(c *gin.Context, name, inboundIdsRaw, staticIp string) error {
+	_, hasIds := c.GetPostForm("inboundIds")
+	_, hasIp := c.GetPostForm("staticIp")
+	if c.ContentType() == "application/json" {
+		if inboundIdsRaw != "" {
+			hasIds = true
+		}
+		if staticIp != "" {
+			hasIp = true
+		}
+	}
+	if !hasIds && !hasIp {
+		return nil
+	}
+	stored, err := service.NormalizeInboundIdsInput(inboundIdsRaw)
+	if err != nil {
+		return err
+	}
+	return a.openvpnService.UpdateClientEntitlement(name, stored, staticIp, hasIds, hasIp)
 }
 
 type openVPNUpdateForm struct {
@@ -212,6 +254,8 @@ type openVPNUpdateForm struct {
 	LimitIP       int    `json:"limitIp" form:"limitIp"`
 	LimitIPAlt    int    `json:"limit_ip" form:"limit_ip"`
 	Enable        *bool  `json:"enable" form:"enable"`
+	InboundIds    string `json:"inboundIds" form:"inboundIds"`
+	StaticIp      string `json:"staticIp" form:"staticIp"`
 }
 
 func (a *OpenVPNController) updateClient(c *gin.Context) {
@@ -261,6 +305,9 @@ func (a *OpenVPNController) updateClient(c *gin.Context) {
 	}
 
 	err := a.openvpnService.UpdateClient(name, password, totalGB, expiryTime, limitIP, enable)
+	if err == nil {
+		err = a.applyClientEntitlement(c, name, form.InboundIds, form.StaticIp)
+	}
 	jsonMsg(c, fmt.Sprintf("Client '%s' updated successfully", name), err)
 }
 
@@ -429,6 +476,147 @@ func (a *OpenVPNController) install(c *gin.Context) {
 }
 
 func (a *OpenVPNController) log(c *gin.Context) {
+	if ref := strings.TrimSpace(c.Query("inbound")); ref != "" {
+		ib, err := service.NewVpnInboundService().ResolveInboundByRef(model.VpnInboundKindOpenVPN, ref)
+		if err != nil || ib == nil {
+			jsonObj(c, gin.H{"log": ""}, fmt.Errorf("inbound %q not found", ref))
+			return
+		}
+		logContent, err := a.openvpnService.GetLogForInbound(ib)
+		jsonObj(c, gin.H{"log": logContent}, err)
+		return
+	}
 	logContent, err := a.openvpnService.GetLog()
 	jsonObj(c, gin.H{"log": logContent}, err)
+}
+
+// --- multi-inbound endpoints ----------------------------------------------
+
+func (a *OpenVPNController) listInbounds(c *gin.Context) {
+	inbounds, err := service.NewVpnInboundService().ListInbounds(model.VpnInboundKindOpenVPN)
+	jsonObj(c, inbounds, err)
+}
+
+type openVPNInboundForm struct {
+	Id         int    `json:"id" form:"id"`
+	Name       string `json:"name" form:"name"`
+	Remark     string `json:"remark" form:"remark"`
+	Port       int    `json:"port" form:"port"`
+	Proto      string `json:"proto" form:"proto"`
+	Subnet     string `json:"subnet" form:"subnet"`
+	RemoteHost string `json:"remoteHost" form:"remoteHost"`
+	RemotePort int    `json:"remotePort" form:"remotePort"`
+	Settings   string `json:"settings" form:"settings"`
+	Enable     *bool  `json:"enable" form:"enable"`
+}
+
+func (f *openVPNInboundForm) toModel() *model.VpnInbound {
+	ib := &model.VpnInbound{
+		Id: f.Id, Kind: model.VpnInboundKindOpenVPN, Name: f.Name,
+		Remark: f.Remark, Port: f.Port, Proto: f.Proto, Subnet: f.Subnet,
+		RemoteHost: f.RemoteHost, RemotePort: f.RemotePort,
+		Settings: f.Settings, Enable: true,
+	}
+	if f.Enable != nil {
+		ib.Enable = *f.Enable
+	}
+	return ib
+}
+
+func (a *OpenVPNController) addInbound(c *gin.Context) {
+	var form openVPNInboundForm
+	_ = c.ShouldBind(&form)
+	ib := form.toModel()
+	svc := service.NewVpnInboundService()
+	if err := svc.CreateInbound(ib); err != nil {
+		jsonMsg(c, "Failed to create inbound", err)
+		return
+	}
+	err := a.openvpnService.SyncOpenVPNInbound(ib)
+	jsonMsg(c, fmt.Sprintf("Inbound '%s' created successfully", ib.Name), err)
+}
+
+func (a *OpenVPNController) updateInbound(c *gin.Context) {
+	var form openVPNInboundForm
+	_ = c.ShouldBind(&form)
+	svc := service.NewVpnInboundService()
+	if err := svc.UpdateInbound(form.toModel()); err != nil {
+		jsonMsg(c, "Failed to update inbound", err)
+		return
+	}
+	ib, err := svc.GetInbound(form.Id)
+	if err == nil {
+		err = a.openvpnService.SyncOpenVPNInbound(ib)
+	}
+	jsonMsg(c, "Inbound updated successfully", err)
+}
+
+func (a *OpenVPNController) delInbound(c *gin.Context) {
+	var form struct {
+		Id int `json:"id" form:"id"`
+	}
+	_ = c.ShouldBind(&form)
+	if form.Id <= 0 {
+		if idStr := strings.TrimSpace(c.PostForm("id")); idStr != "" {
+			form.Id, _ = strconv.Atoi(idStr)
+		}
+	}
+	svc := service.NewVpnInboundService()
+	ib, err := svc.GetInbound(form.Id)
+	if err != nil {
+		jsonMsg(c, "Failed to delete inbound", err)
+		return
+	}
+	if err := svc.DeleteInbound(form.Id); err != nil {
+		jsonMsg(c, "Failed to delete inbound", err)
+		return
+	}
+	err = a.openvpnService.RemoveOpenVPNInbound(ib)
+	jsonMsg(c, fmt.Sprintf("Inbound '%s' deleted", ib.Name), err)
+}
+
+// inboundConfig returns one inbound's server config file content
+// (the default inbound resolves to the live legacy server.conf).
+func (a *OpenVPNController) inboundConfig(c *gin.Context) {
+	ref := strings.TrimSpace(c.Query("inbound"))
+	ib, err := service.NewVpnInboundService().ResolveInboundByRef(model.VpnInboundKindOpenVPN, ref)
+	if err != nil || ib == nil {
+		jsonObj(c, nil, fmt.Errorf("inbound %q not found", ref))
+		return
+	}
+	confPath := service.OvpnInboundConfPath(ib)
+	data, err := os.ReadFile(confPath)
+	if err != nil && ib.IsDefault {
+		data, err = os.ReadFile("/etc/openvpn/server.conf")
+	}
+	if err != nil {
+		jsonObj(c, gin.H{"inbound": ib, "config": ""}, err)
+		return
+	}
+	jsonObj(c, gin.H{"inbound": ib, "config": string(data)}, nil)
+}
+
+func (a *OpenVPNController) replaceCert(c *gin.Context) {
+	var form openVPNNameForm
+	_ = c.ShouldBind(&form)
+	name := strings.TrimSpace(form.Name)
+	if name == "" {
+		name = strings.TrimSpace(c.PostForm("name"))
+	}
+	if name == "" {
+		name = strings.TrimSpace(c.Query("name"))
+	}
+
+	scope := a.openvpnScope(c, "update")
+	if err := a.openvpnService.CanManageClient(scope, name); err != nil {
+		pureJsonMsg(c, http.StatusForbidden, false, err.Error())
+		return
+	}
+
+	profile, err := a.openvpnService.ReplaceOpenVPNCertificate(name)
+	if err != nil {
+		jsonMsg(c, "Failed to replace certificate", err)
+		return
+	}
+	jsonObj(c, gin.H{"config": profile, "filename": fmt.Sprintf("%s.ovpn", name)}, nil)
 }

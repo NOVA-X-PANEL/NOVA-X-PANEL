@@ -32,6 +32,14 @@ func (a *OpenConnectController) initRouter(g *gin.RouterGroup) {
 		panelPermissionRequirement{"openconnect", "view"},
 		panelPermissionRequirement{"openconnect", "read_simple"},
 	), a.status)
+	g.GET("/inbounds", requireAnyPanelPermission(
+		panelPermissionRequirement{"openconnect", "read"},
+		panelPermissionRequirement{"openconnect", "view"},
+		panelPermissionRequirement{"openconnect", "read_simple"},
+	), a.listInbounds)
+	g.POST("/inbounds/add", requireOwnerRole(), a.addInbound)
+	g.POST("/inbounds/update", requireOwnerRole(), a.updateInbound)
+	g.POST("/inbounds/del", requireOwnerRole(), a.delInbound)
 	g.POST("/settings", requireOwnerRole(), a.saveSettings)
 	g.POST("/install", requireOwnerRole(), a.install)
 	g.POST("/client/add", requirePanelPermission("openconnect", "create"), a.addClient)
@@ -45,6 +53,11 @@ func (a *OpenConnectController) initRouter(g *gin.RouterGroup) {
 
 func (a *OpenConnectController) status(c *gin.Context) {
 	scope := panelModuleScope(c, "openconnect", "read")
+	if ref := strings.TrimSpace(c.Query("inbound")); ref != "" {
+		status, err := a.openconnectService.GetStatusForInbound(ref, scope)
+		jsonObj(c, status, err)
+		return
+	}
 	status, err := a.openconnectService.GetStatus(scope)
 	jsonObj(c, status, err)
 }
@@ -56,6 +69,8 @@ type openConnectAddForm struct {
 	ExpiryTime   int64  `json:"expiryTime" form:"expiryTime"`
 	LimitIP      int    `json:"limitIp" form:"limitIp"`
 	OwnerAdminId int    `json:"ownerAdminId" form:"ownerAdminId"`
+	InboundIds   string `json:"inboundIds" form:"inboundIds"`
+	SpeedLimit   int    `json:"speedLimit" form:"speedLimit"`
 }
 
 func (a *OpenConnectController) addClient(c *gin.Context) {
@@ -80,7 +95,11 @@ func (a *OpenConnectController) addClient(c *gin.Context) {
 		ownerAdminId = form.OwnerAdminId
 	}
 
-	err := a.openconnectService.AddClient(name, password, form.TotalGB, form.ExpiryTime, form.LimitIP, ownerAdminId)
+	inboundIds := strings.TrimSpace(form.InboundIds)
+	if inboundIds == "" {
+		inboundIds = strings.TrimSpace(c.PostForm("inboundIds"))
+	}
+	err := a.openconnectService.AddClientWithInbounds(name, password, form.TotalGB, form.ExpiryTime, form.LimitIP, inboundIds, form.SpeedLimit, ownerAdminId)
 	jsonMsg(c, fmt.Sprintf("Client '%s' created successfully", name), err)
 }
 
@@ -94,6 +113,9 @@ type openConnectUpdateForm struct {
 	LimitIP       int    `json:"limitIp" form:"limitIp"`
 	LimitIPAlt    int    `json:"limit_ip" form:"limit_ip"`
 	Enable        *bool  `json:"enable" form:"enable"`
+	InboundIds    string `json:"inboundIds" form:"inboundIds"`
+	SpeedLimit    int    `json:"speedLimit" form:"speedLimit"`
+	SpeedLimitAlt int    `json:"speed_limit" form:"speed_limit"`
 }
 
 func (a *OpenConnectController) updateClient(c *gin.Context) {
@@ -140,7 +162,15 @@ func (a *OpenConnectController) updateClient(c *gin.Context) {
 		enable = enableStr == "true" || enableStr == "1"
 	}
 
-	err := a.openconnectService.UpdateClient(name, password, totalGB, expiryTime, limitIP, enable)
+	inboundIds := strings.TrimSpace(form.InboundIds)
+	if inboundIds == "" {
+		inboundIds = strings.TrimSpace(c.PostForm("inboundIds"))
+	}
+	speedLimit := form.SpeedLimit
+	if speedLimit == 0 && form.SpeedLimitAlt != 0 {
+		speedLimit = form.SpeedLimitAlt
+	}
+	err := a.openconnectService.UpdateClientWithInbounds(name, password, totalGB, expiryTime, limitIP, enable, inboundIds, speedLimit)
 	jsonMsg(c, fmt.Sprintf("Client '%s' updated successfully", name), err)
 }
 
@@ -239,4 +269,107 @@ func (a *OpenConnectController) install(c *gin.Context) {
 func (a *OpenConnectController) log(c *gin.Context) {
 	logContent, err := a.openconnectService.GetLog()
 	jsonObj(c, gin.H{"log": logContent}, err)
+}
+
+// --- multi-inbound management -------------------------------------------------
+
+func (a *OpenConnectController) listInbounds(c *gin.Context) {
+	inbounds, err := service.NewVpnInboundService().ListInbounds(model.VpnInboundKindOpenConnect)
+	if inbounds == nil {
+		inbounds = []model.VpnInbound{}
+	}
+	jsonObj(c, inbounds, err)
+}
+
+type openConnectInboundForm struct {
+	Id         int    `json:"id" form:"id"`
+	Name       string `json:"name" form:"name"`
+	Remark     string `json:"remark" form:"remark"`
+	Port       int    `json:"port" form:"port"`
+	Proto      string `json:"proto" form:"proto"`
+	Subnet     string `json:"subnet" form:"subnet"`
+	RemoteHost string `json:"remoteHost" form:"remoteHost"`
+	RemotePort int    `json:"remotePort" form:"remotePort"`
+	Settings   string `json:"settings" form:"settings"`
+	Enable     *bool  `json:"enable" form:"enable"`
+}
+
+func (a *OpenConnectController) addInbound(c *gin.Context) {
+	var form openConnectInboundForm
+	_ = c.ShouldBind(&form)
+	ib := &model.VpnInbound{
+		Kind:       model.VpnInboundKindOpenConnect,
+		Name:       strings.TrimSpace(form.Name),
+		Remark:     form.Remark,
+		Port:       form.Port,
+		Proto:      form.Proto,
+		Subnet:     strings.TrimSpace(form.Subnet),
+		RemoteHost: strings.TrimSpace(form.RemoteHost),
+		RemotePort: form.RemotePort,
+		Settings:   form.Settings,
+		Enable:     true,
+	}
+	if form.Enable != nil {
+		ib.Enable = *form.Enable
+	}
+	svc := service.NewVpnInboundService()
+	if err := svc.CreateInbound(ib); err != nil {
+		jsonMsg(c, "Failed to create OpenConnect inbound", err)
+		return
+	}
+	err := a.openconnectService.SyncOpenConnectInbound(ib)
+	jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' created successfully", ib.Name), err)
+}
+
+func (a *OpenConnectController) updateInbound(c *gin.Context) {
+	var form openConnectInboundForm
+	_ = c.ShouldBind(&form)
+	svc := service.NewVpnInboundService()
+	existing, err := svc.GetInbound(form.Id)
+	if err != nil {
+		jsonMsg(c, "OpenConnect inbound not found", err)
+		return
+	}
+	existing.Remark = form.Remark
+	existing.Port = form.Port
+	existing.Proto = form.Proto
+	existing.Subnet = strings.TrimSpace(form.Subnet)
+	existing.RemoteHost = strings.TrimSpace(form.RemoteHost)
+	existing.RemotePort = form.RemotePort
+	existing.Settings = form.Settings
+	if form.Enable != nil {
+		existing.Enable = *form.Enable
+	}
+	if err := svc.UpdateInbound(existing); err != nil {
+		jsonMsg(c, "Failed to update OpenConnect inbound", err)
+		return
+	}
+	updated, err := svc.GetInbound(form.Id)
+	if err != nil {
+		jsonMsg(c, "OpenConnect inbound not found", err)
+		return
+	}
+	err = a.openconnectService.SyncOpenConnectInbound(updated)
+	jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' updated successfully", updated.Name), err)
+}
+
+type openConnectInboundDelForm struct {
+	Id int `json:"id" form:"id"`
+}
+
+func (a *OpenConnectController) delInbound(c *gin.Context) {
+	var form openConnectInboundDelForm
+	_ = c.ShouldBind(&form)
+	svc := service.NewVpnInboundService()
+	ib, err := svc.GetInbound(form.Id)
+	if err != nil {
+		jsonMsg(c, "OpenConnect inbound not found", err)
+		return
+	}
+	if err := a.openconnectService.RemoveOpenConnectInbound(ib); err != nil {
+		jsonMsg(c, "Failed to remove OpenConnect inbound runtime", err)
+		return
+	}
+	err = svc.DeleteInbound(form.Id)
+	jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' deleted", ib.Name), err)
 }

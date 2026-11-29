@@ -20,6 +20,7 @@ import {
   Progress,
   DatePicker,
   Statistic,
+  Select,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -69,6 +70,25 @@ export interface VpnClientInfo {
   is_traffic_exceeded: boolean;
   owner_admin_id?: number;
   sub_id?: string;
+  /** Multi-inbound entitlement (OpenConnect status rows). */
+  inboundIds?: number[];
+  speedLimit?: number;
+}
+
+/** One row of the module's multi-inbound registry (GET {apiBase}/inbounds). */
+export interface VpnInboundInfo {
+  id: number;
+  kind?: string;
+  name: string;
+  remark?: string;
+  port?: number;
+  proto?: string;
+  subnet?: string;
+  remoteHost?: string;
+  remotePort?: number;
+  settings?: string;
+  enable: boolean;
+  isDefault?: boolean;
 }
 
 export interface VpnModuleStatus {
@@ -109,6 +129,32 @@ interface ClientFormValues {
   expiryDate?: Dayjs | null;
   limitIp?: number;
   enable?: boolean;
+  inboundIds?: number[];
+  speedLimit?: number;
+}
+
+interface InboundFormValues {
+  name?: string;
+  kind?: string;
+  remark?: string;
+  port?: number;
+  subnet?: string;
+  remoteHost?: string;
+  remotePort?: number;
+  enable?: boolean;
+  // OpenConnect per-inbound settings (assembled into the settings JSON).
+  udpPort?: number;
+  dtls?: boolean;
+  ciscoClientCompat?: boolean;
+  camouflageSecret?: string;
+  cookieTimeout?: number;
+  idleTimeout?: number;
+  dpd?: number;
+  mobileDpd?: number;
+  // L2TP per-inbound settings.
+  psk?: string;
+  dns1?: string;
+  dns2?: string;
 }
 
 export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
@@ -141,10 +187,39 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
   const [editForm] = Form.useForm<ClientFormValues>();
   const [settingsForm] = Form.useForm<Record<string, unknown>>();
 
+  // Multi-inbound state: the registry rows, the inbound the status view is
+  // scoped to (null = default/legacy view) and the inbound editor modal.
+  const [inbounds, setInbounds] = useState<VpnInboundInfo[]>([]);
+  const [activeInboundId, setActiveInboundId] = useState<number | null>(null);
+  const [inboundModalOpen, setInboundModalOpen] = useState(false);
+  const [editingInbound, setEditingInbound] = useState<VpnInboundInfo | null>(null);
+  const [inboundForm] = Form.useForm<InboundFormValues>();
+  const inboundKindWatch = Form.useWatch('kind', inboundForm);
+
+  const fetchInbounds = useCallback(async () => {
+    try {
+      const res = await HttpUtil.get<VpnInboundInfo[]>(`${config.apiBase}/inbounds`, undefined, {
+        silent: true,
+      });
+      if (res && Array.isArray(res.obj)) {
+        setInbounds(res.obj);
+      }
+    } catch {
+      // Inbound management is additive; a failure just hides the section.
+    }
+  }, [config.apiBase]);
+
+  useEffect(() => {
+    void fetchInbounds();
+  }, [fetchInbounds]);
+
   const fetchStatus = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await HttpUtil.get<VpnModuleStatus>(`${config.apiBase}/status`, undefined, {
+      const url = activeInboundId
+        ? `${config.apiBase}/status?inbound=${activeInboundId}`
+        : `${config.apiBase}/status`;
+      const res = await HttpUtil.get<VpnModuleStatus>(url, undefined, {
         silent: true,
       });
       if (res && res.obj) {
@@ -157,7 +232,7 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
     } finally {
       setLoading(false);
     }
-  }, [config.apiBase, ns, t, messageApi]);
+  }, [config.apiBase, ns, t, messageApi, activeInboundId]);
 
   useEffect(() => {
     void fetchStatus();
@@ -194,6 +269,10 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
           totalGB: values.totalGB || 0,
           expiryTime: values.expiryDate ? values.expiryDate.valueOf() : 0,
           limitIp: values.limitIp || 0,
+          inboundIds: values.inboundIds?.length ? JSON.stringify(values.inboundIds) : '',
+          ...(config.settingsKind === 'openconnect'
+            ? { speedLimit: values.speedLimit || 0 }
+            : {}),
         }),
       'msgCreated',
     );
@@ -211,6 +290,8 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
       totalGB: client.total_gb,
       expiryDate: client.expiry_time > 0 ? dayjs(client.expiry_time) : null,
       limitIp: client.limit_ip,
+      inboundIds: client.inboundIds || [],
+      speedLimit: client.speedLimit || 0,
     });
     setEditOpen(true);
   };
@@ -226,10 +307,107 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
           totalGB: values.totalGB || 0,
           expiryTime: values.expiryDate ? values.expiryDate.valueOf() : 0,
           limitIp: values.limitIp || 0,
+          // Empty selection keeps the stored entitlement (server-side rule).
+          inboundIds: values.inboundIds?.length ? JSON.stringify(values.inboundIds) : '',
+          ...(config.settingsKind === 'openconnect'
+            ? { speedLimit: values.speedLimit || 0 }
+            : {}),
         }),
       'msgUpdated',
     );
     if (ok) setEditOpen(false);
+  };
+
+  // --- inbound management -------------------------------------------------
+
+  const openInboundModal = (ib?: VpnInboundInfo) => {
+    setEditingInbound(ib || null);
+    let parsed: Record<string, unknown> = {};
+    if (ib?.settings) {
+      try {
+        parsed = JSON.parse(ib.settings) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+    }
+    inboundForm.setFieldsValue({
+      name: ib?.name || '',
+      kind: ib?.kind || (config.module === 'l2tp' ? 'ikev2' : config.module),
+      remark: ib?.remark || '',
+      port: ib?.port || 0,
+      subnet: ib?.subnet || '',
+      remoteHost: ib?.remoteHost || '',
+      remotePort: ib?.remotePort || 0,
+      enable: ib?.enable ?? true,
+      udpPort: (parsed.udpPort as number) || ib?.port || 0,
+      dtls: (parsed.dtls as boolean) ?? true,
+      ciscoClientCompat: (parsed.ciscoClientCompat as boolean) ?? true,
+      camouflageSecret: (parsed.camouflageSecret as string) || '',
+      cookieTimeout: (parsed.cookieTimeout as number) ?? 300,
+      idleTimeout: (parsed.idleTimeout as number) ?? 0,
+      dpd: (parsed.dpd as number) ?? 0,
+      mobileDpd: (parsed.mobileDpd as number) ?? 0,
+      psk: (parsed.psk as string) || '',
+      dns1: (parsed.dns1 as string) || '',
+      dns2: (parsed.dns2 as string) || '',
+    });
+    setInboundModalOpen(true);
+  };
+
+  const handleInboundSubmit = async (values: InboundFormValues) => {
+    const kind =
+      config.module === 'l2tp' ? values.kind || 'ikev2' : config.module;
+    let settings: Record<string, unknown> = {};
+    if (config.module === 'openconnect') {
+      settings = {
+        udpPort: values.udpPort || values.port || 0,
+        dtls: values.dtls ?? true,
+        ciscoClientCompat: values.ciscoClientCompat ?? true,
+        camouflageSecret: values.camouflageSecret || '',
+        cookieTimeout: values.cookieTimeout ?? 300,
+        idleTimeout: values.idleTimeout || 0,
+        dpd: values.dpd || 0,
+        mobileDpd: values.mobileDpd || 0,
+      };
+    } else if (kind === 'l2tp') {
+      settings = { psk: values.psk || '', dns1: values.dns1 || '', dns2: values.dns2 || '' };
+    }
+    const body = {
+      id: editingInbound?.id || 0,
+      kind,
+      name: (values.name || '').trim().toLowerCase(),
+      remark: values.remark || '',
+      port: values.port || 0,
+      proto: '',
+      subnet: values.subnet || '',
+      remoteHost: values.remoteHost || '',
+      remotePort: values.remotePort || 0,
+      settings: JSON.stringify(settings),
+      enable: values.enable ?? true,
+    };
+    const ok = await runAction(
+      () =>
+        HttpUtil.post(
+          `${config.apiBase}/inbounds/${editingInbound ? 'update' : 'add'}`,
+          body,
+        ),
+      editingInbound ? 'msgInboundUpdated' : 'msgInboundCreated',
+    );
+    if (ok) {
+      setInboundModalOpen(false);
+      await fetchInbounds();
+    }
+  };
+
+  const handleInboundDelete = async (ib: VpnInboundInfo) => {
+    const ok = await runAction(
+      () => HttpUtil.post(`${config.apiBase}/inbounds/del`, { id: ib.id }),
+      'msgInboundDeleted',
+    );
+    if (ok) {
+      if (activeInboundId === ib.id) setActiveInboundId(null);
+      await fetchInbounds();
+    }
   };
 
   const toggleEnable = async (client: VpnClientInfo, enable: boolean) => {
@@ -423,6 +601,24 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
       <Form.Item name="limitIp" label={t(`${ns}.limitIp`)} initialValue={0}>
         <InputNumber min={0} style={{ width: '100%' }} />
       </Form.Item>
+      {inbounds.length > 0 && (
+        <Form.Item name="inboundIds" label={t(`${ns}.inbounds`)}>
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder={t(`${ns}.inboundDefault`)}
+            options={inbounds.map((ib) => ({
+              value: ib.id,
+              label: `${ib.remark || ib.name}${ib.kind ? ` (${ib.kind})` : ''}${ib.isDefault ? ` — ${t(`${ns}.inboundDefault`)}` : ''}`,
+            }))}
+          />
+        </Form.Item>
+      )}
+      {config.settingsKind === 'openconnect' && (
+        <Form.Item name="speedLimit" label={t(`${ns}.speedLimit`)} initialValue={0}>
+          <InputNumber min={0} style={{ width: '100%' }} />
+        </Form.Item>
+      )}
       {isEdit && (
         <Form.Item name="enable" label={t(`${ns}.enable`)} valuePropName="checked">
           <Switch />
@@ -548,6 +744,109 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
                 )}
               </Card>
 
+              {inbounds.length > 0 && (
+                <Card
+                  title={t(`${ns}.inbounds`)}
+                  extra={
+                    <Space wrap>
+                      <Select
+                        style={{ minWidth: 200 }}
+                        value={activeInboundId ?? inbounds.find((i) => i.isDefault)?.id}
+                        onChange={(id) => {
+                          const def = inbounds.find((i) => i.isDefault);
+                          setActiveInboundId(def && id === def.id ? null : id);
+                        }}
+                        options={inbounds.map((ib) => ({
+                          value: ib.id,
+                          label: `${t(`${ns}.activeInbound`)}: ${ib.remark || ib.name}`,
+                        }))}
+                      />
+                      {ownerAdmin && (
+                        <Button
+                          type="primary"
+                          icon={<PlusOutlined />}
+                          onClick={() => openInboundModal()}
+                        >
+                          {t(`${ns}.addInbound`)}
+                        </Button>
+                      )}
+                    </Space>
+                  }
+                >
+                  <Table<VpnInboundInfo>
+                    rowKey="id"
+                    size="small"
+                    pagination={false}
+                    dataSource={inbounds}
+                    columns={[
+                      {
+                        title: t(`${ns}.inboundName`),
+                        dataIndex: 'name',
+                        render: (name: string, row) => (
+                          <Space>
+                            <Text strong>{row.remark || name}</Text>
+                            <Text type="secondary">{name}</Text>
+                            {row.kind && <Tag>{row.kind}</Tag>}
+                            {row.isDefault && (
+                              <Tag color="blue">{t(`${ns}.inboundDefault`)}</Tag>
+                            )}
+                            {!row.enable && <Tag color="red">{t(`${ns}.offline`)}</Tag>}
+                          </Space>
+                        ),
+                      },
+                      {
+                        title: t(`${ns}.port`),
+                        key: 'port',
+                        render: (_, row) => row.remotePort || row.port || '-',
+                      },
+                      {
+                        title: t(`${ns}.subnet`),
+                        dataIndex: 'subnet',
+                        render: (v: string) => v || '-',
+                      },
+                      {
+                        title: t(`${ns}.serverAddress`),
+                        key: 'remote',
+                        render: (_, row) => row.remoteHost || '-',
+                      },
+                      ...(ownerAdmin
+                        ? [
+                            {
+                              title: t(`${ns}.actions`),
+                              key: 'actions',
+                              render: (_: unknown, row: VpnInboundInfo) => (
+                                <Space>
+                                  <Button
+                                    size="small"
+                                    icon={<EditOutlined />}
+                                    onClick={() => openInboundModal(row)}
+                                  >
+                                    {t('edit')}
+                                  </Button>
+                                  <Popconfirm
+                                    title={t(`${ns}.deleteInboundConfirm`)}
+                                    disabled={row.isDefault}
+                                    onConfirm={() => void handleInboundDelete(row)}
+                                  >
+                                    <Button
+                                      size="small"
+                                      danger
+                                      icon={<DeleteOutlined />}
+                                      disabled={row.isDefault}
+                                    >
+                                      {t(`${ns}.deleteInbound`)}
+                                    </Button>
+                                  </Popconfirm>
+                                </Space>
+                              ),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </Card>
+              )}
+
               <Card
                 title={t(`${ns}.clients`)}
                 extra={
@@ -644,6 +943,113 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
               </Form.Item>
             </>
           )}
+        </Form>
+      </Modal>
+
+      <Modal
+        title={editingInbound ? t(`${ns}.editInbound`) : t(`${ns}.addInbound`)}
+        open={inboundModalOpen}
+        onCancel={() => setInboundModalOpen(false)}
+        onOk={() => inboundForm.submit()}
+        confirmLoading={busy}
+      >
+        <Form
+          form={inboundForm}
+          layout="vertical"
+          onFinish={(v) => void handleInboundSubmit(v)}
+        >
+          <Form.Item
+            name="name"
+            label={t(`${ns}.inboundName`)}
+            rules={[
+              { required: true },
+              {
+                pattern: /^[a-z0-9][a-z0-9_-]{0,23}$/i,
+                message: 'a-z, 0-9, - or _ (max 24)',
+              },
+            ]}
+          >
+            <Input autoComplete="off" disabled={!!editingInbound} placeholder="eu-west" />
+          </Form.Item>
+          {config.module === 'l2tp' && !editingInbound && (
+            <Form.Item name="kind" label={t(`${ns}.activeInbound`)}>
+              <Select
+                options={[
+                  { value: 'ikev2', label: t(`${ns}.kindIkev2`) },
+                  { value: 'l2tp', label: t(`${ns}.kindL2tp`) },
+                ]}
+              />
+            </Form.Item>
+          )}
+          <Form.Item name="remark" label={t('remark')}>
+            <Input autoComplete="off" />
+          </Form.Item>
+          {config.module === 'openconnect' && (
+            <Form.Item name="port" label={t(`${ns}.tcpPort`)}>
+              <InputNumber min={1} max={65535} style={{ width: '100%' }} />
+            </Form.Item>
+          )}
+          {inboundKindWatch !== 'ikev2' && (
+            <Form.Item name="subnet" label={t(`${ns}.subnet`)}>
+              <Input placeholder="10.11.0.0/24" />
+            </Form.Item>
+          )}
+          <Form.Item name="remoteHost" label={t(`${ns}.remoteHost`)}>
+            <Input placeholder="vpn.example.com" />
+          </Form.Item>
+          {config.module === 'openconnect' && (
+            <Form.Item name="remotePort" label={t(`${ns}.remotePort`)}>
+              <InputNumber min={0} max={65535} style={{ width: '100%' }} />
+            </Form.Item>
+          )}
+          {config.module === 'openconnect' && (
+            <>
+              <Form.Item name="udpPort" label={t(`${ns}.udpPort`)}>
+                <InputNumber min={0} max={65535} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="dtls" label={t(`${ns}.dtls`)} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+              <Form.Item
+                name="ciscoClientCompat"
+                label={t(`${ns}.ciscoClientCompat`)}
+                valuePropName="checked"
+              >
+                <Switch />
+              </Form.Item>
+              <Form.Item name="camouflageSecret" label={t(`${ns}.camouflageSecret`)}>
+                <Input.Password autoComplete="new-password" />
+              </Form.Item>
+              <Form.Item name="cookieTimeout" label={t(`${ns}.cookieTimeout`)}>
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="idleTimeout" label={t(`${ns}.idleTimeout`)}>
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="dpd" label={t(`${ns}.dpd`)}>
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="mobileDpd" label={t(`${ns}.mobileDpd`)}>
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+            </>
+          )}
+          {config.module === 'l2tp' && inboundKindWatch === 'l2tp' && (
+            <>
+              <Form.Item name="psk" label={t(`${ns}.psk`)}>
+                <Input.Password autoComplete="new-password" />
+              </Form.Item>
+              <Form.Item name="dns1" label={t(`${ns}.dns1`)}>
+                <Input />
+              </Form.Item>
+              <Form.Item name="dns2" label={t(`${ns}.dns2`)}>
+                <Input />
+              </Form.Item>
+            </>
+          )}
+          <Form.Item name="enable" label={t(`${ns}.enable`)} valuePropName="checked">
+            <Switch />
+          </Form.Item>
         </Form>
       </Modal>
 

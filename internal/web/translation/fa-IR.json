@@ -120,7 +120,14 @@
     "certPin": "پین گواهی (SHA-1)",
     "psk": "کلید از پیش مشترک (PSK)",
     "downloadMobileConfig": "دانلود پروفایل اپل (.mobileconfig)",
-    "combinedPlan": "پلن ترکیبی — ترافیک بین همه پروتکل‌ها مشترک است"
+    "combinedPlan": "پلن ترکیبی — ترافیک بین همه پروتکل‌ها مشترک است",
+    "allInOneProfile": "پروفایل همه‌کاره",
+    "profilesByServer": "پروفایل‌ها بر اساس سرور",
+    "ikev2AppleProfile": "IKEv2 — پروفایل اپل",
+    "ikev2AndroidProfile": "IKEv2 — اندروید (strongSwan)",
+    "ikev2WindowsScript": "IKEv2 — اسکریپت نصب ویندوز",
+    "l2tpWindowsScript": "L2TP — اسکریپت نصب ویندوز",
+    "scanToConnect": "اسکن برای اتصال"
   },
   "menu": {
     "theme": "تم",
@@ -2777,7 +2784,25 @@
       "udpPort": "پورت UDP (DTLS)",
       "remotePort": "پورت عمومی (نمایش به کاربران)",
       "camouflageSecret": "رمز استتار (اختیاری)",
-      "certPin": "پین گواهی (SHA-1)"
+      "certPin": "پین گواهی (SHA-1)",
+      "inbounds": "اینباندها",
+      "addInbound": "افزودن اینباند",
+      "editInbound": "ویرایش اینباند",
+      "deleteInbound": "حذف اینباند",
+      "deleteInboundConfirm": "این اینباند حذف شود؟ نمونه سرور آن متوقف و حذف خواهد شد.",
+      "inboundName": "نام اینباند",
+      "inboundDefault": "پیش‌فرض",
+      "activeInbound": "اینباند",
+      "msgInboundCreated": "اینباند ساخته شد",
+      "msgInboundUpdated": "اینباند به‌روزرسانی شد",
+      "msgInboundDeleted": "اینباند حذف شد",
+      "speedLimit": "محدودیت سرعت (کیلوبیت/ثانیه)",
+      "dtls": "DTLS (UDP)",
+      "ciscoClientCompat": "سازگاری با کلاینت سیسکو",
+      "cookieTimeout": "مهلت کوکی (ثانیه)",
+      "idleTimeout": "مهلت بیکاری (ثانیه)",
+      "dpd": "DPD (ثانیه)",
+      "mobileDpd": "DPD موبایل (ثانیه)"
     },
     "l2tp": {
       "installed": "نصب شده",
@@ -2834,7 +2859,20 @@
       "desc": "مدیریت سرور L2TP/IPsec (strongSwan + xl2tpd): کاربران، سهمیه ترافیک و تنظیمات. همین اطلاعات برای IKEv2 هم کار می‌کند.",
       "psk": "کلید از پیش مشترک (PSK)",
       "dns1": "DNS ۱",
-      "dns2": "DNS ۲"
+      "dns2": "DNS ۲",
+      "inbounds": "اینباندها",
+      "addInbound": "افزودن اینباند",
+      "editInbound": "ویرایش اینباند",
+      "deleteInbound": "حذف اینباند",
+      "deleteInboundConfirm": "این اینباند حذف شود؟ نمونه سرور آن متوقف و حذف خواهد شد.",
+      "inboundName": "نام اینباند",
+      "inboundDefault": "پیش‌فرض",
+      "activeInbound": "اینباند",
+      "msgInboundCreated": "اینباند ساخته شد",
+      "msgInboundUpdated": "اینباند به‌روزرسانی شد",
+      "msgInboundDeleted": "اینباند حذف شد",
+      "kindIkev2": "IKEv2",
+      "kindL2tp": "L2TP"
     }
   },
   "tgbot": {

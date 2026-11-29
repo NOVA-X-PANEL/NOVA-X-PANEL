@@ -1,0 +1,703 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// Multi-inbound IPsec support for the L2TP module (Ovira study §2.4/§2.5):
+// strongSwan stays ONE shared stack per host, but IKEv2 becomes a
+// first-class multi-inbound protocol — every enabled IKEv2 VpnInbound gets
+// its own conn section, its own server certificate and its own delivery
+// artifacts — while L2TP stays a single inbound whose Settings carry the
+// per-inbound PSK (falling back to the legacy module-level l2tp_psk).
+
+// L2tpInboundSettings is the parsed Settings JSON of the l2tp-kind inbound.
+type L2tpInboundSettings struct {
+	PSK  string `json:"psk"`
+	DNS1 string `json:"dns1"`
+	DNS2 string `json:"dns2"`
+}
+
+// ParseL2tpInboundSettings decodes an inbound's Settings JSON; malformed or
+// empty settings yield zero values (callers apply their fallbacks).
+func ParseL2tpInboundSettings(ib *model.VpnInbound) L2tpInboundSettings {
+	var st L2tpInboundSettings
+	if ib == nil || strings.TrimSpace(ib.Settings) == "" {
+		return st
+	}
+	_ = json.Unmarshal([]byte(ib.Settings), &st)
+	st.PSK = strings.TrimSpace(st.PSK)
+	st.DNS1 = strings.TrimSpace(st.DNS1)
+	st.DNS2 = strings.TrimSpace(st.DNS2)
+	return st
+}
+
+// effectiveL2TPPSK resolves the L2TP PSK: the l2tp inbound's own PSK wins,
+// the module setting l2tp_psk is the fallback (foundation migration seeded
+// the inbound from the live module PSK, so the two agree until edited).
+func effectiveL2TPPSK(l2tpInbound *model.VpnInbound) string {
+	if psk := ParseL2tpInboundSettings(l2tpInbound).PSK; psk != "" {
+		return psk
+	}
+	return loadL2TPSettings().PSK
+}
+
+// loadIPSecInbounds reads the registry for the IPsec kinds. A registry that
+// is empty or unreadable yields nil slices, and callers fall back to the
+// legacy single-inbound behaviour.
+func loadIPSecInbounds() (ikev2 []model.VpnInbound, l2tp *model.VpnInbound) {
+	svc := NewVpnInboundService()
+	all, err := svc.ListInbounds("")
+	if err != nil {
+		return nil, nil
+	}
+	for i := range all {
+		switch all[i].Kind {
+		case model.VpnInboundKindIKEv2:
+			if all[i].Enable {
+				ikev2 = append(ikev2, all[i])
+			}
+		case model.VpnInboundKindL2TP:
+			if l2tp == nil {
+				cp := all[i]
+				l2tp = &cp
+			}
+		}
+	}
+	return ikev2, l2tp
+}
+
+// ikev2ConnName is the strongSwan conn name for an IKEv2 inbound. The
+// default inbound keeps the historic "IKEv2-EAP" name so existing configs,
+// logs and tooling keep matching; named inbounds get "IKEv2-<Name>".
+func ikev2ConnName(ib *model.VpnInbound) string {
+	if ib == nil || ib.IsDefault {
+		return "IKEv2-EAP"
+	}
+	return "IKEv2-" + ib.Name
+}
+
+// ikev2CertPath / ikev2KeyPath locate an inbound's server certificate. The
+// default inbound keeps the historic nova-server paths.
+func ikev2CertPath(ib *model.VpnInbound) string {
+	if ib == nil || ib.IsDefault {
+		return l2tpServerCertPath
+	}
+	return filepath.Join("/etc/ipsec.d/certs", ib.Name+".pem")
+}
+
+func ikev2KeyPath(ib *model.VpnInbound) string {
+	if ib == nil || ib.IsDefault {
+		return l2tpServerKeyPath
+	}
+	return filepath.Join("/etc/ipsec.d/private", ib.Name+"-key.pem")
+}
+
+// RenderIPSecConfMulti renders /etc/ipsec.conf for many IKEv2 inbounds plus
+// the single L2TP conn: one "IKEv2-…" conn per inbound (own cert + leftid),
+// exactly one L2TP-IPSec conn as before. Pure function — unit tested.
+func RenderIPSecConfMulti(ikev2Inbounds []model.VpnInbound, l2tpInbound *model.VpnInbound, serverHost string) string {
+	dns1, dns2 := defaultL2TPDNS, defaultL2TPDNS2
+	if l2tpInbound != nil {
+		if st := ParseL2tpInboundSettings(l2tpInbound); st.DNS1 != "" {
+			dns1 = st.DNS1
+			if st.DNS2 != "" {
+				dns2 = st.DNS2
+			}
+		}
+	}
+	dns := dns1
+	if dns2 != "" {
+		dns = dns1 + "," + dns2
+	}
+
+	var b strings.Builder
+	b.WriteString(`# Managed by NOVA X Panel — do not edit by hand.
+config setup
+    charondebug="ike 1, knl 1, cfg 0"
+    uniqueids=no
+
+conn L2TP-IPSec
+    keyexchange=ikev1
+    authby=secret
+    type=transport
+    left=%any
+    leftprotoport=17/1701
+    right=%any
+    rightprotoport=17/%any
+    ike=aes256-sha256-modp2048,aes128-sha256-modp2048!
+    esp=aes256-sha256,aes128-sha256!
+    dpddelay=30
+    dpdaction=clear
+    auto=add
+`)
+	for i := range ikev2Inbounds {
+		ib := &ikev2Inbounds[i]
+		leftID := strings.TrimSpace(ib.RemoteHost)
+		if leftID == "" {
+			leftID = serverHost
+		}
+		fmt.Fprintf(&b, `
+conn %s
+    keyexchange=ikev2
+    left=%%any
+    leftauth=pubkey
+    leftcert=%s
+    leftid=%s
+    leftsendcert=always
+    leftsubnet=0.0.0.0/0
+    right=%%any
+    rightauth=eap-mschapv2
+    rightsendcert=never
+    rightdns=%s
+    eap_identity=%%identity
+    dpddelay=30
+    dpdaction=clear
+    auto=add
+`, ikev2ConnName(ib), ikev2CertPath(ib), leftID, dns)
+	}
+	return b.String()
+}
+
+// RenderIPSecSecretsMulti renders /etc/ipsec.secrets with an explicit
+// (per-inbound) PSK line plus one EAP line per user — the same shape as
+// RenderIPSecSecrets, but the PSK comes from the caller instead of the
+// module settings. Pure function — unit tested.
+func RenderIPSecSecretsMulti(psk string, users []model.L2TPUser) string {
+	creds := make([]l2tpCred, 0, len(users))
+	for _, u := range users {
+		creds = append(creds, l2tpCred{Name: u.Name, Password: u.Password})
+	}
+	return RenderIPSecSecrets(psk, creds)
+}
+
+// ensureIKEv2InboundCert makes sure an IKEv2 inbound's server certificate
+// exists. The default inbound defers to the historic helper; named inbounds
+// get their own self-signed cert via openssl, mirroring that helper's
+// parameters (RSA-2048, 10 years, SAN = the inbound's public host).
+func (s *L2TPService) ensureIKEv2InboundCert(ib *model.VpnInbound) error {
+	if ib == nil || ib.IsDefault {
+		return s.ensureIPSecCertificate()
+	}
+	certPath, keyPath := ikev2CertPath(ib), ikev2KeyPath(ib)
+	if _, err := os.Stat(certPath); err == nil {
+		if _, err := os.Stat(keyPath); err == nil {
+			return nil
+		}
+	}
+	host := strings.TrimSpace(ib.RemoteHost)
+	if host == "" {
+		host = loadL2TPSettings().remoteHost()
+	}
+	san := "DNS:" + host
+	if ip := net.ParseIP(host); ip != nil {
+		san = "IP:" + host
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	script := fmt.Sprintf(`
+mkdir -p /etc/ipsec.d/certs /etc/ipsec.d/private
+openssl req -new -x509 -days 3650 -nodes -newkey rsa:2048 \
+  -keyout %s -out %s -subj "/CN=%s" \
+  -addext "subjectAltName=%s" >/dev/null 2>&1
+chmod 600 %s
+`, keyPath, certPath, host, san, keyPath)
+	_, err := execModuleBash(ctx, script)
+	return err
+}
+
+// GetIKEv2CertDER returns the DER bytes of an inbound's server certificate.
+// The certs are self-signed, so the server cert doubles as its own root of
+// trust for client profiles (mobileconfig / strongSwan / PowerShell).
+func (s *L2TPService) GetIKEv2CertDER(ib *model.VpnInbound) ([]byte, error) {
+	data, err := os.ReadFile(ikev2CertPath(ib))
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, errors.New("no PEM block in IKEv2 server certificate")
+	}
+	return block.Bytes, nil
+}
+
+// --- delivery artifacts (pure generators) ---------------------------------
+
+func randomUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return deterministicUUID(fmt.Sprintf("rand-fallback-%d", time.Now().UnixNano()))
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// GenerateIKEv2MobileConfig renders an Apple .mobileconfig for IKEv2
+// EAP-MSCHAPv2: an optional Certificate payload carrying the (self-signed)
+// server cert as its own root, plus the VPN payload with credentials. The
+// IKE/Child SA parameters mirror the rendered conn proposal
+// (aes256-sha256-modp2048 → AES-256 / SHA2-256 / DH group 14). Unsigned,
+// like the L2TP profile. Pure function — unit tested.
+func GenerateIKEv2MobileConfig(server, remoteId, username, password string, caCertDER []byte) string {
+	vpnUUID := randomUUID()
+	profileUUID := randomUUID()
+
+	var certPayload string
+	if len(caCertDER) > 0 {
+		certUUID := randomUUID()
+		certPayload = fmt.Sprintf(`		<dict>
+			<key>PayloadType</key>
+			<string>Certificate</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>com.novapanel.ikev2.cert.%s</string>
+			<key>PayloadUUID</key>
+			<string>%s</string>
+			<key>PayloadDisplayName</key>
+			<string>%s</string>
+			<key>PayloadContent</key>
+			<data>%s</data>
+		</dict>
+`, certUUID, certUUID, xmlEscape(server), base64.StdEncoding.EncodeToString(caCertDER))
+	}
+
+	saParams := `			<dict>
+				<key>EncryptionAlgorithm</key>
+				<string>AES-256</string>
+				<key>IntegrityAlgorithm</key>
+				<string>SHA2-256</string>
+				<key>DiffieHellmanGroup</key>
+				<integer>14</integer>
+				<key>LifeTimeInMinutes</key>
+				<integer>1440</integer>
+			</dict>`
+
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+%s		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.vpn.managed</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>com.novapanel.ikev2.%s</string>
+			<key>PayloadUUID</key>
+			<string>%s</string>
+			<key>UserDefinedName</key>
+			<string>NOVA IKEv2</string>
+			<key>VPNType</key>
+			<string>IKEv2</string>
+			<key>IKEv2</key>
+			<dict>
+				<key>RemoteAddress</key>
+				<string>%s</string>
+				<key>RemoteIdentifier</key>
+				<string>%s</string>
+				<key>LocalIdentifier</key>
+				<string>%s</string>
+				<key>AuthenticationMethod</key>
+				<string>None</string>
+				<key>ExtendedAuthIsEnabled</key>
+				<integer>1</integer>
+				<key>AuthName</key>
+				<string>%s</string>
+				<key>AuthPassword</key>
+				<string>%s</string>
+				<key>DeadPeerDetectionRate</key>
+				<string>Medium</string>
+				<key>DisableMOBIKE</key>
+				<integer>0</integer>
+				<key>IKESecurityAssociationParameters</key>
+%s
+				<key>ChildSecurityAssociationParameters</key>
+%s
+			</dict>
+		</dict>
+	</array>
+	<key>PayloadDisplayName</key>
+	<string>NOVA IKEv2</string>
+	<key>PayloadIdentifier</key>
+	<string>com.novapanel.profile.%s</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>%s</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>
+`, certPayload, vpnUUID, vpnUUID,
+		xmlEscape(server), xmlEscape(remoteId), xmlEscape(username),
+		xmlEscape(username), xmlEscape(password),
+		saParams, saParams, profileUUID, profileUUID)
+}
+
+// GenerateSSwanProfile renders a strongSwan Android JSON profile
+// (ikev2-eap) with the server cert embedded when available. Pure function —
+// unit tested; the output is always valid JSON.
+func GenerateSSwanProfile(profileName, server, username, password string, caCertDER []byte) string {
+	remote := map[string]any{"addr": server}
+	if len(caCertDER) > 0 {
+		remote["cert"] = base64.StdEncoding.EncodeToString(caCertDER)
+	}
+	profile := map[string]any{
+		"uuid":   randomUUID(),
+		"name":   profileName,
+		"type":   "ikev2-eap",
+		"remote": remote,
+		"local": map[string]any{
+			"eap": map[string]any{"user": username, "password": password},
+		},
+	}
+	data, err := json.MarshalIndent(profile, "", "  ")
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
+}
+
+// GenerateIKEv2PowerShell renders the Windows setup script for IKEv2: it
+// trusts the server cert (machine Root store) and creates an EAP-MSCHAPv2
+// VpnConnection whose IPsec parameters match the conn proposal
+// (aes256-sha256-modp2048 → AES-256 / SHA-256 / DH group 14). Pure function
+// — unit tested.
+func GenerateIKEv2PowerShell(connectionName, server string, caCertBase64 string) string {
+	return fmt.Sprintf(`# NOVA X Panel — IKEv2 setup for Windows. Run in an elevated PowerShell.
+# Creates the "%s" connection to %s (IKEv2, EAP-MSCHAPv2).
+
+# 1. Trust the server certificate (self-signed, acts as its own root).
+$certPath = Join-Path $env:TEMP "nova-ikev2-ca.cer"
+[IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String("%s"))
+Import-Certificate -FilePath $certPath -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+Remove-Item $certPath -Force
+
+# 2. EAP configuration: EAP-MSCHAPv2 (type 26) inside EapHost.
+$eapXml = @'
+<EapHostConfig xmlns="http://www.microsoft.com/provisioning/EapHostConfig"><EapMethod><Type xmlns="http://www.microsoft.com/provisioning/EapCommon">26</Type><VendorId xmlns="http://www.microsoft.com/provisioning/EapCommon">0</VendorId><VendorType xmlns="http://www.microsoft.com/provisioning/EapCommon">0</VendorType><AuthorId xmlns="http://www.microsoft.com/provisioning/EapCommon">0</AuthorId></EapMethod><Config xmlns="http://www.microsoft.com/provisioning/EapHostConfig"><Eap xmlns="http://www.microsoft.com/provisioning/BaseEapConnectionPropertiesV1"><Type>26</Type><EapType xmlns="http://www.microsoft.com/provisioning/MsChapV2ConnectionPropertiesV1"><UseWinLogonCredentials>false</UseWinLogonCredentials></EapType></Eap></Config></EapHostConfig>
+'@
+$eapConfig = New-EapConfiguration -EapConfigXmlStream ([xml]$eapXml)
+
+# 3. Create the connection (credentials are remembered after first sign-in).
+Add-VpnConnection -Name "%s" -ServerAddress "%s" -TunnelType Ikev2 -AuthenticationMethod Eap -EapConfigXmlStream $eapConfig.EapConfigXmlStream -EncryptionLevel Maximum -RememberCredential -Force
+
+# 4. Pin the IPsec proposal to match the server (AES-256 / SHA-256 / DH14).
+Set-VpnConnectionIPsecConfiguration -ConnectionName "%s" -AuthenticationTransformConstants GCMAES256 -CipherTransformConstants GCMAES256 -DHGroup Group14 -IntegrityCheckMethod SHA256 -PfsGroup None -EncryptionMethod GCMAES256 -Force
+
+Write-Host "Done. Connect '%s' from Settings > VPN and sign in with your panel username/password."
+`, connectionName, server, caCertBase64, connectionName, server, connectionName, connectionName)
+}
+
+// GenerateL2TPPowerShell renders the Windows setup script for L2TP/IPsec:
+// an MsChapV2 VpnConnection with the per-inbound PSK, plus the NAT-T
+// registry value Windows needs behind NAT. Pure function — unit tested.
+func GenerateL2TPPowerShell(connectionName, server, psk string) string {
+	return fmt.Sprintf(`# NOVA X Panel — L2TP/IPsec setup for Windows. Run in an elevated PowerShell.
+# Creates the "%s" connection to %s (L2TP over IPsec, MS-CHAPv2).
+
+Add-VpnConnection -Name "%s" -ServerAddress "%s" -TunnelType L2tp -L2tpPsk '%s' -AuthenticationMethod MsChapV2 -EncryptionLevel Required -RememberCredential -Force
+
+# Allow L2TP/IPsec behind NAT (server and/or client behind a NAT device).
+Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\PolicyAgent" -Name "AssumeUDPEncapsulationContextOnSendRule" -Value 2 -Type DWord -Force
+
+# The registry value takes effect after the PolicyAgent and RasMan services
+# restart — or simply reboot Windows — before connecting.
+# Restart-Service PolicyAgent, RasMan -Force
+
+Write-Host "Done. Reboot (or restart PolicyAgent/RasMan), then connect '%s' and sign in with your panel username/password."
+`, connectionName, server, connectionName, server, psk, connectionName)
+}
+
+// --- IKEv2 session metering via `ipsec statusall` --------------------------
+
+// IPSecLiveSession is one established IKE SA from `ipsec statusall`, with
+// its CHILD_SA byte counters summed.
+type IPSecLiveSession struct {
+	ConnName string
+	UniqueId string
+	Identity string
+	BytesIn  int64 // bytes_i: client -> server (user upload)
+	BytesOut int64 // bytes_o: server -> client (user download)
+}
+
+var (
+	ipsecSAHeaderRe = regexp.MustCompile(`^([A-Za-z0-9_.-]+)\[(\d+)\]:`)
+	ipsecEAPIdentRe = regexp.MustCompile(`Remote EAP identity:\s*(\S+)`)
+	ipsecBytesInRe  = regexp.MustCompile(`(\d+)\s+bytes_i|bytes_i\s*\(\s*(\d+)`)
+	ipsecBytesOutRe = regexp.MustCompile(`(\d+)\s+bytes_o|bytes_o\s*\(\s*(\d+)`)
+)
+
+func ipsecByteCount(re *regexp.Regexp, line string) (int64, bool) {
+	m := re.FindStringSubmatch(line)
+	if m == nil {
+		return 0, false
+	}
+	for _, g := range m[1:] {
+		if g != "" {
+			n, err := strconv.ParseInt(g, 10, 64)
+			return n, err == nil
+		}
+	}
+	return 0, false
+}
+
+// ParseIPSecStatusAll parses `ipsec statusall` output into live IKE SAs.
+// Tolerant, regex-based: IKE SA header lines ("IKEv2-ikev2[3]: ESTABLISHED
+// …") open a session, "Remote EAP identity:" lines name its user, and the
+// CHILD_SA counter lines ("… N bytes_i …, M bytes_o …") fill the counters.
+// SAs without an EAP identity are returned with an empty Identity. Pure
+// function — unit tested.
+func ParseIPSecStatusAll(output string) []IPSecLiveSession {
+	var sessions []IPSecLiveSession
+	idx := map[string]int{} // conn|unique -> position in sessions
+	var cur *IPSecLiveSession
+	for _, line := range strings.Split(output, "\n") {
+		if m := ipsecSAHeaderRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			key := m[1] + "|" + m[2]
+			if pos, ok := idx[key]; ok {
+				cur = &sessions[pos]
+			} else {
+				sessions = append(sessions, IPSecLiveSession{ConnName: m[1], UniqueId: m[2]})
+				idx[key] = len(sessions) - 1
+				cur = &sessions[len(sessions)-1]
+			}
+		}
+		if cur == nil {
+			continue
+		}
+		if m := ipsecEAPIdentRe.FindStringSubmatch(line); m != nil {
+			cur.Identity = m[1]
+		}
+		if n, ok := ipsecByteCount(ipsecBytesInRe, line); ok {
+			cur.BytesIn += n
+		}
+		if n, ok := ipsecByteCount(ipsecBytesOutRe, line); ok {
+			cur.BytesOut += n
+		}
+	}
+	return sessions
+}
+
+// syncIKEv2Sessions folds `ipsec statusall` counters into L2TPUser totals.
+//
+// HONEST LIMITS (same approximation class as the PPP path, not better):
+// statusall is POLLED, and polling is delta-based against the last seen
+// counters of a still-live SA. A session that starts AND ends between two
+// polls is missed entirely — its traffic is never counted. A session that
+// ends between polls loses whatever bytes moved after the last poll that
+// saw it, because a closed SA disappears from statusall with no final
+// record (unlike pppd's ip-down hook). Counters are only exact for SAs
+// that stay up across polls. Do not present these numbers as precise.
+func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := execModulePrivileged(ctx, "ipsec", "statusall")
+	if err != nil {
+		return // strongSwan not running/installed: nothing to fold, and no
+		// basis for dropping rows (the failure proves nothing about SAs).
+	}
+	sessions := ParseIPSecStatusAll(string(out))
+	nowMs := time.Now().UnixMilli()
+	nowSec := time.Now().Unix()
+
+	eligible := map[string]bool{}
+	for _, c := range eligibleL2TPUsers(db, nowMs) {
+		eligible[strings.ToLower(c.Name)] = true
+	}
+
+	liveKeys := map[string]bool{}
+	for _, sess := range sessions {
+		if sess.Identity == "" {
+			continue // cannot attribute bytes without an EAP identity
+		}
+		iface := "ikev2:" + sess.ConnName
+		liveKeys[iface+"|"+strings.ToLower(sess.Identity)] = true
+
+		if !eligible[strings.ToLower(sess.Identity)] {
+			// Blocked / disabled / expired / over quota: tear the SA down
+			// (best effort; the secrets re-render already bars re-login).
+			downCtx, downCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, _ = execModulePrivileged(downCtx, "ipsec", "down", sess.ConnName+"["+sess.UniqueId+"]")
+			downCancel()
+			continue
+		}
+
+		var row model.L2TPSession
+		err := db.Where("LOWER(name) = ? AND interface = ?", strings.ToLower(sess.Identity), iface).
+			Order("connected_at DESC").First(&row).Error
+		if err != nil {
+			row = model.L2TPSession{
+				Name: sess.Identity, Interface: iface,
+				RemoteIp: sess.UniqueId, ConnectedAt: nowSec,
+				LastRx: sess.BytesIn, LastTx: sess.BytesOut, UpdatedAt: nowMs,
+			}
+			if sess.BytesIn > 0 || sess.BytesOut > 0 {
+				_ = db.Model(&model.L2TPUser{}).
+					Where("LOWER(name) = ?", strings.ToLower(sess.Identity)).
+					Updates(map[string]any{
+						"up":   gorm.Expr("up + ?", sess.BytesIn),
+						"down": gorm.Expr("down + ?", sess.BytesOut),
+					}).Error
+			}
+			_ = db.Create(&row).Error
+			continue
+		}
+		// A different UniqueId under the same row key means a NEW SA: its
+		// counters restarted at zero, so counterDelta's reset handling
+		// (cur < last ⇒ cur is all new) is the right approximation.
+		dRx := counterDelta(row.LastRx, sess.BytesIn)
+		dTx := counterDelta(row.LastTx, sess.BytesOut)
+		if dRx > 0 || dTx > 0 {
+			_ = db.Model(&model.L2TPUser{}).
+				Where("LOWER(name) = ?", strings.ToLower(sess.Identity)).
+				Updates(map[string]any{
+					"up":   gorm.Expr("up + ?", dRx),
+					"down": gorm.Expr("down + ?", dTx),
+				}).Error
+		}
+		_ = db.Model(&row).Updates(map[string]any{
+			"last_rx": sess.BytesIn, "last_tx": sess.BytesOut,
+			"remote_ip": sess.UniqueId, "updated_at": nowMs, "ended": false,
+		}).Error
+	}
+
+	// Drop bookkeeping rows whose SA vanished from statusall (its final
+	// bytes after the last sighting are lost — see the limits note above).
+	var rows []model.L2TPSession
+	_ = db.Where("ended = ? AND interface LIKE ?", false, "ikev2:%").Find(&rows).Error
+	for i := range rows {
+		key := rows[i].Interface + "|" + strings.ToLower(rows[i].Name)
+		if !liveKeys[key] {
+			_ = db.Model(&rows[i]).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error
+		}
+	}
+}
+
+// SetClientInbounds replaces a client's stored inbound entitlement (ids
+// across the ikev2 + l2tp kinds) and re-renders the secrets files so the
+// change takes effect on the next login.
+func (s *L2TPService) SetClientInbounds(name string, ids []int) error {
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	var user model.L2TPUser
+	if err := db.Where("name = ?", strings.TrimSpace(name)).First(&user).Error; err != nil {
+		return fmt.Errorf("client '%s' not found", name)
+	}
+	if err := db.Model(&user).Update("inbound_ids", model.FormatInboundIds(ids)).Error; err != nil {
+		return err
+	}
+	return s.SyncSecrets()
+}
+
+// --- service-level artifact builders (used by the controller) --------------
+
+// ResolveIPSecInbound resolves an inbound reference (id, name or empty for
+// the default) within one IPsec kind.
+func (s *L2TPService) ResolveIPSecInbound(kind, ref string) (*model.VpnInbound, error) {
+	return NewVpnInboundService().ResolveInboundByRef(kind, ref)
+}
+
+// IKEv2ServerFor returns the public server address + remote identifier for
+// an IKEv2 inbound (inbound RemoteHost wins, then the module remote host).
+func (s *L2TPService) IKEv2ServerFor(ib *model.VpnInbound) (server, remoteId string) {
+	server = loadL2TPSettings().remoteHost()
+	if ib != nil && strings.TrimSpace(ib.RemoteHost) != "" {
+		server = strings.TrimSpace(ib.RemoteHost)
+	}
+	return server, server
+}
+
+// GenerateIKEv2MobileConfigFor builds the IKEv2 .mobileconfig for one user
+// on one inbound, embedding that inbound's server cert when present.
+func (s *L2TPService) GenerateIKEv2MobileConfigFor(user *model.L2TPUser, ib *model.VpnInbound) (string, error) {
+	if err := s.ensureIKEv2InboundCert(ib); err != nil {
+		// Cert generation is best effort: a profile without the cert
+		// payload still works where the cert is otherwise trusted.
+		_ = err
+	}
+	der, _ := s.GetIKEv2CertDER(ib)
+	server, remoteId := s.IKEv2ServerFor(ib)
+	return GenerateIKEv2MobileConfig(server, remoteId, user.Name, user.Password, der), nil
+}
+
+// GenerateSSwanProfileFor builds the strongSwan Android profile for one
+// user on one IKEv2 inbound.
+func (s *L2TPService) GenerateSSwanProfileFor(user *model.L2TPUser, ib *model.VpnInbound) (string, error) {
+	der, _ := s.GetIKEv2CertDER(ib)
+	server, _ := s.IKEv2ServerFor(ib)
+	name := "NOVA IKEv2"
+	if ib != nil && ib.Remark != "" {
+		name = ib.Remark
+	} else if ib != nil {
+		name = "NOVA " + ib.Name
+	}
+	return GenerateSSwanProfile(name, server, user.Name, user.Password, der), nil
+}
+
+// GenerateIKEv2ScriptFor builds the Windows IKEv2 PowerShell setup script.
+func (s *L2TPService) GenerateIKEv2ScriptFor(user *model.L2TPUser, ib *model.VpnInbound) (string, error) {
+	if err := s.ensureIKEv2InboundCert(ib); err != nil {
+		_ = err
+	}
+	der, err := s.GetIKEv2CertDER(ib)
+	if err != nil {
+		return "", fmt.Errorf("IKEv2 server certificate unavailable: %w", err)
+	}
+	server, _ := s.IKEv2ServerFor(ib)
+	name := "NOVA IKEv2"
+	if ib != nil && !ib.IsDefault {
+		name = "NOVA IKEv2 " + ib.Name
+	}
+	return GenerateIKEv2PowerShell(name, server, base64.StdEncoding.EncodeToString(der)), nil
+}
+
+// GenerateL2TPScriptFor builds the Windows L2TP PowerShell setup script
+// using the effective (per-inbound, module-fallback) PSK.
+func (s *L2TPService) GenerateL2TPScriptFor(user *model.L2TPUser) (string, error) {
+	_, l2tpInbound := loadIPSecInbounds()
+	psk := effectiveL2TPPSK(l2tpInbound)
+	if psk == "" {
+		return "", errors.New("L2TP PSK is not configured")
+	}
+	st := loadL2TPSettings()
+	server := st.remoteHost()
+	if l2tpInbound != nil && strings.TrimSpace(l2tpInbound.RemoteHost) != "" {
+		server = strings.TrimSpace(l2tpInbound.RemoteHost)
+	}
+	return GenerateL2TPPowerShell("NOVA L2TP", server, psk), nil
+}
+
+// ResyncDaemon re-renders every daemon-facing file (ipsec.conf, secrets,
+// chap-secrets, xl2tpd/PPP) from the current registry + DB and reloads
+// strongSwan's secrets. Called after any inbound change.
+func (s *L2TPService) ResyncDaemon() error {
+	if err := s.writeDaemonConfigs(); err != nil {
+		return err
+	}
+	return s.SyncSecrets()
+}

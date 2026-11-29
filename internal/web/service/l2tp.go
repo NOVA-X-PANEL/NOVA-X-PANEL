@@ -48,8 +48,10 @@ import (
 //     If the interface is already gone when ip-down runs, the final record
 //     carries zeros and the last polled values stand (a small loss window,
 //     like a daemon restart in the OpenVPN module). IKEv2 sessions do not
-//     pass through PPP at all, so IKEv2 traffic is NOT metered by this
-//     module — IKEv2 is delivered (same credentials) as a convenience only.
+//     pass through PPP at all; they are metered separately by polling
+//     `ipsec statusall` (see syncIKEv2Sessions in l2tp_ipsec.go) — the same
+//     approximation class: sessions that start and end between polls are
+//     missed entirely, and a closed SA's final bytes are lost.
 //   - chap-secrets needs the clear-text password (MS-CHAPv2), so — exactly
 //     like OpenVPNUser.Password — the DB keeps it and the file is 0600.
 
@@ -127,10 +129,12 @@ func (st L2TPSettings) remoteHost() string {
 }
 
 // L2TPSubEndpoint returns the public server + PSK the subscription page
-// shows for the L2TP / IKEv2 blocks.
+// shows for the L2TP / IKEv2 blocks. The PSK is the effective one: the
+// l2tp inbound's own PSK, falling back to the module setting.
 func L2TPSubEndpoint() (host string, psk string) {
 	st := loadL2TPSettings()
-	return st.remoteHost(), st.PSK
+	_, l2tpInbound := loadIPSecInbounds()
+	return st.remoteHost(), effectiveL2TPPSK(l2tpInbound)
 }
 
 // l2tpCred is one credential pair for the file renderers.
@@ -224,47 +228,19 @@ func RenderIPSecSecrets(psk string, users []l2tpCred) string {
 	return b.String()
 }
 
-// RenderIPSecConf renders /etc/ipsec.conf: one IKEv1 transport connection
-// for L2TP and one IKEv2 EAP connection sharing the same user credentials.
-// IKE proposals use modern parameters only (AES/SHA2/DH14+) — Apple has
-// dropped DH<14, SHA1 and 3DES for IKEv1 in recent releases.
+// RenderIPSecConf renders /etc/ipsec.conf for the legacy single-inbound
+// shape: one IKEv1 transport connection for L2TP and one IKEv2 EAP
+// connection sharing the same user credentials. It is a thin wrapper over
+// RenderIPSecConfMulti with a synthetic default IKEv2 inbound, kept so
+// existing callers and tests stay valid. IKE proposals use modern
+// parameters only (AES/SHA2/DH14+) — Apple has dropped DH<14, SHA1 and
+// 3DES for IKEv1 in recent releases.
 func RenderIPSecConf(remoteHost string) string {
-	return fmt.Sprintf(`# Managed by NOVA X Panel — do not edit by hand.
-config setup
-    charondebug="ike 1, knl 1, cfg 0"
-    uniqueids=no
-
-conn L2TP-IPSec
-    keyexchange=ikev1
-    authby=secret
-    type=transport
-    left=%%any
-    leftprotoport=17/1701
-    right=%%any
-    rightprotoport=17/%%any
-    ike=aes256-sha256-modp2048,aes128-sha256-modp2048!
-    esp=aes256-sha256,aes128-sha256!
-    dpddelay=30
-    dpdaction=clear
-    auto=add
-
-conn IKEv2-EAP
-    keyexchange=ikev2
-    left=%%any
-    leftauth=pubkey
-    leftcert=%s
-    leftid=%s
-    leftsendcert=always
-    leftsubnet=0.0.0.0/0
-    right=%%any
-    rightauth=eap-mschapv2
-    rightsendcert=never
-    rightdns=%s,%s
-    eap_identity=%%identity
-    dpddelay=30
-    dpdaction=clear
-    auto=add
-`, l2tpServerCertPath, remoteHost, defaultL2TPDNS, defaultL2TPDNS2)
+	def := model.VpnInbound{
+		Kind: model.VpnInboundKindIKEv2, Name: "ikev2",
+		IsDefault: true, Enable: true,
+	}
+	return RenderIPSecConfMulti([]model.VpnInbound{def}, nil, remoteHost)
 }
 
 // subnetPool derives the PPP pool addresses from the module subnet CIDR:
@@ -516,14 +492,14 @@ func (s *L2TPService) isRunning() bool {
 	return false
 }
 
-// eligibleL2TPUsers returns the credential pairs that may authenticate right
+// eligibleL2TPUserRows returns the user rows that may authenticate right
 // now: enabled, not expired, not over their own quota, not combined-blocked.
-func eligibleL2TPUsers(db *gorm.DB, nowMs int64) []l2tpCred {
+func eligibleL2TPUserRows(db *gorm.DB, nowMs int64) []model.L2TPUser {
 	var users []model.L2TPUser
 	if err := db.Find(&users).Error; err != nil {
 		return nil
 	}
-	var creds []l2tpCred
+	var out []model.L2TPUser
 	for _, u := range users {
 		if !u.Enable || u.CombinedBlock {
 			continue
@@ -537,6 +513,16 @@ func eligibleL2TPUsers(db *gorm.DB, nowMs int64) []l2tpCred {
 		if !validL2TPSecret(u.Password) {
 			continue
 		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// eligibleL2TPUsers returns the credential pairs that may authenticate right
+// now (see eligibleL2TPUserRows).
+func eligibleL2TPUsers(db *gorm.DB, nowMs int64) []l2tpCred {
+	var creds []l2tpCred
+	for _, u := range eligibleL2TPUserRows(db, nowMs) {
 		creds = append(creds, l2tpCred{Name: u.Name, Password: u.Password})
 	}
 	return creds
@@ -550,22 +536,56 @@ func (s *L2TPService) SyncSecrets() error {
 	if db == nil {
 		return errors.New("db not initialized")
 	}
-	st := loadL2TPSettings()
-	creds := eligibleL2TPUsers(db, time.Now().UnixMilli())
+	rows := eligibleL2TPUserRows(db, time.Now().UnixMilli())
+
+	// Entitlement-aware filtering: chap-secrets (PPP auth) only carries
+	// users entitled to the L2TP inbound; ipsec.secrets EAP lines carry
+	// users entitled to at least one enabled IKEv2 inbound OR the L2TP
+	// inbound. When the registry has no IPsec inbounds yet (pre-migration
+	// DBs, unit tests), every eligible user is rendered, as before.
+	inboundSvc := NewVpnInboundService()
+	allInbounds, _ := inboundSvc.ListInbounds("")
+	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
+	hasRegistry := len(ikev2Inbounds) > 0 || l2tpInbound != nil
+
+	var chapCreds []l2tpCred
+	var eapUsers []model.L2TPUser
+	for _, u := range rows {
+		entitledL2TP := !hasRegistry
+		entitledIPSec := !hasRegistry
+		if hasRegistry {
+			if l2tpInbound != nil && UserEntitledTo(u.InboundIds, l2tpInbound, allInbounds) {
+				entitledL2TP = true
+				entitledIPSec = true
+			}
+			for i := range ikev2Inbounds {
+				if UserEntitledTo(u.InboundIds, &ikev2Inbounds[i], allInbounds) {
+					entitledIPSec = true
+					break
+				}
+			}
+		}
+		if entitledL2TP {
+			chapCreds = append(chapCreds, l2tpCred{Name: u.Name, Password: u.Password})
+		}
+		if entitledIPSec {
+			eapUsers = append(eapUsers, u)
+		}
+	}
 
 	chapPath := getL2TPChapSecretsPath()
 	if err := os.MkdirAll(filepath.Dir(chapPath), 0755); err != nil {
 		return err
 	}
 	tmp := chapPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(RenderChapSecrets(creds)), 0600); err != nil {
+	if err := os.WriteFile(tmp, []byte(RenderChapSecrets(chapCreds)), 0600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, chapPath); err != nil {
 		return err
 	}
 
-	secrets := RenderIPSecSecrets(st.PSK, creds)
+	secrets := RenderIPSecSecretsMulti(effectiveL2TPPSK(l2tpInbound), eapUsers)
 	tmpSec := l2tpIPSecSecretsPath + ".tmp"
 	if err := os.WriteFile(tmpSec, []byte(secrets), 0600); err == nil {
 		_ = os.Rename(tmpSec, l2tpIPSecSecretsPath)
@@ -899,10 +919,12 @@ func (s *L2TPService) FindUserBySubIdOrEmail(id string) (*model.L2TPUser, error)
 // current module settings.
 func (s *L2TPService) GenerateMobileConfig(user *model.L2TPUser) (string, error) {
 	st := loadL2TPSettings()
-	if st.PSK == "" {
+	_, l2tpInbound := loadIPSecInbounds()
+	psk := effectiveL2TPPSK(l2tpInbound)
+	if psk == "" {
 		return "", errors.New("L2TP PSK is not configured")
 	}
-	return GenerateMobileConfig(st.remoteHost(), user.Name, user.Password, st.PSK), nil
+	return GenerateMobileConfig(st.remoteHost(), user.Name, user.Password, psk), nil
 }
 
 // readIfaceCounters reads rx/tx bytes for one network interface.
@@ -985,6 +1007,10 @@ func (s *L2TPService) SyncAccounting() error {
 
 	s.processFinalRecords(db)
 
+	// IKEv2 sessions never touch PPP: fold their statusall counters too
+	// (approximate, poll-delta based — see syncIKEv2Sessions).
+	s.syncIKEv2Sessions(db)
+
 	entries, err := os.ReadDir(l2tpSessionsDir())
 	if err != nil {
 		// No sessions directory yet (module unused) — still reconcile rows
@@ -1058,6 +1084,9 @@ func (s *L2TPService) SyncAccounting() error {
 	var rows []model.L2TPSession
 	_ = db.Where("ended = ?", false).Find(&rows).Error
 	for i := range rows {
+		if strings.HasPrefix(rows[i].Interface, "ikev2:") {
+			continue // IKEv2 rows are reconciled by syncIKEv2Sessions above
+		}
 		if !seenIfaces[rows[i].Interface] {
 			_ = db.Model(&rows[i]).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error
 		}
@@ -1166,10 +1195,20 @@ func (s *L2TPService) SyncTrafficAndEnforceLimits() {
 }
 
 // writeDaemonConfigs renders ipsec.conf, xl2tpd.conf and PPP options from
-// the current settings (secrets files are SyncSecrets' job).
+// the current settings + inbound registry (secrets files are SyncSecrets'
+// job). ipsec.conf is the multi render: one conn per enabled IKEv2 inbound
+// plus the single L2TP conn; each IKEv2 inbound's cert is ensured.
 func (s *L2TPService) writeDaemonConfigs() error {
 	st := loadL2TPSettings()
-	if err := os.WriteFile(l2tpIPSecConfPath, []byte(RenderIPSecConf(st.remoteHost())), 0644); err != nil {
+	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
+	conf := RenderIPSecConf(st.remoteHost())
+	if len(ikev2Inbounds) > 0 || l2tpInbound != nil {
+		conf = RenderIPSecConfMulti(ikev2Inbounds, l2tpInbound, st.remoteHost())
+		for i := range ikev2Inbounds {
+			_ = s.ensureIKEv2InboundCert(&ikev2Inbounds[i]) // best effort
+		}
+	}
+	if err := os.WriteFile(l2tpIPSecConfPath, []byte(conf), 0644); err != nil {
 		return err
 	}
 	xl, err := RenderXl2tpdConf(st.Subnet)
@@ -1185,7 +1224,16 @@ func (s *L2TPService) writeDaemonConfigs() error {
 	if err := os.MkdirAll(filepath.Dir(l2tpPPPOptionsPath), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(l2tpPPPOptionsPath, []byte(RenderPPPOptions(st.DNS1, st.DNS2)), 0644)
+	dns1, dns2 := st.DNS1, st.DNS2
+	if l2tpInbound != nil {
+		if is := ParseL2tpInboundSettings(l2tpInbound); is.DNS1 != "" {
+			dns1 = is.DNS1
+			if is.DNS2 != "" {
+				dns2 = is.DNS2
+			}
+		}
+	}
+	return os.WriteFile(l2tpPPPOptionsPath, []byte(RenderPPPOptions(dns1, dns2)), 0644)
 }
 
 // writeHookScripts installs the pppd ip-up/ip-down accounting hooks.

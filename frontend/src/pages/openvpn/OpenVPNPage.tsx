@@ -86,6 +86,25 @@ interface OpenVPNClientInfo {
   owner_admin_username?: string;
   sub_id?: string;
   sub_url?: string;
+  /** Multi-inbound entitlement, stored JSON id list ("" = default inbound). */
+  inboundIds?: string;
+  staticIp?: string;
+}
+
+/** One row of the OpenVPN multi-inbound registry (status.inbounds). */
+interface OvpnInboundRow {
+  id: number;
+  kind?: string;
+  name: string;
+  remark?: string;
+  port?: number;
+  proto?: string;
+  subnet?: string;
+  remoteHost?: string;
+  remotePort?: number;
+  settings?: string;
+  enable: boolean;
+  isDefault?: boolean;
 }
 
 interface OpenVPNConnectedClient {
@@ -135,6 +154,7 @@ interface OpenVPNStatus {
   connected_clients: OpenVPNConnectedClient[];
   clients: OpenVPNClientInfo[];
   admin_stats?: OpenVPNAdminUsage[];
+  inbounds?: OvpnInboundRow[];
 }
 
 export default function OpenVPNPage() {
@@ -254,11 +274,25 @@ export default function OpenVPNPage() {
   const [logContent, setLogContent] = useState('');
   const [loadingLog, setLoadingLog] = useState(false);
 
+  // Multi-inbound state: the inbound the page is scoped to (null = the
+  // default inbound / legacy view), the server-config viewer and the
+  // inbound editor modal.
+  const [activeInboundId, setActiveInboundId] = useState<number | null>(null);
+  const [serverConfigOpen, setServerConfigOpen] = useState(false);
+  const [serverConfigText, setServerConfigText] = useState('');
+  const [inboundModalOpen, setInboundModalOpen] = useState(false);
+  const [editingInbound, setEditingInbound] = useState<OvpnInboundRow | null>(null);
+  const [inboundForm] = Form.useForm();
+
   const handleViewLogs = async () => {
     setIsLogModalOpen(true);
     setLoadingLog(true);
     try {
-      const res = await HttpUtil.get<{ log: string }>('/panel/api/openvpn/log');
+      const scoped = status?.inbounds?.find((i) => i.id === activeInboundId);
+      const url = scoped
+        ? `/panel/api/openvpn/log?inbound=${encodeURIComponent(scoped.name)}`
+        : '/panel/api/openvpn/log';
+      const res = await HttpUtil.get<{ log: string }>(url);
       if (res && res.obj) {
         setLogContent(res.obj.log || 'هیچ لاگی یافت نشد.');
       } else {
@@ -341,9 +375,17 @@ export default function OpenVPNPage() {
   const fetchStatus = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await HttpUtil.get<OpenVPNStatus>('/panel/api/openvpn/status');
+      const url = activeInboundId
+        ? `/panel/api/openvpn/status?inbound=${activeInboundId}`
+        : '/panel/api/openvpn/status';
+      const res = await HttpUtil.get<OpenVPNStatus>(url);
       if (res && res.obj) {
         setStatus(res.obj);
+        if (activeInboundId) {
+          // Scoped view: do not overwrite the saved endpoint preferences
+          // with the selected inbound's endpoint.
+          return;
+        }
         if (res.obj.remote_host) {
           setEndpointHost(res.obj.remote_host);
           localStorage.setItem('nova_openvpn_endpoint_host', res.obj.remote_host);
@@ -371,7 +413,142 @@ export default function OpenVPNPage() {
     } finally {
       setLoading(false);
     }
-  }, [messageApi]);
+  }, [messageApi, activeInboundId]);
+
+  // --- multi-inbound handlers ----------------------------------------------
+
+  const activeInboundRow = useMemo(() => {
+    const list = status?.inbounds || [];
+    return (
+      list.find((i) => i.id === activeInboundId) || list.find((i) => i.isDefault) || null
+    );
+  }, [status, activeInboundId]);
+
+  const handleViewServerConfig = async () => {
+    try {
+      const ref = activeInboundRow ? `?inbound=${encodeURIComponent(activeInboundRow.name)}` : '';
+      const res = await HttpUtil.get<{ config: string }>(`/panel/api/openvpn/config${ref}`);
+      setServerConfigText(res?.obj?.config || '');
+      setServerConfigOpen(true);
+    } catch {
+      messageApi.error('خطا در دریافت کانفیگ سرور');
+    }
+  };
+
+  const openInboundModal = (ib?: OvpnInboundRow) => {
+    setEditingInbound(ib || null);
+    let parsed: { authMode?: string; tlsCrypt?: boolean; extraDirectives?: string } = {};
+    if (ib?.settings) {
+      try {
+        parsed = JSON.parse(ib.settings);
+      } catch {
+        parsed = {};
+      }
+    }
+    inboundForm.setFieldsValue({
+      name: ib?.name || '',
+      remark: ib?.remark || '',
+      port: ib?.port || 1194,
+      proto: ib?.proto || 'udp',
+      subnet: ib?.subnet || '10.8.0.0/24',
+      remoteHost: ib?.remoteHost || '',
+      remotePort: ib?.remotePort || 0,
+      authMode: parsed.authMode || 'userpass',
+      tlsCrypt: parsed.tlsCrypt ?? false,
+      extraDirectives: parsed.extraDirectives || '',
+      enable: ib?.enable ?? true,
+    });
+    setInboundModalOpen(true);
+  };
+
+  const handleInboundSubmit = async (values: {
+    name: string;
+    remark?: string;
+    port?: number;
+    proto?: string;
+    subnet?: string;
+    remoteHost?: string;
+    remotePort?: number;
+    authMode?: string;
+    tlsCrypt?: boolean;
+    extraDirectives?: string;
+    enable?: boolean;
+  }) => {
+    const body = {
+      id: editingInbound?.id || 0,
+      name: (values.name || '').trim().toLowerCase(),
+      remark: values.remark || '',
+      port: values.port || 0,
+      proto: values.proto || 'udp',
+      subnet: values.subnet || '',
+      remoteHost: values.remoteHost || '',
+      remotePort: values.remotePort || 0,
+      settings: JSON.stringify({
+        authMode: values.authMode || 'userpass',
+        tlsCrypt: values.tlsCrypt ?? false,
+        extraDirectives: values.extraDirectives || '',
+      }),
+      enable: values.enable ?? true,
+    };
+    try {
+      const res = await HttpUtil.post(
+        `/panel/api/openvpn/inbounds/${editingInbound ? 'update' : 'add'}`,
+        body,
+      );
+      if (res && res.success) {
+        messageApi.success(editingInbound ? 'اینباند به‌روزرسانی شد' : 'اینباند ساخته شد');
+        setInboundModalOpen(false);
+        fetchStatus();
+      } else {
+        messageApi.error(res?.msg || 'خطا در ذخیره اینباند');
+      }
+    } catch {
+      messageApi.error('خطا در ذخیره اینباند');
+    }
+  };
+
+  const handleDeleteInbound = async (ib: OvpnInboundRow) => {
+    try {
+      const res = await HttpUtil.post('/panel/api/openvpn/inbounds/del', { id: ib.id });
+      if (res && res.success) {
+        messageApi.success('اینباند حذف شد');
+        if (activeInboundId === ib.id) setActiveInboundId(null);
+        fetchStatus();
+      } else {
+        messageApi.error(res?.msg || 'خطا در حذف اینباند');
+      }
+    } catch {
+      messageApi.error('خطا در حذف اینباند');
+    }
+  };
+
+  // Replace (revoke + reissue) a client's certificate; the fresh profile is
+  // downloaded immediately because the old one stops working.
+  const handleReplaceCert = async (name: string) => {
+    try {
+      const res = await HttpUtil.post<{ config: string; filename: string }>(
+        '/panel/api/openvpn/replaceCert',
+        { name },
+      );
+      if (res && res.success && res.obj?.config) {
+        const blob = new Blob([res.obj.config], { type: 'application/x-openvpn-profile' });
+        const blobUrl = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = res.obj.filename || `${name}.ovpn`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(blobUrl);
+        messageApi.success(`گواهی ${name} تعویض شد؛ پروفایل قبلی دیگر کار نمی‌کند`);
+        fetchStatus();
+      } else {
+        messageApi.error(res?.msg || 'خطا در تعویض گواهی');
+      }
+    } catch {
+      messageApi.error('خطا در تعویض گواهی');
+    }
+  };
 
   useEffect(() => {
     fetchStatus();
@@ -395,6 +572,8 @@ export default function OpenVPNPage() {
     expiryDate?: Dayjs | null;
     limitIp?: number;
     ownerAdminId?: number;
+    inboundIds?: number[];
+    staticIp?: string;
   }) => {
     const name = values.name.trim();
     const password = values.password ? values.password.trim() : '';
@@ -412,6 +591,8 @@ export default function OpenVPNPage() {
         expiryTime,
         limitIp,
         ownerAdminId,
+        inboundIds: values.inboundIds?.length ? JSON.stringify(values.inboundIds) : '',
+        staticIp: (values.staticIp || '').trim(),
       });
       if (res && res.success) {
         messageApi.success(`کاربر ${name} با موفقیت ساخته شد`);
@@ -432,12 +613,23 @@ export default function OpenVPNPage() {
   // Open edit modal
   const openEditModal = (client: OpenVPNClientInfo) => {
     setEditingClient(client);
+    let entitled: number[] = [];
+    if (client.inboundIds) {
+      try {
+        const parsed = JSON.parse(client.inboundIds) as unknown;
+        if (Array.isArray(parsed)) entitled = parsed.filter((v) => typeof v === 'number');
+      } catch {
+        entitled = [];
+      }
+    }
     editForm.setFieldsValue({
       password: client.password || '',
       enable: client.enable,
       totalGB: client.total_gb,
       expiryDate: client.expiry_time > 0 ? dayjs(client.expiry_time) : null,
       limitIp: client.limit_ip,
+      inboundIds: entitled,
+      staticIp: client.staticIp || '',
     });
     setIsEditModalOpen(true);
   };
@@ -449,6 +641,8 @@ export default function OpenVPNPage() {
     totalGB: number;
     expiryDate?: Dayjs | null;
     limitIp: number;
+    inboundIds?: number[];
+    staticIp?: string;
   }) => {
     if (!editingClient) return;
 
@@ -462,6 +656,8 @@ export default function OpenVPNPage() {
         totalGB: values.totalGB || 0,
         expiryTime,
         limitIp: values.limitIp || 0,
+        inboundIds: values.inboundIds?.length ? JSON.stringify(values.inboundIds) : '',
+        staticIp: (values.staticIp || '').trim(),
       });
 
       if (res && res.success) {
@@ -953,6 +1149,20 @@ export default function OpenVPNPage() {
                   icon={<EditOutlined />}
                   onClick={() => openEditModal(record)}
                 />
+              </Tooltip>
+            )}
+
+            {canUpdate && (
+              <Tooltip title="تعویض گواهی (پروفایل قبلی باطل می‌شود)">
+                <Popconfirm
+                  title={`گواهی '${record.name}' تعویض شود؟`}
+                  description="گواهی فعلی باطل و گواهی جدید صادر می‌شود؛ پروفایل قبلی دیگر کار نمی‌کند و فایل جدید دانلود خواهد شد."
+                  okText="بله، تعویض کن"
+                  cancelText="انصراف"
+                  onConfirm={() => handleReplaceCert(record.name)}
+                >
+                  <Button size="small" icon={<SafetyOutlined />} />
+                </Popconfirm>
               </Tooltip>
             )}
 
@@ -1694,6 +1904,92 @@ export default function OpenVPNPage() {
               </Card>
             )}
 
+            {/* Multi-inbound management */}
+            {(status?.inbounds?.length || 0) > 0 && (
+              <Card
+                className="openvpn-card"
+                title="اینباندهای OpenVPN"
+                style={{ marginBottom: 16 }}
+                extra={
+                  <Space wrap>
+                    <Select
+                      style={{ minWidth: 220 }}
+                      value={activeInboundRow?.id}
+                      onChange={(id) => {
+                        const def = status?.inbounds?.find((i) => i.isDefault);
+                        setActiveInboundId(def && id === def.id ? null : id);
+                      }}
+                      options={(status?.inbounds || []).map((ib) => ({
+                        value: ib.id,
+                        label: `نمایش: ${ib.remark || ib.name}`,
+                      }))}
+                    />
+                    <Button icon={<FileTextOutlined />} onClick={() => void handleViewServerConfig()}>
+                      کانفیگ سرور
+                    </Button>
+                    {isOwnerAdmin && (
+                      <Button
+                        type="primary"
+                        icon={<PlusOutlined />}
+                        onClick={() => openInboundModal()}
+                      >
+                        افزودن اینباند
+                      </Button>
+                    )}
+                  </Space>
+                }
+              >
+                <Table
+                  dataSource={status?.inbounds || []}
+                  rowKey="id"
+                  size="small"
+                  pagination={false}
+                  columns={[
+                    {
+                      title: 'نام',
+                      dataIndex: 'name',
+                      render: (name: string, row: OvpnInboundRow) => (
+                        <Space>
+                          <Text strong>{row.remark || name}</Text>
+                          <Text type="secondary">{name}</Text>
+                          {row.isDefault && <Tag color="blue">پیش‌فرض</Tag>}
+                          {!row.enable && <Tag color="red">غیرفعال</Tag>}
+                        </Space>
+                      ),
+                    },
+                    { title: 'پورت', key: 'port', render: (_, row: OvpnInboundRow) => row.remotePort || row.port || '-' },
+                    { title: 'پروتکل', dataIndex: 'proto', render: (v: string) => v || '-' },
+                    { title: 'ساب‌نت', dataIndex: 'subnet', render: (v: string) => v || '-' },
+                    { title: 'آدرس اتصال', key: 'remote', render: (_, row: OvpnInboundRow) => row.remoteHost || '-' },
+                    ...(isOwnerAdmin
+                      ? [
+                          {
+                            title: 'عملیات',
+                            key: 'actions',
+                            render: (_: unknown, row: OvpnInboundRow) => (
+                              <Space>
+                                <Button size="small" icon={<EditOutlined />} onClick={() => openInboundModal(row)}>
+                                  ویرایش
+                                </Button>
+                                <Popconfirm
+                                  title="این اینباند حذف شود؟ نمونه سرور آن متوقف می‌شود."
+                                  disabled={row.isDefault}
+                                  onConfirm={() => void handleDeleteInbound(row)}
+                                >
+                                  <Button size="small" danger icon={<DeleteOutlined />} disabled={row.isDefault}>
+                                    حذف
+                                  </Button>
+                                </Popconfirm>
+                              </Space>
+                            ),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              </Card>
+            )}
+
             {/* Clients Table (Desktop) & Cards (Mobile) */}
             <Card
               className="openvpn-card"
@@ -2039,6 +2335,27 @@ export default function OpenVPNPage() {
                   </Space>
                 </div>
 
+                {/* Multi-inbound entitlement + fixed tunnel IP */}
+                {(status?.inbounds?.length || 0) > 1 && (
+                  <Form.Item name="inboundIds" label="اینباندهای مجاز (خالی = پیش‌فرض)">
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      placeholder="اینباند پیش‌فرض"
+                      options={(status?.inbounds || []).map((ib) => ({
+                        value: ib.id,
+                        label: `${ib.remark || ib.name}${ib.isDefault ? ' (پیش‌فرض)' : ''}`,
+                      }))}
+                    />
+                  </Form.Item>
+                )}
+                <Form.Item
+                  name="staticIp"
+                  label="آی‌پی ثابت تونل (اختیاری — باید در ربع بالایی ساب‌نت اینباند باشد)"
+                >
+                  <Input placeholder="مثال: 10.8.0.200" />
+                </Form.Item>
+
                 {/* Owner Admin Selector (Visible for Owner) */}
                 {isOwnerAdmin && status?.admin_stats && status.admin_stats.length > 0 && (
                   <Form.Item
@@ -2124,6 +2441,27 @@ export default function OpenVPNPage() {
                 {/* Enable Toggle */}
                 <Form.Item name="enable" label="وضعیت فعال بودن اکانت" valuePropName="checked">
                   <Switch checkedChildren="فعال" unCheckedChildren="مسدود" />
+                </Form.Item>
+
+                {/* Multi-inbound entitlement + fixed tunnel IP */}
+                {(status?.inbounds?.length || 0) > 1 && (
+                  <Form.Item name="inboundIds" label="اینباندهای مجاز (خالی = بدون تغییر)">
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      placeholder="اینباند پیش‌فرض"
+                      options={(status?.inbounds || []).map((ib) => ({
+                        value: ib.id,
+                        label: `${ib.remark || ib.name}${ib.isDefault ? ' (پیش‌فرض)' : ''}`,
+                      }))}
+                    />
+                  </Form.Item>
+                )}
+                <Form.Item
+                  name="staticIp"
+                  label="آی‌پی ثابت تونل (اختیاری — باید در ربع بالایی ساب‌نت اینباند باشد)"
+                >
+                  <Input placeholder="مثال: 10.8.0.200" />
                 </Form.Item>
 
                 {/* Total GB */}
@@ -2509,6 +2847,116 @@ export default function OpenVPNPage() {
                 </pre>
               </div>
             </Modal>
+            {/* Inbound editor modal */}
+            <Modal
+              title={editingInbound ? 'ویرایش اینباند' : 'افزودن اینباند'}
+              open={inboundModalOpen}
+              onCancel={() => setInboundModalOpen(false)}
+              footer={null}
+              destroyOnClose
+              width={620}
+            >
+              <Form form={inboundForm} layout="vertical" onFinish={handleInboundSubmit}>
+                <Form.Item
+                  name="name"
+                  label="نام اینباند (انگلیسی، بدون فاصله)"
+                  rules={[
+                    { required: true, message: 'نام اینباند الزامی است' },
+                    {
+                      pattern: /^[a-z0-9][a-z0-9_-]{0,23}$/i,
+                      message: 'فقط حروف انگلیسی، عدد، - و _ (حداکثر ۲۴ کاراکتر)',
+                    },
+                  ]}
+                >
+                  <Input disabled={!!editingInbound} placeholder="eu-west" />
+                </Form.Item>
+                <Form.Item name="remark" label="توضیح نمایشی">
+                  <Input />
+                </Form.Item>
+                <Form.Item name="port" label="پورت">
+                  <InputNumber min={1} max={65535} style={{ width: '100%' }} />
+                </Form.Item>
+                <Form.Item name="proto" label="پروتکل">
+                  <Select
+                    options={[
+                      { value: 'udp', label: 'UDP' },
+                      { value: 'tcp', label: 'TCP' },
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item name="subnet" label="ساب‌نت تونل">
+                  <Input placeholder="10.9.0.0/24" />
+                </Form.Item>
+                <Form.Item name="remoteHost" label="آدرس اتصال کاربران (Remote Host)">
+                  <Input placeholder="vpn.example.com" />
+                </Form.Item>
+                <Form.Item name="remotePort" label="پورت اتصال کاربران (0 = همان پورت)">
+                  <InputNumber min={0} max={65535} style={{ width: '100%' }} />
+                </Form.Item>
+                <Form.Item name="authMode" label="حالت ورود (Sign-in)">
+                  <Select
+                    options={[
+                      { value: 'userpass', label: 'نام کاربری + رمز عبور' },
+                      { value: 'certpass', label: 'گواهی + رمز عبور' },
+                      { value: 'cert', label: 'فقط گواهی' },
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item name="tlsCrypt" label="tls-crypt" valuePropName="checked">
+                  <Switch />
+                </Form.Item>
+                <Form.Item
+                  name="extraDirectives"
+                  label="دایرکتیوهای اضافی (موارد خطرناک مثل script و management رد می‌شوند)"
+                >
+                  <Input.TextArea rows={3} placeholder={'cipher AES-256-GCM'} dir="ltr" />
+                </Form.Item>
+                <Form.Item name="enable" label="فعال" valuePropName="checked">
+                  <Switch />
+                </Form.Item>
+                <div style={{ textAlign: 'left' }}>
+                  <Space>
+                    <Button onClick={() => setInboundModalOpen(false)}>انصراف</Button>
+                    <Button type="primary" htmlType="submit">
+                      ذخیره
+                    </Button>
+                  </Space>
+                </div>
+              </Form>
+            </Modal>
+
+            {/* Server config viewer modal */}
+            <Modal
+              title={`کانفیگ سرور — ${activeInboundRow?.remark || activeInboundRow?.name || ''}`}
+              open={serverConfigOpen}
+              onCancel={() => setServerConfigOpen(false)}
+              footer={[
+                <Button key="close" type="primary" onClick={() => setServerConfigOpen(false)}>
+                  بستن
+                </Button>,
+              ]}
+              width={800}
+            >
+              <pre
+                dir="ltr"
+                style={{
+                  background: '#0d1117',
+                  color: '#7ee787',
+                  padding: 14,
+                  borderRadius: 8,
+                  maxHeight: 520,
+                  overflowY: 'auto',
+                  fontFamily: 'Consolas, monospace',
+                  fontSize: 12,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-all',
+                  textAlign: 'left',
+                }}
+              >
+                {serverConfigText}
+              </pre>
+            </Modal>
+
             <Modal
               title={
                 <Space>

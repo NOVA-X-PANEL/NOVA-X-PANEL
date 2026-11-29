@@ -70,6 +70,7 @@ func migrationModels() []any {
 		&model.OpenConnectSession{},
 		&model.L2TPUser{},
 		&model.L2TPSession{},
+		&model.VpnInbound{},
 	}
 }
 

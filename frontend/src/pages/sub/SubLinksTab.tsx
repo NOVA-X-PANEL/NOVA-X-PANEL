@@ -16,6 +16,19 @@ export interface OpenVPNSubData {
   name?: string;
   password?: string;
   downloadUrl?: string;
+  /** Per-inbound profiles (multi-inbound delivery). */
+  profiles?: { name: string; remark?: string; downloadUrl: string }[];
+  allInOneUrl?: string;
+}
+
+export interface OpenConnectSubServer {
+  name: string;
+  remark?: string;
+  server?: string;
+  port?: number;
+  certPin?: string;
+  url?: string;
+  qrUrl?: string;
 }
 
 export interface OpenConnectSubData {
@@ -26,6 +39,8 @@ export interface OpenConnectSubData {
   port?: number;
   certPin?: string;
   url?: string;
+  /** Per-inbound servers (multi-inbound delivery). */
+  servers?: OpenConnectSubServer[];
 }
 
 export interface L2tpSubData {
@@ -35,12 +50,23 @@ export interface L2tpSubData {
   server?: string;
   psk?: string;
   mobileconfigUrl?: string;
+  windowsScriptUrl?: string;
   ikev2?: {
     server?: string;
     username?: string;
     password?: string;
     remoteId?: string;
   };
+  /** Per-inbound IKEv2 artifact sets (multi-inbound delivery). */
+  ikev2Servers?: {
+    name: string;
+    remark?: string;
+    server?: string;
+    remoteId?: string;
+    mobileconfigUrl?: string;
+    sswanUrl?: string;
+    windowsScriptUrl?: string;
+  }[];
 }
 
 interface SubLinksTabProps {
@@ -531,6 +557,70 @@ export default function SubLinksTab({
             </div>
           )}
 
+          {openvpn.profiles && openvpn.profiles.length > 1 && (
+            <div
+              className="sub-openvpn-link-panel"
+              style={{
+                ...neonStyle,
+                borderRadius: '12px',
+                padding: '16px 20px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+                marginBottom: '16px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  color: 'rgba(8, 145, 178, 0.8)',
+                  fontSize: '12px',
+                  textTransform: 'uppercase',
+                  letterSpacing: '1px',
+                }}
+              >
+                <WifiOutlined style={{ fontSize: '14px' }} />
+                {t('subscription.profilesByServer')}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                {openvpn.profiles.map((p) => (
+                  <Button
+                    key={p.name}
+                    href={p.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    icon={<DownloadOutlined />}
+                    style={{
+                      color: '#00e5ff',
+                      background: 'rgba(8, 145, 178, 0.1)',
+                      borderColor: 'rgba(8, 145, 178, 0.3)',
+                    }}
+                  >
+                    {p.remark || p.name}
+                  </Button>
+                ))}
+                {openvpn.allInOneUrl && (
+                  <Button
+                    type="primary"
+                    href={openvpn.allInOneUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    icon={<DownloadOutlined />}
+                    style={{
+                      background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
+                      border: 'none',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {t('subscription.allInOneProfile')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div
             className="sub-openvpn-footer"
             style={{
@@ -554,16 +644,47 @@ export default function SubLinksTab({
       )}
 
       {openconnect?.enabled &&
-        moduleCard(t('subscription.openconnectTitle'), t('subscription.openconnectHint'), [
-          credentialRow(t('subscription.server'), openconnect.server),
-          credentialRow(
-            t('subscription.port'),
-            openconnect.port ? String(openconnect.port) : undefined,
-          ),
-          credentialRow(t('subscription.username'), openconnect.name),
-          credentialRow(t('subscription.password'), openconnect.password),
-          credentialRow(t('subscription.certPin'), openconnect.certPin),
-        ])}
+        (openconnect.servers && openconnect.servers.length > 0
+          ? openconnect.servers.map((srv) => (
+              <div key={srv.name} style={{ display: 'contents' }}>
+                {moduleCard(
+                `${t('subscription.openconnectTitle')} — ${srv.remark || srv.name}`,
+                t('subscription.openconnectHint'),
+                [
+                  credentialRow(t('subscription.server'), srv.server),
+                  credentialRow(
+                    t('subscription.port'),
+                    srv.port ? String(srv.port) : undefined,
+                  ),
+                  credentialRow(t('subscription.username'), openconnect.name),
+                  credentialRow(t('subscription.password'), openconnect.password),
+                  credentialRow(t('subscription.certPin'), srv.certPin),
+                ],
+                  srv.url ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <SubQrButton
+                        value={srv.url}
+                        label={t('subscription.scanToConnect')}
+                        onCopy={onCopy}
+                      />
+                      <span className="sub-muted" style={{ fontSize: '12px' }}>
+                        {t('subscription.scanToConnect')}
+                      </span>
+                    </div>
+                  ) : undefined,
+                )}
+              </div>
+            ))
+          : moduleCard(t('subscription.openconnectTitle'), t('subscription.openconnectHint'), [
+              credentialRow(t('subscription.server'), openconnect.server),
+              credentialRow(
+                t('subscription.port'),
+                openconnect.port ? String(openconnect.port) : undefined,
+              ),
+              credentialRow(t('subscription.username'), openconnect.name),
+              credentialRow(t('subscription.password'), openconnect.password),
+              credentialRow(t('subscription.certPin'), openconnect.certPin),
+            ]))}
 
       {l2tp?.enabled &&
         moduleCard(
@@ -576,8 +697,8 @@ export default function SubLinksTab({
             credentialRow(t('subscription.psk'), l2tp.psk),
           ],
           <>
-            {l2tp.mobileconfigUrl && (
-              <div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              {l2tp.mobileconfigUrl && (
                 <Button
                   type="primary"
                   href={l2tp.mobileconfigUrl}
@@ -587,11 +708,63 @@ export default function SubLinksTab({
                 >
                   {t('subscription.downloadMobileConfig')}
                 </Button>
-              </div>
-            )}
+              )}
+              {l2tp.windowsScriptUrl && (
+                <Button
+                  href={l2tp.windowsScriptUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  icon={<DownloadOutlined />}
+                >
+                  {t('subscription.l2tpWindowsScript')}
+                </Button>
+              )}
+            </div>
             <div className="sub-muted" style={{ fontSize: '13px' }}>
               <strong>{t('subscription.ikev2Title')}:</strong> {t('subscription.ikev2Hint')}
             </div>
+            {l2tp.ikev2Servers?.map((srv) => (
+              <div key={srv.name} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ fontWeight: 600, fontSize: '13px' }}>
+                  {t('subscription.ikev2Title')} — {srv.remark || srv.name}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {srv.mobileconfigUrl && (
+                    <Button
+                      size="small"
+                      href={srv.mobileconfigUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      icon={<DownloadOutlined />}
+                    >
+                      {t('subscription.ikev2AppleProfile')}
+                    </Button>
+                  )}
+                  {srv.sswanUrl && (
+                    <Button
+                      size="small"
+                      href={srv.sswanUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      icon={<DownloadOutlined />}
+                    >
+                      {t('subscription.ikev2AndroidProfile')}
+                    </Button>
+                  )}
+                  {srv.windowsScriptUrl && (
+                    <Button
+                      size="small"
+                      href={srv.windowsScriptUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      icon={<DownloadOutlined />}
+                    >
+                      {t('subscription.ikev2WindowsScript')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
           </>,
         )}
 

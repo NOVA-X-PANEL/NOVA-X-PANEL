@@ -108,6 +108,32 @@ func execModulePrivilegedStdin(ctx context.Context, stdin string, name string, a
 	return run(name, args)
 }
 
+// execModulePrivilegedEnv is execModulePrivileged with extra environment
+// variables (e.g. OCCTL_SOCKET to address a non-default ocserv instance).
+// With systemd-run the variables are passed via --setenv so they survive
+// the escalation boundary.
+func execModulePrivilegedEnv(ctx context.Context, env map[string]string, name string, args ...string) ([]byte, error) {
+	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+		sdArgs := []string{"--quiet", "--pipe", "--wait"}
+		for k, v := range env {
+			sdArgs = append(sdArgs, "--setenv="+k+"="+v)
+		}
+		sdArgs = append(sdArgs, name)
+		sdArgs = append(sdArgs, args...)
+		cmd := exec.CommandContext(ctx, systemdRun, sdArgs...)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return out, nil
+		}
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = os.Environ()
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	return cmd.CombinedOutput()
+}
+
 // execModuleBash runs a shell script with the same escalation policy as
 // OpenVPNService.execPrivilegedBash.
 func execModuleBash(ctx context.Context, script string) ([]byte, error) {

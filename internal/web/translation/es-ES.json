@@ -119,7 +119,14 @@
     "certPin": "Certificate pin (SHA-1)",
     "psk": "Pre-shared key (PSK)",
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
-    "combinedPlan": "Combined plan — traffic is shared across all protocols"
+    "combinedPlan": "Combined plan — traffic is shared across all protocols",
+    "allInOneProfile": "Perfil todo en uno",
+    "profilesByServer": "Perfiles por servidor",
+    "ikev2AppleProfile": "IKEv2 — Perfil de Apple",
+    "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
+    "ikev2WindowsScript": "IKEv2 — Script de Windows",
+    "l2tpWindowsScript": "L2TP — Script de Windows",
+    "scanToConnect": "Escanea para conectar"
   },
   "menu": {
     "theme": "Tema",
@@ -2758,7 +2765,25 @@
       "udpPort": "UDP port (DTLS)",
       "remotePort": "Public port (shown to users)",
       "camouflageSecret": "Camouflage secret (optional)",
-      "certPin": "Certificate pin (SHA-1)"
+      "certPin": "Certificate pin (SHA-1)",
+      "inbounds": "Inbounds",
+      "addInbound": "Añadir inbound",
+      "editInbound": "Editar inbound",
+      "deleteInbound": "Eliminar inbound",
+      "deleteInboundConfirm": "¿Eliminar este inbound? Su instancia de servidor se detendrá y eliminará.",
+      "inboundName": "Nombre del inbound",
+      "inboundDefault": "Predeterminado",
+      "activeInbound": "Inbound",
+      "msgInboundCreated": "Inbound creado",
+      "msgInboundUpdated": "Inbound actualizado",
+      "msgInboundDeleted": "Inbound eliminado",
+      "speedLimit": "Límite de velocidad (kbit/s)",
+      "dtls": "DTLS (UDP)",
+      "ciscoClientCompat": "Compatibilidad con cliente Cisco",
+      "cookieTimeout": "Tiempo de cookie (segundos)",
+      "idleTimeout": "Tiempo de inactividad (segundos)",
+      "dpd": "DPD (segundos)",
+      "mobileDpd": "DPD móvil (segundos)"
     },
     "l2tp": {
       "installed": "Installed",
@@ -2815,7 +2840,20 @@
       "desc": "Manage the L2TP/IPsec server (strongSwan + xl2tpd): clients, traffic quotas and settings. The same credentials also work for IKEv2.",
       "psk": "Pre-shared key (PSK)",
       "dns1": "DNS 1",
-      "dns2": "DNS 2"
+      "dns2": "DNS 2",
+      "inbounds": "Inbounds",
+      "addInbound": "Añadir inbound",
+      "editInbound": "Editar inbound",
+      "deleteInbound": "Eliminar inbound",
+      "deleteInboundConfirm": "¿Eliminar este inbound? Su instancia de servidor se detendrá y eliminará.",
+      "inboundName": "Nombre del inbound",
+      "inboundDefault": "Predeterminado",
+      "activeInbound": "Inbound",
+      "msgInboundCreated": "Inbound creado",
+      "msgInboundUpdated": "Inbound actualizado",
+      "msgInboundDeleted": "Inbound eliminado",
+      "kindIkev2": "IKEv2",
+      "kindL2tp": "L2TP"
     }
   },
   "tgbot": {

@@ -1,0 +1,233 @@
+package service
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+func TestRenderIPSecConfMulti(t *testing.T) {
+	ikev2 := []model.VpnInbound{
+		{Id: 1, Kind: model.VpnInboundKindIKEv2, Name: "ikev2", IsDefault: true, Enable: true},
+		{Id: 2, Kind: model.VpnInboundKindIKEv2, Name: "eu-west", Enable: true, RemoteHost: "eu.example.com"},
+	}
+	l2tp := &model.VpnInbound{
+		Id: 3, Kind: model.VpnInboundKindL2TP, Name: "l2tp", IsDefault: true,
+		Settings: `{"psk":"inbound-psk","dns1":"9.9.9.9","dns2":"1.0.0.1"}`,
+	}
+	out := RenderIPSecConfMulti(ikev2, l2tp, "vpn.example.com")
+
+	// Both IKEv2 conns: default keeps the historic name, named inbound gets
+	// the IKEv2-<Name> form.
+	if !strings.Contains(out, "conn IKEv2-EAP\n") {
+		t.Fatalf("default IKEv2 conn missing:\n%s", out)
+	}
+	if !strings.Contains(out, "conn IKEv2-eu-west\n") {
+		t.Fatalf("named IKEv2 conn missing:\n%s", out)
+	}
+	// Per-inbound cert paths.
+	if !strings.Contains(out, "leftcert=/etc/ipsec.d/certs/nova-server.pem") {
+		t.Fatalf("default cert path missing:\n%s", out)
+	}
+	if !strings.Contains(out, "leftcert=/etc/ipsec.d/certs/eu-west.pem") {
+		t.Fatalf("named cert path missing:\n%s", out)
+	}
+	// leftid: inbound RemoteHost wins, otherwise the server host.
+	if !strings.Contains(out, "leftid=eu.example.com") {
+		t.Fatalf("named inbound leftid missing:\n%s", out)
+	}
+	if !strings.Contains(out, "leftid=vpn.example.com") {
+		t.Fatalf("default leftid must fall back to server host:\n%s", out)
+	}
+	// Exactly one L2TP conn.
+	if n := strings.Count(out, "conn L2TP-IPSec"); n != 1 {
+		t.Fatalf("expected exactly one L2TP conn, got %d:\n%s", n, out)
+	}
+	// L2TP inbound DNS settings reach the IKEv2 conns.
+	if !strings.Contains(out, "rightdns=9.9.9.9,1.0.0.1") {
+		t.Fatalf("inbound DNS missing:\n%s", out)
+	}
+	// The legacy wrapper still renders the same default conn name.
+	if legacy := RenderIPSecConf("vpn.example.com"); !strings.Contains(legacy, "conn IKEv2-EAP\n") ||
+		!strings.Contains(legacy, "conn L2TP-IPSec\n") {
+		t.Fatalf("legacy RenderIPSecConf changed shape:\n%s", legacy)
+	}
+}
+
+func TestRenderIPSecSecretsMultiPerInboundPSK(t *testing.T) {
+	users := []model.L2TPUser{
+		{Name: "alice", Password: "pw-one"},
+		{Name: "bob", Password: "pw-two"},
+	}
+	a := RenderIPSecSecretsMulti("psk-aaa", users)
+	b := RenderIPSecSecretsMulti("psk-bbb", users)
+	if a == b {
+		t.Fatal("changing the per-inbound PSK must change the render")
+	}
+	if !strings.Contains(a, `%any %any : PSK "psk-aaa"`) || !strings.Contains(b, `%any %any : PSK "psk-bbb"`) {
+		t.Fatalf("PSK lines wrong:\n%s\n---\n%s", a, b)
+	}
+	// EAP lines are stable across PSK changes.
+	for _, want := range []string{`alice : EAP "pw-one"`, `bob : EAP "pw-two"`} {
+		if !strings.Contains(a, want) || !strings.Contains(b, want) {
+			t.Fatalf("EAP line %q must be stable:\n%s\n---\n%s", want, a, b)
+		}
+	}
+}
+
+func TestGenerateIKEv2MobileConfig(t *testing.T) {
+	der := []byte{0x30, 0x82, 0x01, 0x00, 0xde, 0xad, 0xbe, 0xef}
+	conf := GenerateIKEv2MobileConfig("vpn.example.com", "vpn.example.com", "alice", "pw-one", der)
+	for _, want := range []string{
+		"com.apple.vpn.managed",
+		"<string>IKEv2</string>",
+		"<string>vpn.example.com</string>",
+		"<string>alice</string>",
+		"<string>pw-one</string>",
+		"<key>RemoteAddress</key>",
+		"<key>RemoteIdentifier</key>",
+		"<key>LocalIdentifier</key>",
+		"<key>AuthenticationMethod</key>",
+		"<string>None</string>",
+		"<key>ExtendedAuthIsEnabled</key>",
+		"<key>AuthName</key>",
+		"<key>AuthPassword</key>",
+		"<key>DeadPeerDetectionRate</key>",
+		"<string>Medium</string>",
+		"<key>DisableMOBIKE</key>",
+		"<key>IKESecurityAssociationParameters</key>",
+		"<key>ChildSecurityAssociationParameters</key>",
+		"<string>AES-256</string>",
+		"<string>SHA2-256</string>",
+		"<integer>14</integer>",
+		// Certificate payload with the base64 DER.
+		"<string>Certificate</string>",
+		"<data>" + base64.StdEncoding.EncodeToString(der) + "</data>",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Fatalf("IKEv2 mobileconfig missing %q:\n%s", want, conf)
+		}
+	}
+	// Without a cert there is no Certificate payload.
+	bare := GenerateIKEv2MobileConfig("vpn.example.com", "vpn.example.com", "alice", "pw-one", nil)
+	if strings.Contains(bare, "<string>Certificate</string>") {
+		t.Fatal("cert payload must be omitted when no DER is supplied")
+	}
+}
+
+func TestGenerateSSwanProfile(t *testing.T) {
+	der := []byte{0x30, 0x82, 0x02, 0x00, 0x01, 0x02, 0x03}
+	out := GenerateSSwanProfile("NOVA IKEv2", "vpn.example.com", "alice", "pw-one", der)
+	var prof struct {
+		UUID   string `json:"uuid"`
+		Name   string `json:"name"`
+		Type   string `json:"type"`
+		Remote struct {
+			Addr string `json:"addr"`
+			Cert string `json:"cert"`
+		} `json:"remote"`
+		Local struct {
+			EAP struct {
+				User     string `json:"user"`
+				Password string `json:"password"`
+			} `json:"eap"`
+		} `json:"local"`
+	}
+	if err := json.Unmarshal([]byte(out), &prof); err != nil {
+		t.Fatalf("sswan profile must be valid JSON: %v\n%s", err, out)
+	}
+	if prof.UUID == "" || prof.Name != "NOVA IKEv2" || prof.Type != "ikev2-eap" {
+		t.Fatalf("profile header wrong: %+v", prof)
+	}
+	if prof.Remote.Addr != "vpn.example.com" ||
+		prof.Remote.Cert != base64.StdEncoding.EncodeToString(der) {
+		t.Fatalf("remote wrong: %+v", prof.Remote)
+	}
+	if prof.Local.EAP.User != "alice" || prof.Local.EAP.Password != "pw-one" {
+		t.Fatalf("local eap wrong: %+v", prof.Local.EAP)
+	}
+}
+
+func TestGenerateIKEv2PowerShell(t *testing.T) {
+	certB64 := base64.StdEncoding.EncodeToString([]byte{0x30, 0x01, 0x02})
+	out := GenerateIKEv2PowerShell("NOVA IKEv2", "vpn.example.com", certB64)
+	for _, want := range []string{
+		"[Convert]::FromBase64String(\"" + certB64 + "\")",
+		"Import-Certificate",
+		`Cert:\LocalMachine\Root`,
+		"Add-VpnConnection",
+		"-TunnelType Ikev2",
+		"-AuthenticationMethod Eap",
+		"EapConfigXmlStream",
+		"MsChapV2",
+		"-EncryptionLevel Maximum",
+		"-RememberCredential",
+		"Set-VpnConnectionIPsecConfiguration",
+		"Group14",
+		"SHA256",
+		`"vpn.example.com"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("IKEv2 PowerShell missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestGenerateL2TPPowerShell(t *testing.T) {
+	out := GenerateL2TPPowerShell("NOVA L2TP", "vpn.example.com", "inbound-psk")
+	for _, want := range []string{
+		"Add-VpnConnection",
+		"-TunnelType L2tp",
+		"-L2tpPsk 'inbound-psk'",
+		"-AuthenticationMethod MsChapV2",
+		"-EncryptionLevel Required",
+		"-RememberCredential",
+		`HKLM:\SYSTEM\CurrentControlSet\Services\PolicyAgent`,
+		"AssumeUDPEncapsulationContextOnSendRule",
+		"-Value 2",
+		"DWord",
+		"PolicyAgent",
+		"RasMan",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("L2TP PowerShell missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestParseIPSecStatusAll(t *testing.T) {
+	fixture := `Security Associations (2 up, 0 connecting):
+IKEv2-EAP[3]: ESTABLISHED 12 minutes ago, 45.38.228.4[45.38.228.4]...85.10.20.30[192.168.1.5]
+IKEv2-EAP[3]: Remote EAP identity: alice
+IKEv2-EAP[3]: CHILD_SA IKEv2-EAP{1} established with SPIs c0ffee01_i c0ffee02_o and TS 0.0.0.0/0 === 10.10.0.2/32
+        IKEv2-EAP{1}:  AES_CBC_256/HMAC_SHA2_256_128, 123456 bytes_i (800 pkts, 5s ago), 654321 bytes_o (900 pkts, 5s ago), rekeying disabled
+        IKEv2-EAP{1}:  0.0.0.0/0 === 10.10.0.2/32
+IKEv2-eu-west[7]: ESTABLISHED 2 minutes ago, 45.38.228.4[eu.example.com]...91.20.30.40[10.0.0.8]
+IKEv2-eu-west[7]: CHILD_SA IKEv2-eu-west{4} established with SPIs abcd0001_i abcd0002_o and TS 0.0.0.0/0 === 10.10.0.3/32
+        IKEv2-eu-west{4}:  AES_CBC_256/HMAC_SHA2_256_128, 2048 bytes_i (16 pkts, 1s ago), 4096 bytes_o (32 pkts, 1s ago), rekeying disabled
+`
+	sessions := ParseIPSecStatusAll(fixture)
+	if len(sessions) != 2 {
+		t.Fatalf("expected 2 sessions, got %d: %+v", len(sessions), sessions)
+	}
+	alice := sessions[0]
+	if alice.ConnName != "IKEv2-EAP" || alice.UniqueId != "3" || alice.Identity != "alice" {
+		t.Fatalf("first SA parsed wrong: %+v", alice)
+	}
+	if alice.BytesIn != 123456 || alice.BytesOut != 654321 {
+		t.Fatalf("first SA counters wrong: %+v", alice)
+	}
+	anon := sessions[1]
+	if anon.ConnName != "IKEv2-eu-west" || anon.UniqueId != "7" || anon.Identity != "" {
+		t.Fatalf("second SA (no EAP identity) parsed wrong: %+v", anon)
+	}
+	if anon.BytesIn != 2048 || anon.BytesOut != 4096 {
+		t.Fatalf("second SA counters wrong: %+v", anon)
+	}
+	if got := ParseIPSecStatusAll(""); len(got) != 0 {
+		t.Fatalf("empty output must parse to zero sessions, got %v", got)
+	}
+}

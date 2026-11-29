@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -44,6 +46,34 @@ func (a *L2TPController) initRouter(g *gin.RouterGroup) {
 		panelPermissionRequirement{"l2tp", "read"},
 		panelPermissionRequirement{"l2tp", "view"},
 	), a.clientMobileConfig)
+	g.GET("/inbounds", requireAnyPanelPermission(
+		panelPermissionRequirement{"l2tp", "read"},
+		panelPermissionRequirement{"l2tp", "view"},
+		panelPermissionRequirement{"l2tp", "read_simple"},
+	), a.listInbounds)
+	g.POST("/inbounds/add", requireOwnerRole(), a.addInbound)
+	g.POST("/inbounds/update", requireOwnerRole(), a.updateInbound)
+	g.POST("/inbounds/del", requireOwnerRole(), a.delInbound)
+	g.GET("/client/ikev2MobileConfig", requireAnyPanelPermission(
+		panelPermissionRequirement{"l2tp", "config"},
+		panelPermissionRequirement{"l2tp", "read"},
+		panelPermissionRequirement{"l2tp", "view"},
+	), a.clientIKEv2MobileConfig)
+	g.GET("/client/sswan", requireAnyPanelPermission(
+		panelPermissionRequirement{"l2tp", "config"},
+		panelPermissionRequirement{"l2tp", "read"},
+		panelPermissionRequirement{"l2tp", "view"},
+	), a.clientSSwan)
+	g.GET("/client/ikev2Script", requireAnyPanelPermission(
+		panelPermissionRequirement{"l2tp", "config"},
+		panelPermissionRequirement{"l2tp", "read"},
+		panelPermissionRequirement{"l2tp", "view"},
+	), a.clientIKEv2Script)
+	g.GET("/client/l2tpScript", requireAnyPanelPermission(
+		panelPermissionRequirement{"l2tp", "config"},
+		panelPermissionRequirement{"l2tp", "read"},
+		panelPermissionRequirement{"l2tp", "view"},
+	), a.clientL2TPScript)
 	g.POST("/restart", requireOwnerRole(), a.restart)
 	g.GET("/log", requireOwnerRole(), a.log)
 }
@@ -55,12 +85,45 @@ func (a *L2TPController) status(c *gin.Context) {
 }
 
 type l2tpAddForm struct {
-	Name         string `json:"name" form:"name"`
-	Password     string `json:"password" form:"password"`
-	TotalGB      int64  `json:"totalGB" form:"totalGB"`
-	ExpiryTime   int64  `json:"expiryTime" form:"expiryTime"`
-	LimitIP      int    `json:"limitIp" form:"limitIp"`
-	OwnerAdminId int    `json:"ownerAdminId" form:"ownerAdminId"`
+	Name          string          `json:"name" form:"name"`
+	Password      string          `json:"password" form:"password"`
+	TotalGB       int64           `json:"totalGB" form:"totalGB"`
+	ExpiryTime    int64           `json:"expiryTime" form:"expiryTime"`
+	LimitIP       int             `json:"limitIp" form:"limitIp"`
+	OwnerAdminId  int             `json:"ownerAdminId" form:"ownerAdminId"`
+	InboundIds    json.RawMessage `json:"inboundIds" form:"inboundIds"`
+	InboundIdsCsv string          `json:"inboundIdsCsv" form:"inbound_ids"`
+}
+
+// parseInboundIdsInput accepts the entitlement list as a JSON array
+// ([1,2]), a comma list ("1,2") or a single id, in JSON or form encoding.
+// The second return value reports whether any list was supplied at all.
+func parseInboundIdsInput(raw json.RawMessage, csv string) ([]int, bool) {
+	parseCsv := func(s string) ([]int, bool) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, false
+		}
+		var ids []int
+		for _, part := range strings.Split(s, ",") {
+			if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && n > 0 {
+				ids = append(ids, n)
+			}
+		}
+		return ids, true
+	}
+	if len(raw) > 0 {
+		var arr []int
+		if err := json.Unmarshal(raw, &arr); err == nil {
+			return arr, true
+		}
+		var single int
+		if err := json.Unmarshal(raw, &single); err == nil {
+			return []int{single}, true
+		}
+		return parseCsv(string(raw))
+	}
+	return parseCsv(csv)
 }
 
 func (a *L2TPController) addClient(c *gin.Context) {
@@ -86,19 +149,30 @@ func (a *L2TPController) addClient(c *gin.Context) {
 	}
 
 	err := a.l2tpService.AddClient(name, password, form.TotalGB, form.ExpiryTime, form.LimitIP, ownerAdminId)
+	if err == nil {
+		csv := form.InboundIdsCsv
+		if csv == "" {
+			csv = c.PostForm("inboundIds")
+		}
+		if ids, supplied := parseInboundIdsInput(form.InboundIds, csv); supplied {
+			err = a.l2tpService.SetClientInbounds(name, ids)
+		}
+	}
 	jsonMsg(c, fmt.Sprintf("Client '%s' created successfully", name), err)
 }
 
 type l2tpUpdateForm struct {
-	Name          string `json:"name" form:"name"`
-	Password      string `json:"password" form:"password"`
-	TotalGB       int64  `json:"totalGB" form:"totalGB"`
-	TotalGBAlt    int64  `json:"total_gb" form:"total_gb"`
-	ExpiryTime    int64  `json:"expiryTime" form:"expiryTime"`
-	ExpiryTimeAlt int64  `json:"expiry_time" form:"expiry_time"`
-	LimitIP       int    `json:"limitIp" form:"limitIp"`
-	LimitIPAlt    int    `json:"limit_ip" form:"limit_ip"`
-	Enable        *bool  `json:"enable" form:"enable"`
+	Name          string          `json:"name" form:"name"`
+	Password      string          `json:"password" form:"password"`
+	TotalGB       int64           `json:"totalGB" form:"totalGB"`
+	TotalGBAlt    int64           `json:"total_gb" form:"total_gb"`
+	ExpiryTime    int64           `json:"expiryTime" form:"expiryTime"`
+	ExpiryTimeAlt int64           `json:"expiry_time" form:"expiry_time"`
+	LimitIP       int             `json:"limitIp" form:"limitIp"`
+	LimitIPAlt    int             `json:"limit_ip" form:"limit_ip"`
+	Enable        *bool           `json:"enable" form:"enable"`
+	InboundIds    json.RawMessage `json:"inboundIds" form:"inboundIds"`
+	InboundIdsCsv string          `json:"inboundIdsCsv" form:"inbound_ids"`
 }
 
 func (a *L2TPController) updateClient(c *gin.Context) {
@@ -146,6 +220,15 @@ func (a *L2TPController) updateClient(c *gin.Context) {
 	}
 
 	err := a.l2tpService.UpdateClient(name, password, totalGB, expiryTime, limitIP, enable)
+	if err == nil {
+		csv := form.InboundIdsCsv
+		if csv == "" {
+			csv = c.PostForm("inboundIds")
+		}
+		if ids, supplied := parseInboundIdsInput(form.InboundIds, csv); supplied {
+			err = a.l2tpService.SetClientInbounds(name, ids)
+		}
+	}
 	jsonMsg(c, fmt.Sprintf("Client '%s' updated successfully", name), err)
 }
 
@@ -217,6 +300,214 @@ func (a *L2TPController) clientMobileConfig(c *gin.Context) {
 	c.Header("Content-Type", "application/x-apple-aspen-config")
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.mobileconfig\"", user.Name))
 	c.String(http.StatusOK, conf)
+}
+
+// --- IPsec inbounds (IKEv2 multi + the single L2TP inbound) ---------------
+
+// listInbounds returns the registry rows for both IPsec kinds.
+func (a *L2TPController) listInbounds(c *gin.Context) {
+	svc := service.NewVpnInboundService()
+	var out []model.VpnInbound
+	for _, kind := range []string{model.VpnInboundKindIKEv2, model.VpnInboundKindL2TP} {
+		rows, err := svc.ListInbounds(kind)
+		if err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		out = append(out, rows...)
+	}
+	if out == nil {
+		out = []model.VpnInbound{}
+	}
+	jsonObj(c, out, nil)
+}
+
+type l2tpInboundForm struct {
+	Id         int    `json:"id" form:"id"`
+	Kind       string `json:"kind" form:"kind"`
+	Name       string `json:"name" form:"name"`
+	Remark     string `json:"remark" form:"remark"`
+	Port       int    `json:"port" form:"port"`
+	Proto      string `json:"proto" form:"proto"`
+	Subnet     string `json:"subnet" form:"subnet"`
+	RemoteHost string `json:"remoteHost" form:"remoteHost"`
+	RemotePort int    `json:"remotePort" form:"remotePort"`
+	Settings   string `json:"settings" form:"settings"`
+	Enable     *bool  `json:"enable" form:"enable"`
+}
+
+func (f *l2tpInboundForm) toModel() *model.VpnInbound {
+	ib := &model.VpnInbound{
+		Id: f.Id, Kind: strings.TrimSpace(f.Kind), Name: strings.TrimSpace(f.Name),
+		Remark: f.Remark, Port: f.Port, Proto: f.Proto, Subnet: f.Subnet,
+		RemoteHost: f.RemoteHost, RemotePort: f.RemotePort, Settings: f.Settings,
+		Enable: true,
+	}
+	if f.Enable != nil {
+		ib.Enable = *f.Enable
+	}
+	return ib
+}
+
+// resyncAfterInboundChange re-renders the shared strongSwan stack after a
+// registry change (best effort when the module is not installed yet: the
+// config files are still written for the next install/start).
+func (a *L2TPController) resyncAfterInboundChange() error {
+	return a.l2tpService.ResyncDaemon()
+}
+
+func (a *L2TPController) addInbound(c *gin.Context) {
+	var form l2tpInboundForm
+	_ = c.ShouldBind(&form)
+	ib := form.toModel()
+	if ib.Kind != model.VpnInboundKindIKEv2 && ib.Kind != model.VpnInboundKindL2TP {
+		pureJsonMsg(c, http.StatusBadRequest, false, "kind must be ikev2 or l2tp")
+		return
+	}
+	// The registry refuses a second L2TP inbound; surface that error.
+	if err := service.NewVpnInboundService().CreateInbound(ib); err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	err := a.resyncAfterInboundChange()
+	jsonMsg(c, fmt.Sprintf("Inbound '%s' created successfully", ib.Name), err)
+}
+
+func (a *L2TPController) updateInbound(c *gin.Context) {
+	var form l2tpInboundForm
+	_ = c.ShouldBind(&form)
+	ib := form.toModel()
+	if ib.Id <= 0 {
+		if idStr := c.PostForm("id"); idStr != "" {
+			ib.Id, _ = strconv.Atoi(idStr)
+		}
+	}
+	if err := service.NewVpnInboundService().UpdateInbound(ib); err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	err := a.resyncAfterInboundChange()
+	jsonMsg(c, "Inbound updated successfully", err)
+}
+
+func (a *L2TPController) delInbound(c *gin.Context) {
+	var form struct {
+		Id int `json:"id" form:"id"`
+	}
+	_ = c.ShouldBind(&form)
+	id := form.Id
+	if id <= 0 {
+		id, _ = strconv.Atoi(c.PostForm("id"))
+	}
+	if id <= 0 {
+		id, _ = strconv.Atoi(c.Query("id"))
+	}
+	if err := service.NewVpnInboundService().DeleteInbound(id); err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	err := a.resyncAfterInboundChange()
+	jsonMsg(c, "Inbound deleted successfully", err)
+}
+
+// --- per-client IPsec delivery artifacts -----------------------------------
+
+// resolveArtifactUser applies the caller's scope and loads the client row
+// for the artifact endpoints.
+func (a *L2TPController) resolveArtifactUser(c *gin.Context) (*model.L2TPUser, bool) {
+	name := strings.TrimSpace(c.Query("name"))
+	if name == "" {
+		name = strings.TrimSpace(c.Query("client"))
+	}
+	scope := panelModuleScope(c, "l2tp", "config")
+	if err := a.l2tpService.CanManageClient(scope, name); err != nil {
+		pureJsonMsg(c, http.StatusForbidden, false, err.Error())
+		return nil, false
+	}
+	user, err := a.l2tpService.FindUserBySubIdOrEmail(name)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": err.Error()})
+		return nil, false
+	}
+	return user, true
+}
+
+func downloadText(c *gin.Context, filename, contentType, body string) {
+	c.Header("Content-Type", contentType)
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
+	c.String(http.StatusOK, body)
+}
+
+// clientIKEv2MobileConfig downloads the IKEv2 .mobileconfig for one client
+// on one IKEv2 inbound (?name=&inbound=<id|name>, default inbound if empty).
+func (a *L2TPController) clientIKEv2MobileConfig(c *gin.Context) {
+	user, ok := a.resolveArtifactUser(c)
+	if !ok {
+		return
+	}
+	ib, err := a.l2tpService.ResolveIPSecInbound(model.VpnInboundKindIKEv2, c.Query("inbound"))
+	if err != nil || ib == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": "IKEv2 inbound not found"})
+		return
+	}
+	conf, err := a.l2tpService.GenerateIKEv2MobileConfigFor(user, ib)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": err.Error()})
+		return
+	}
+	downloadText(c, fmt.Sprintf("%s-%s.mobileconfig", user.Name, ib.Name), "application/x-apple-aspen-config", conf)
+}
+
+// clientSSwan downloads the strongSwan Android JSON profile for one client.
+func (a *L2TPController) clientSSwan(c *gin.Context) {
+	user, ok := a.resolveArtifactUser(c)
+	if !ok {
+		return
+	}
+	ib, err := a.l2tpService.ResolveIPSecInbound(model.VpnInboundKindIKEv2, c.Query("inbound"))
+	if err != nil || ib == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": "IKEv2 inbound not found"})
+		return
+	}
+	profile, err := a.l2tpService.GenerateSSwanProfileFor(user, ib)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": err.Error()})
+		return
+	}
+	downloadText(c, fmt.Sprintf("%s-%s.sswan", user.Name, ib.Name), "application/json", profile)
+}
+
+// clientIKEv2Script downloads the Windows IKEv2 PowerShell setup script.
+func (a *L2TPController) clientIKEv2Script(c *gin.Context) {
+	user, ok := a.resolveArtifactUser(c)
+	if !ok {
+		return
+	}
+	ib, err := a.l2tpService.ResolveIPSecInbound(model.VpnInboundKindIKEv2, c.Query("inbound"))
+	if err != nil || ib == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": "IKEv2 inbound not found"})
+		return
+	}
+	script, err := a.l2tpService.GenerateIKEv2ScriptFor(user, ib)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": err.Error()})
+		return
+	}
+	downloadText(c, fmt.Sprintf("%s-%s-ikev2.ps1", user.Name, ib.Name), "text/plain; charset=utf-8", script)
+}
+
+// clientL2TPScript downloads the Windows L2TP PowerShell setup script.
+func (a *L2TPController) clientL2TPScript(c *gin.Context) {
+	user, ok := a.resolveArtifactUser(c)
+	if !ok {
+		return
+	}
+	script, err := a.l2tpService.GenerateL2TPScriptFor(user)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": err.Error()})
+		return
+	}
+	downloadText(c, fmt.Sprintf("%s-l2tp.ps1", user.Name), "text/plain; charset=utf-8", script)
 }
 
 func (a *L2TPController) restart(c *gin.Context) {

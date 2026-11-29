@@ -119,7 +119,14 @@
     "certPin": "Certificate pin (SHA-1)",
     "psk": "Pre-shared key (PSK)",
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
-    "combinedPlan": "Combined plan — traffic is shared across all protocols"
+    "combinedPlan": "Combined plan — traffic is shared across all protocols",
+    "allInOneProfile": "Профіль «все в одному»",
+    "profilesByServer": "Профілі за серверами",
+    "ikev2AppleProfile": "IKEv2 — профіль Apple",
+    "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
+    "ikev2WindowsScript": "IKEv2 — скрипт для Windows",
+    "l2tpWindowsScript": "L2TP — скрипт для Windows",
+    "scanToConnect": "Скануйте для підключення"
   },
   "menu": {
     "theme": "Тема",
@@ -2758,7 +2765,25 @@
       "udpPort": "UDP port (DTLS)",
       "remotePort": "Public port (shown to users)",
       "camouflageSecret": "Camouflage secret (optional)",
-      "certPin": "Certificate pin (SHA-1)"
+      "certPin": "Certificate pin (SHA-1)",
+      "inbounds": "Інбаунди",
+      "addInbound": "Додати інбаунд",
+      "editInbound": "Змінити інбаунд",
+      "deleteInbound": "Видалити інбаунд",
+      "deleteInboundConfirm": "Видалити цей інбаунд? Його серверний екземпляр буде зупинено й видалено.",
+      "inboundName": "Назва інбаунда",
+      "inboundDefault": "За замовчуванням",
+      "activeInbound": "Інбаунд",
+      "msgInboundCreated": "Інбаунд створено",
+      "msgInboundUpdated": "Інбаунд оновлено",
+      "msgInboundDeleted": "Інбаунд видалено",
+      "speedLimit": "Обмеження швидкості (кбіт/с)",
+      "dtls": "DTLS (UDP)",
+      "ciscoClientCompat": "Сумісність із клієнтом Cisco",
+      "cookieTimeout": "Тайм-аут cookie (сек)",
+      "idleTimeout": "Тайм-аут простою (сек)",
+      "dpd": "DPD (сек)",
+      "mobileDpd": "Мобільний DPD (сек)"
     },
     "l2tp": {
       "installed": "Installed",
@@ -2815,7 +2840,20 @@
       "desc": "Manage the L2TP/IPsec server (strongSwan + xl2tpd): clients, traffic quotas and settings. The same credentials also work for IKEv2.",
       "psk": "Pre-shared key (PSK)",
       "dns1": "DNS 1",
-      "dns2": "DNS 2"
+      "dns2": "DNS 2",
+      "inbounds": "Інбаунди",
+      "addInbound": "Додати інбаунд",
+      "editInbound": "Змінити інбаунд",
+      "deleteInbound": "Видалити інбаунд",
+      "deleteInboundConfirm": "Видалити цей інбаунд? Його серверний екземпляр буде зупинено й видалено.",
+      "inboundName": "Назва інбаунда",
+      "inboundDefault": "За замовчуванням",
+      "activeInbound": "Інбаунд",
+      "msgInboundCreated": "Інбаунд створено",
+      "msgInboundUpdated": "Інбаунд оновлено",
+      "msgInboundDeleted": "Інбаунд видалено",
+      "kindIkev2": "IKEv2",
+      "kindL2tp": "L2TP"
     }
   },
   "tgbot": {

@@ -97,6 +97,7 @@ func allModels() []any {
 		&model.OpenConnectSession{},
 		&model.L2TPUser{},
 		&model.L2TPSession{},
+		&model.VpnInbound{},
 	}
 }
 
@@ -249,6 +250,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateOpenVPNOwnerAdminIDColumn(); err != nil {
+		return err
+	}
+	if err := migrateVpnDefaultInbounds(); err != nil {
 		return err
 	}
 	if IsPostgres() {

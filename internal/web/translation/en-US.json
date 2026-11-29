@@ -120,7 +120,14 @@
     "certPin": "Certificate pin (SHA-1)",
     "psk": "Pre-shared key (PSK)",
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
-    "combinedPlan": "Combined plan — traffic is shared across all protocols"
+    "combinedPlan": "Combined plan — traffic is shared across all protocols",
+    "allInOneProfile": "All-in-One Profile",
+    "profilesByServer": "Profiles by Server",
+    "ikev2AppleProfile": "IKEv2 — Apple Profile",
+    "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
+    "ikev2WindowsScript": "IKEv2 — Windows Setup Script",
+    "l2tpWindowsScript": "L2TP — Windows Setup Script",
+    "scanToConnect": "Scan to Connect"
   },
   "menu": {
     "theme": "Theme",
@@ -2777,7 +2784,25 @@
       "udpPort": "UDP port (DTLS)",
       "remotePort": "Public port (shown to users)",
       "camouflageSecret": "Camouflage secret (optional)",
-      "certPin": "Certificate pin (SHA-1)"
+      "certPin": "Certificate pin (SHA-1)",
+      "inbounds": "Inbounds",
+      "addInbound": "Add Inbound",
+      "editInbound": "Edit Inbound",
+      "deleteInbound": "Delete Inbound",
+      "deleteInboundConfirm": "Delete this inbound? Its server instance will be stopped and removed.",
+      "inboundName": "Inbound Name",
+      "inboundDefault": "Default",
+      "activeInbound": "Inbound",
+      "msgInboundCreated": "Inbound created",
+      "msgInboundUpdated": "Inbound updated",
+      "msgInboundDeleted": "Inbound deleted",
+      "speedLimit": "Speed Limit (kbit/s)",
+      "dtls": "DTLS (UDP)",
+      "ciscoClientCompat": "Cisco Client Compatibility",
+      "cookieTimeout": "Cookie Timeout (seconds)",
+      "idleTimeout": "Idle Timeout (seconds)",
+      "dpd": "DPD (seconds)",
+      "mobileDpd": "Mobile DPD (seconds)"
     },
     "l2tp": {
       "installed": "Installed",
@@ -2834,7 +2859,20 @@
       "desc": "Manage the L2TP/IPsec server (strongSwan + xl2tpd): clients, traffic quotas and settings. The same credentials also work for IKEv2.",
       "psk": "Pre-shared key (PSK)",
       "dns1": "DNS 1",
-      "dns2": "DNS 2"
+      "dns2": "DNS 2",
+      "inbounds": "Inbounds",
+      "addInbound": "Add Inbound",
+      "editInbound": "Edit Inbound",
+      "deleteInbound": "Delete Inbound",
+      "deleteInboundConfirm": "Delete this inbound? Its server instance will be stopped and removed.",
+      "inboundName": "Inbound Name",
+      "inboundDefault": "Default",
+      "activeInbound": "Inbound",
+      "msgInboundCreated": "Inbound created",
+      "msgInboundUpdated": "Inbound updated",
+      "msgInboundDeleted": "Inbound deleted",
+      "kindIkev2": "IKEv2",
+      "kindL2tp": "L2TP"
     }
   },
   "tgbot": {

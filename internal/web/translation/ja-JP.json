@@ -119,7 +119,14 @@
     "certPin": "Certificate pin (SHA-1)",
     "psk": "Pre-shared key (PSK)",
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
-    "combinedPlan": "Combined plan — traffic is shared across all protocols"
+    "combinedPlan": "Combined plan — traffic is shared across all protocols",
+    "allInOneProfile": "オールインワンプロファイル",
+    "profilesByServer": "サーバー別プロファイル",
+    "ikev2AppleProfile": "IKEv2 — Apple プロファイル",
+    "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
+    "ikev2WindowsScript": "IKEv2 — Windows セットアップ",
+    "l2tpWindowsScript": "L2TP — Windows セットアップ",
+    "scanToConnect": "スキャンして接続"
   },
   "menu": {
     "theme": "テーマ",
@@ -2758,7 +2765,25 @@
       "udpPort": "UDP port (DTLS)",
       "remotePort": "Public port (shown to users)",
       "camouflageSecret": "Camouflage secret (optional)",
-      "certPin": "Certificate pin (SHA-1)"
+      "certPin": "Certificate pin (SHA-1)",
+      "inbounds": "インバウンド",
+      "addInbound": "インバウンドを追加",
+      "editInbound": "インバウンドを編集",
+      "deleteInbound": "インバウンドを削除",
+      "deleteInboundConfirm": "このインバウンドを削除しますか？サーバーインスタンスが停止・削除されます。",
+      "inboundName": "インバウンド名",
+      "inboundDefault": "デフォルト",
+      "activeInbound": "インバウンド",
+      "msgInboundCreated": "インバウンドを作成しました",
+      "msgInboundUpdated": "インバウンドを更新しました",
+      "msgInboundDeleted": "インバウンドを削除しました",
+      "speedLimit": "速度制限 (kbit/s)",
+      "dtls": "DTLS (UDP)",
+      "ciscoClientCompat": "Cisco クライアント互換",
+      "cookieTimeout": "Cookie タイムアウト (秒)",
+      "idleTimeout": "アイドルタイムアウト (秒)",
+      "dpd": "DPD (秒)",
+      "mobileDpd": "モバイル DPD (秒)"
     },
     "l2tp": {
       "installed": "Installed",
@@ -2815,7 +2840,20 @@
       "desc": "Manage the L2TP/IPsec server (strongSwan + xl2tpd): clients, traffic quotas and settings. The same credentials also work for IKEv2.",
       "psk": "Pre-shared key (PSK)",
       "dns1": "DNS 1",
-      "dns2": "DNS 2"
+      "dns2": "DNS 2",
+      "inbounds": "インバウンド",
+      "addInbound": "インバウンドを追加",
+      "editInbound": "インバウンドを編集",
+      "deleteInbound": "インバウンドを削除",
+      "deleteInboundConfirm": "このインバウンドを削除しますか？サーバーインスタンスが停止・削除されます。",
+      "inboundName": "インバウンド名",
+      "inboundDefault": "デフォルト",
+      "activeInbound": "インバウンド",
+      "msgInboundCreated": "インバウンドを作成しました",
+      "msgInboundUpdated": "インバウンドを更新しました",
+      "msgInboundDeleted": "インバウンドを削除しました",
+      "kindIkev2": "IKEv2",
+      "kindL2tp": "L2TP"
     }
   },
   "tgbot": {

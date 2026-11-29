@@ -119,7 +119,14 @@
     "certPin": "Certificate pin (SHA-1)",
     "psk": "Pre-shared key (PSK)",
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
-    "combinedPlan": "Combined plan — traffic is shared across all protocols"
+    "combinedPlan": "Combined plan — traffic is shared across all protocols",
+    "allInOneProfile": "Hồ sơ tất cả trong một",
+    "profilesByServer": "Hồ sơ theo máy chủ",
+    "ikev2AppleProfile": "IKEv2 — Hồ sơ Apple",
+    "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
+    "ikev2WindowsScript": "IKEv2 — Tập lệnh Windows",
+    "l2tpWindowsScript": "L2TP — Tập lệnh Windows",
+    "scanToConnect": "Quét để kết nối"
   },
   "menu": {
     "theme": "Chủ đề",
@@ -2758,7 +2765,25 @@
       "udpPort": "UDP port (DTLS)",
       "remotePort": "Public port (shown to users)",
       "camouflageSecret": "Camouflage secret (optional)",
-      "certPin": "Certificate pin (SHA-1)"
+      "certPin": "Certificate pin (SHA-1)",
+      "inbounds": "Inbound",
+      "addInbound": "Thêm Inbound",
+      "editInbound": "Sửa Inbound",
+      "deleteInbound": "Xóa Inbound",
+      "deleteInboundConfirm": "Xóa inbound này? Phiên bản máy chủ của nó sẽ bị dừng và gỡ bỏ.",
+      "inboundName": "Tên Inbound",
+      "inboundDefault": "Mặc định",
+      "activeInbound": "Inbound",
+      "msgInboundCreated": "Đã tạo inbound",
+      "msgInboundUpdated": "Đã cập nhật inbound",
+      "msgInboundDeleted": "Đã xóa inbound",
+      "speedLimit": "Giới hạn tốc độ (kbit/s)",
+      "dtls": "DTLS (UDP)",
+      "ciscoClientCompat": "Tương thích máy khách Cisco",
+      "cookieTimeout": "Hết hạn cookie (giây)",
+      "idleTimeout": "Hết thời gian chờ (giây)",
+      "dpd": "DPD (giây)",
+      "mobileDpd": "DPD di động (giây)"
     },
     "l2tp": {
       "installed": "Installed",
@@ -2815,7 +2840,20 @@
       "desc": "Manage the L2TP/IPsec server (strongSwan + xl2tpd): clients, traffic quotas and settings. The same credentials also work for IKEv2.",
       "psk": "Pre-shared key (PSK)",
       "dns1": "DNS 1",
-      "dns2": "DNS 2"
+      "dns2": "DNS 2",
+      "inbounds": "Inbound",
+      "addInbound": "Thêm Inbound",
+      "editInbound": "Sửa Inbound",
+      "deleteInbound": "Xóa Inbound",
+      "deleteInboundConfirm": "Xóa inbound này? Phiên bản máy chủ của nó sẽ bị dừng và gỡ bỏ.",
+      "inboundName": "Tên Inbound",
+      "inboundDefault": "Mặc định",
+      "activeInbound": "Inbound",
+      "msgInboundCreated": "Đã tạo inbound",
+      "msgInboundUpdated": "Đã cập nhật inbound",
+      "msgInboundDeleted": "Đã xóa inbound",
+      "kindIkev2": "IKEv2",
+      "kindL2tp": "L2TP"
     }
   },
   "tgbot": {

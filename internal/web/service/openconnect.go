@@ -287,52 +287,27 @@ func ParseOcctlUsers(data []byte) ([]OpenConnectLiveSession, error) {
 }
 
 // RenderOcservConfig renders the panel-owned ocserv.conf for the given
-// settings. Pure function — unit tested.
+// settings. It is a thin wrapper over RenderOcservConfigFor for the default
+// inbound (legacy layout, DTLS + Cisco compat on, dpd 90 / mobile-dpd 1800,
+// cookie-timeout 300), so its output is unchanged. Pure function — unit
+// tested.
 func RenderOcservConfig(st OpenConnectSettings) string {
-	subnet := st.Subnet
-	if subnet == "" {
-		subnet = defaultOCSubnet
+	ib := &model.VpnInbound{
+		Kind:      model.VpnInboundKindOpenConnect,
+		Name:      "default",
+		IsDefault: true,
+		Port:      st.TCPPort,
+		Subnet:    st.Subnet,
 	}
-	var b strings.Builder
-	b.WriteString("# Managed by NOVA X Panel — do not edit by hand.\n")
-	b.WriteString("auth = \"plain[passwd=" + getOcservPasswdPath() + "]\"\n")
-	fmt.Fprintf(&b, "tcp-port = %d\n", st.TCPPort)
-	fmt.Fprintf(&b, "udp-port = %d\n", st.UDPPort)
-	b.WriteString("run-as-user = nobody\n")
-	b.WriteString("run-as-group = nogroup\n")
-	fmt.Fprintf(&b, "socket-file = %s\n", "/var/run/ocserv-socket")
-	b.WriteString("server-cert = " + getOcservCertPath() + "\n")
-	b.WriteString("server-key = " + ocservKeyPath + "\n")
-	b.WriteString("device = tun\n")
-	b.WriteString("ipv4-network = " + subnet + "\n")
-	b.WriteString("dns = 1.1.1.1\n")
-	b.WriteString("dns = 8.8.8.8\n")
-	b.WriteString("route = default\n")
-	b.WriteString("cisco-client-compat = true\n")
-	b.WriteString("dtls-legacy = true\n")
-	b.WriteString("use-occtl = true\n")
-	b.WriteString("pid-file = /var/run/ocserv.pid\n")
-	b.WriteString("max-clients = 0\n")
-	b.WriteString("max-same-clients = 0\n")
-	b.WriteString("keepalive = 32400\n")
-	b.WriteString("dpd = 90\n")
-	b.WriteString("mobile-dpd = 1800\n")
-	// Short session-resume window (Ovira lesson): a user cut for quota or
-	// expiry must not be able to keep resuming a cached session cookie.
-	b.WriteString("session-control = true\n")
-	b.WriteString("cookie-timeout = 300\n")
-	b.WriteString("auth-timeout = 240\n")
-	b.WriteString("config-per-user = " + getOcservPerUserDir() + "\n")
-	b.WriteString("connect-script = " + ocservConnectScript + "\n")
-	b.WriteString("disconnect-script = " + ocservDiscScript + "\n")
-	if secret := strings.TrimSpace(st.CamouflageSecret); secret != "" {
-		// Camouflage (ocserv >= 1.2.0): the login page only answers on
-		// https://host/?<secret>; everything else gets the refusal realm.
-		b.WriteString("enable-camouflage = true\n")
-		b.WriteString("camouflage-secret = \"" + secret + "\"\n")
-		b.WriteString("camouflage-realm = \"Restricted Content\"\n")
-	}
-	return b.String()
+	return RenderOcservConfigFor(ocInboundRuntime(ib), ib, OcInboundSettings{
+		UdpPort:           st.UDPPort,
+		Dtls:              true,
+		CiscoClientCompat: true,
+		CamouflageSecret:  st.CamouflageSecret,
+		Dpd:               90,
+		MobileDpd:         1800,
+		CookieTimeout:     300,
+	})
 }
 
 // CertPinSHA1 computes the SHA-1 fingerprint (colon-separated upper-case hex)
@@ -382,8 +357,9 @@ type OpenConnectStatus struct {
 	TotalUpStr       string                       `json:"total_up_str"`
 	TotalDownStr     string                       `json:"total_down_str"`
 	ConnectedClients []OpenConnectConnectedClient `json:"connected_clients"`
-	Clients          []OpenConnectClientInfo      `json:"clients"`
+	Clients          []OpenConnectClientInfoExt   `json:"clients"`
 	AdminStats       []OpenVPNAdminUsage          `json:"admin_stats"`
+	Inbounds         []OpenConnectInboundStatus   `json:"inbounds"`
 }
 
 // OpenConnectService manages the ocserv daemon, its users and accounting.
@@ -395,18 +371,10 @@ func NewOpenConnectService() *OpenConnectService {
 	return &OpenConnectService{}
 }
 
-// CertPin returns the SHA-1 pin of the configured ocserv certificate, or ""
-// when no certificate exists yet.
+// CertPin returns the SHA-1 pin of the default inbound's ocserv
+// certificate, or "" when no certificate exists yet.
 func (s *OpenConnectService) CertPin() string {
-	data, err := os.ReadFile(getOcservCertPath())
-	if err != nil {
-		return ""
-	}
-	pin, err := CertPinSHA1(data)
-	if err != nil {
-		return ""
-	}
-	return pin
+	return s.CertPinFor(ocDefaultRuntime())
 }
 
 func (s *OpenConnectService) isInstalled() bool {
@@ -432,56 +400,57 @@ func (s *OpenConnectService) isRunning() bool {
 	return err == nil
 }
 
-// QueryLiveSessions returns the sessions occtl currently reports.
+// QueryLiveSessions returns the sessions the default inbound's occtl
+// currently reports.
 func (s *OpenConnectService) QueryLiveSessions() ([]OpenConnectLiveSession, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := execModulePrivileged(ctx, "occtl", "--json", "show", "users")
-	if err != nil {
-		return nil, fmt.Errorf("occtl show users: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return ParseOcctlUsers(out)
+	return s.QueryLiveSessionsFor(ocDefaultRuntime())
 }
 
-// occtlRun executes one occtl command (best effort wrapper).
+// occtlRun executes one occtl command against the default inbound.
 func (s *OpenConnectService) occtlRun(args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := execModulePrivileged(ctx, "occtl", args...)
-	if err != nil {
-		return fmt.Errorf("occtl %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return s.occtlRunFor(ocDefaultRuntime(), args...)
 }
 
-// ocpasswdSet creates or updates one user's ocpasswd entry (hashed by the
-// ocpasswd tool itself; the panel never writes the file directly).
-func (s *OpenConnectService) ocpasswdSet(name, password string) error {
+// ocpasswdSetFor creates or updates one user's entry in one inbound's
+// ocpasswd file (hashed by the ocpasswd tool itself; the panel never writes
+// the file directly).
+func (s *OpenConnectService) ocpasswdSetFor(rt ocRuntime, name, password string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	stdin := password + "\n" + password + "\n"
-	out, err := execModulePrivilegedStdin(ctx, stdin, "ocpasswd", "-c", getOcservPasswdPath(), name)
+	out, err := execModulePrivilegedStdin(ctx, stdin, "ocpasswd", "-c", rt.PasswdPath, name)
 	if err != nil {
 		return fmt.Errorf("ocpasswd set %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-func (s *OpenConnectService) ocpasswdDelete(name string) error {
+// ocpasswdSet is ocpasswdSetFor for the default inbound.
+func (s *OpenConnectService) ocpasswdSet(name, password string) error {
+	return s.ocpasswdSetFor(ocDefaultRuntime(), name, password)
+}
+
+func (s *OpenConnectService) ocpasswdDeleteFor(rt ocRuntime, name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := execModulePrivileged(ctx, "ocpasswd", "-c", getOcservPasswdPath(), "-d", name)
+	out, err := execModulePrivileged(ctx, "ocpasswd", "-c", rt.PasswdPath, "-d", name)
 	if err != nil {
 		return fmt.Errorf("ocpasswd delete %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// ocpasswdSetLocked locks or unlocks a user, skipping the shell-out when the
-// cached desired state already matches.
-func (s *OpenConnectService) ocpasswdSetLocked(name string, locked bool) {
+func (s *OpenConnectService) ocpasswdDelete(name string) error {
+	return s.ocpasswdDeleteFor(ocDefaultRuntime(), name)
+}
+
+// ocpasswdSetLockedFor locks or unlocks a user in one inbound's ocpasswd,
+// skipping the shell-out when the cached desired state already matches.
+// The cache is keyed by passwd file so inbounds do not mask each other.
+func (s *OpenConnectService) ocpasswdSetLockedFor(rt ocRuntime, name string, locked bool) {
+	key := rt.PasswdPath + "|" + name
 	ocLockMu.Lock()
-	if cur, ok := ocLockState[name]; ok && cur == locked {
+	if cur, ok := ocLockState[key]; ok && cur == locked {
 		ocLockMu.Unlock()
 		return
 	}
@@ -493,47 +462,50 @@ func (s *OpenConnectService) ocpasswdSetLocked(name string, locked bool) {
 	if locked {
 		flag = "-l"
 	}
-	_, err := execModulePrivileged(ctx, "ocpasswd", "-c", getOcservPasswdPath(), flag, name)
+	_, err := execModulePrivileged(ctx, "ocpasswd", "-c", rt.PasswdPath, flag, name)
 	if err == nil {
 		ocLockMu.Lock()
-		ocLockState[name] = locked
+		ocLockState[key] = locked
 		ocLockMu.Unlock()
 	}
 }
 
-func (s *OpenConnectService) ocpasswdForgetLock(name string) {
+func (s *OpenConnectService) ocpasswdSetLocked(name string, locked bool) {
+	s.ocpasswdSetLockedFor(ocDefaultRuntime(), name, locked)
+}
+
+func (s *OpenConnectService) ocpasswdForgetLockFor(rt ocRuntime, name string) {
 	ocLockMu.Lock()
-	delete(ocLockState, name)
+	delete(ocLockState, rt.PasswdPath+"|"+name)
 	ocLockMu.Unlock()
 }
 
-// syncPerUserConfig writes (or removes) the config-per-user file carrying
-// the user's concurrent-session cap. ocserv re-reads these at connect time.
-func (s *OpenConnectService) syncPerUserConfig(name string, limitIP int) {
-	if !validClientNameRegexp.MatchString(name) {
-		return
-	}
-	path := filepath.Join(getOcservPerUserDir(), name)
-	if limitIP <= 0 {
-		_ = os.Remove(path)
-		return
-	}
-	if err := os.MkdirAll(getOcservPerUserDir(), 0755); err != nil {
-		return
-	}
-	content := fmt.Sprintf("max-same-clients = %d\n", limitIP)
-	_ = os.WriteFile(path, []byte(content), 0644)
+func (s *OpenConnectService) ocpasswdForgetLock(name string) {
+	s.ocpasswdForgetLockFor(ocDefaultRuntime(), name)
 }
 
-// KillClient terminates every live session of the user and invalidates the
-// session cookies, so a cut user cannot silently resume (occtl terminate,
-// not disconnect).
+// syncPerUserConfig writes (or removes) the default inbound's
+// config-per-user file carrying the user's concurrent-session cap. ocserv
+// re-reads these at connect time.
+func (s *OpenConnectService) syncPerUserConfig(name string, limitIP int) {
+	s.syncPerUserConfigFor(ocDefaultRuntime(), name, limitIP, 0)
+}
+
+// KillClient terminates every live session of the user on every inbound
+// and invalidates the session cookies, so a cut user cannot silently
+// resume (occtl terminate, not disconnect).
 func (s *OpenConnectService) KillClient(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil
 	}
-	return s.occtlRun("terminate", "user", name)
+	var firstErr error
+	for _, rt := range s.allOcRuntimes() {
+		if err := s.occtlRunFor(rt, "terminate", "user", name); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // CanManageClient enforces the caller's scope against one client row.
@@ -571,8 +543,9 @@ func (s *OpenConnectService) GetStatus(scopes ...OpenConnectAccessScope) (*OpenC
 		CertPin:          s.CertPin(),
 		Camouflage:       st.CamouflageSecret != "",
 		ConnectedClients: []OpenConnectConnectedClient{},
-		Clients:          []OpenConnectClientInfo{},
+		Clients:          []OpenConnectClientInfoExt{},
 		AdminStats:       []OpenVPNAdminUsage{},
+		Inbounds:         []OpenConnectInboundStatus{},
 	}
 	if status.Installed {
 		status.Running = s.isRunning()
@@ -601,6 +574,7 @@ func (s *OpenConnectService) GetStatus(scopes ...OpenConnectAccessScope) (*OpenC
 	}
 	status.OnlineClients = len(connectedByName)
 
+	status.Inbounds = s.openConnectInboundStatuses(liveSessions)
 	db := database.GetDB()
 	if db == nil {
 		return status, nil
@@ -626,10 +600,14 @@ func (s *OpenConnectService) GetStatus(scopes ...OpenConnectAccessScope) (*OpenC
 		info := moduleClientInfo(u.Name, u.Password, u.Enable, u.TotalGB, u.ExpiryTime, u.LimitIP,
 			u.Up, u.Down, u.CreatedAt, u.OwnerAdminId, adminNames[u.OwnerAdminId], u.SubId,
 			ovpnSvc.BuildClientSubUrl(u.SubId), onlineIPs, nowMs)
-		if sess, ok := connectedByName[strings.ToLower(u.Name)]; ok && len(sess) > 0 && sess[0].ConnectedAt > 0 {
-			info.Since = time.Unix(sess[0].ConnectedAt, 0).Format("2006-01-02 15:04:05")
+		ext := OpenConnectClientInfoExt{VPNClientInfo: info, InboundIds: model.ParseInboundIds(u.InboundIds), SpeedLimit: u.SpeedLimit}
+		if ext.InboundIds == nil {
+			ext.InboundIds = []int{}
 		}
-		status.Clients = append(status.Clients, info)
+		if sess, ok := connectedByName[strings.ToLower(u.Name)]; ok && len(sess) > 0 && sess[0].ConnectedAt > 0 {
+			ext.Since = time.Unix(sess[0].ConnectedAt, 0).Format("2006-01-02 15:04:05")
+		}
+		status.Clients = append(status.Clients, ext)
 
 		agg, ok := adminAgg[u.OwnerAdminId]
 		if !ok {
@@ -674,7 +652,14 @@ func (s *OpenConnectService) GetStatus(scopes ...OpenConnectAccessScope) (*OpenC
 
 // AddClient creates the ocpasswd entry and the DB row for a new user.
 func (s *OpenConnectService) AddClient(name string, password string, totalGB int64, expiryTime int64, limitIP int, ownerAdminId ...int) error {
-	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, "", "", ownerAdminId...)
+	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, "", "", "", 0, ownerAdminId...)
+}
+
+// AddClientWithInbounds is AddClient with an explicit inbound entitlement
+// (JSON array string or comma list; empty = default inbound) and a
+// per-user speed limit in kbit/s.
+func (s *OpenConnectService) AddClientWithInbounds(name string, password string, totalGB int64, expiryTime int64, limitIP int, inboundIds string, speedLimit int, ownerAdminId ...int) error {
+	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, "", "", normalizeInboundIdsInput(inboundIds), speedLimit, ownerAdminId...)
 }
 
 // AddClientWithSub creates (or refreshes) the user bound to a subscription
@@ -709,17 +694,13 @@ func (s *OpenConnectService) AddClientWithSub(name string, password string, tota
 		if err := db.Save(&existing).Error; err != nil {
 			return err
 		}
-		if existing.Password != "" {
-			_ = s.ocpasswdSet(existing.Name, existing.Password)
-		}
-		s.ocpasswdSetLocked(existing.Name, false)
-		s.syncPerUserConfig(existing.Name, existing.LimitIP)
+		s.syncClientEntitlement(&existing)
 		return nil
 	}
-	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, subId, email, ownerAdminId...)
+	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, subId, email, "", 0, ownerAdminId...)
 }
 
-func (s *OpenConnectService) addClientInternal(name string, password string, totalGB int64, expiryTime int64, limitIP int, subId string, email string, ownerAdminId ...int) error {
+func (s *OpenConnectService) addClientInternal(name string, password string, totalGB int64, expiryTime int64, limitIP int, subId string, email string, inboundIds string, speedLimit int, ownerAdminId ...int) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
@@ -753,11 +734,6 @@ func (s *OpenConnectService) addClientInternal(name string, password string, tot
 		return errors.New("سهمیه ترافیک مجاز این ادمین به پایان رسیده است و امکان ساخت کلاینت جدید وجود ندارد")
 	}
 
-	if err := s.ocpasswdSet(name, password); err != nil {
-		return err
-	}
-	s.ocpasswdForgetLock(name)
-
 	user := &model.OpenConnectUser{
 		Name:         name,
 		Password:     password,
@@ -768,6 +744,16 @@ func (s *OpenConnectService) addClientInternal(name string, password string, tot
 		OwnerAdminId: uOwner,
 		SubId:        subId,
 		Email:        email,
+		InboundIds:   inboundIds,
+		SpeedLimit:   speedLimit,
+	}
+	// Create the ocpasswd entries on the entitled inbounds first (legacy
+	// ordering: a daemon-side failure leaves no DB row behind).
+	for _, rt := range s.entitledOcRuntimes(user) {
+		if err := s.ocpasswdSetFor(rt, name, password); err != nil {
+			return err
+		}
+		s.ocpasswdForgetLockFor(rt, name)
 	}
 	if user.SubId == "" {
 		user.SubId = RandomOpenVPNSubId()
@@ -775,12 +761,29 @@ func (s *OpenConnectService) addClientInternal(name string, password string, tot
 	if err := db.Create(user).Error; err != nil {
 		return fmt.Errorf("ocpasswd entry created but failed to save to database: %w", err)
 	}
-	s.syncPerUserConfig(name, limitIP)
+	s.syncClientEntitlement(user)
 	return nil
 }
 
 // UpdateClient updates limits/password/enable state and re-syncs ocserv.
+// The client's inbound entitlement and speed limit are left untouched.
 func (s *OpenConnectService) UpdateClient(name string, password string, totalGB int64, expiryTime int64, limitIP int, enable bool) error {
+	return s.updateClientInternal(name, password, totalGB, expiryTime, limitIP, enable, nil, nil)
+}
+
+// UpdateClientWithInbounds is UpdateClient plus entitlement / speed-limit
+// editing. An empty inboundIds value keeps the stored entitlement;
+// otherwise it is normalised (JSON array string or comma list) and stored.
+func (s *OpenConnectService) UpdateClientWithInbounds(name string, password string, totalGB int64, expiryTime int64, limitIP int, enable bool, inboundIds string, speedLimit int) error {
+	var ids *string
+	if strings.TrimSpace(inboundIds) != "" {
+		normalized := normalizeInboundIdsInput(inboundIds)
+		ids = &normalized
+	}
+	return s.updateClientInternal(name, password, totalGB, expiryTime, limitIP, enable, ids, &speedLimit)
+}
+
+func (s *OpenConnectService) updateClientInternal(name string, password string, totalGB int64, expiryTime int64, limitIP int, enable bool, inboundIds *string, speedLimit *int) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
@@ -794,30 +797,29 @@ func (s *OpenConnectService) UpdateClient(name string, password string, totalGB 
 		return fmt.Errorf("client '%s' not found", name)
 	}
 
-	passwordChanged := false
 	if password != "" && password != user.Password {
 		user.Password = password
-		passwordChanged = true
 	}
 	user.TotalGB = totalGB
 	user.ExpiryTime = expiryTime
 	user.LimitIP = limitIP
 	user.Enable = enable
+	if inboundIds != nil {
+		user.InboundIds = *inboundIds
+	}
+	if speedLimit != nil {
+		user.SpeedLimit = *speedLimit
+	}
 	if err := db.Save(&user).Error; err != nil {
 		return err
 	}
 
-	if passwordChanged {
-		if err := s.ocpasswdSet(name, user.Password); err != nil {
-			return err
-		}
-		s.ocpasswdForgetLock(name)
-	}
-	s.ocpasswdSetLocked(name, !enable)
+	// Full entitlement re-sync: password + lock state + per-user config on
+	// the entitled inbounds, stale entries removed everywhere else.
+	s.syncClientEntitlement(&user)
 	if !enable {
 		_ = s.KillClient(name)
 	}
-	s.syncPerUserConfig(name, limitIP)
 	return nil
 }
 
@@ -854,9 +856,11 @@ func (s *OpenConnectService) DeleteClient(name string) error {
 		return fmt.Errorf("client '%s' not found", name)
 	}
 	_ = s.KillClient(name)
-	_ = s.ocpasswdDelete(name)
-	s.ocpasswdForgetLock(name)
-	_ = os.Remove(filepath.Join(getOcservPerUserDir(), name))
+	for _, rt := range s.allOcRuntimes() {
+		_ = s.ocpasswdDeleteFor(rt, name)
+		s.ocpasswdForgetLockFor(rt, name)
+		_ = os.Remove(filepath.Join(rt.PerUserDir, name))
+	}
 	_ = db.Where("name = ?", name).Delete(&model.OpenConnectSession{}).Error
 	return db.Delete(&user).Error
 }
@@ -1011,11 +1015,16 @@ func parseOcservDisconnectRecord(data []byte) (*ocservDisconnectRecord, error) {
 	return &rec, nil
 }
 
-// processDisconnectSpool drains disconnect-script records: for each, the
-// oldest Ended session row of that user is finalized with the remainder
-// (final total - already counted) and deleted.
+// processDisconnectSpool drains the default inbound's disconnect spool.
 func (s *OpenConnectService) processDisconnectSpool() {
-	dir := getOcservSpoolDir()
+	s.processDisconnectSpoolFor(ocDefaultRuntime())
+}
+
+// processDisconnectSpoolFor drains one inbound's disconnect-script records:
+// for each, the oldest Ended session row of that user is finalized with the
+// remainder (final total - already counted) and deleted.
+func (s *OpenConnectService) processDisconnectSpoolFor(rt ocRuntime) {
+	dir := rt.SpoolDir
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -1079,12 +1088,28 @@ func (s *OpenConnectService) processDisconnectSpool() {
 		Delete(&model.OpenConnectSession{}).Error
 }
 
-// SyncTraffic polls occtl, folds deltas, and finalizes ended sessions.
+// SyncTraffic polls every inbound's occtl, folds deltas, and finalizes
+// ended sessions from every inbound's disconnect spool.
 func (s *OpenConnectService) SyncTraffic() error {
-	s.processDisconnectSpool()
-	sessions, err := s.QueryLiveSessions()
-	if err != nil {
-		return err
+	rts := s.allOcRuntimes()
+	var sessions []OpenConnectLiveSession
+	var firstErr error
+	for _, rt := range rts {
+		s.processDisconnectSpoolFor(rt)
+		live, err := s.QueryLiveSessionsFor(rt)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sessions = append(sessions, live...)
+	}
+	if len(rts) == 1 && firstErr != nil {
+		return firstErr
+	}
+	if sessions == nil {
+		sessions = []OpenConnectLiveSession{}
 	}
 	return s.ApplyLiveSessionDeltas(sessions)
 }
@@ -1102,11 +1127,17 @@ func (s *OpenConnectService) SyncTrafficAndEnforceLimits() {
 	if err := db.Find(&users).Error; err != nil {
 		return
 	}
-	liveSessions, _ := s.QueryLiveSessions()
-	liveByName := map[string][]OpenConnectLiveSession{}
-	for _, sess := range liveSessions {
-		key := strings.ToLower(sess.Name)
-		liveByName[key] = append(liveByName[key], sess)
+	type rtSession struct {
+		rt   ocRuntime
+		sess OpenConnectLiveSession
+	}
+	liveByName := map[string][]rtSession{}
+	for _, rt := range s.allOcRuntimes() {
+		liveSessions, _ := s.QueryLiveSessionsFor(rt)
+		for _, sess := range liveSessions {
+			key := strings.ToLower(sess.Name)
+			liveByName[key] = append(liveByName[key], rtSession{rt: rt, sess: sess})
+		}
 	}
 
 	nowMs := time.Now().UnixMilli()
@@ -1115,7 +1146,9 @@ func (s *OpenConnectService) SyncTrafficAndEnforceLimits() {
 		isExpired := u.ExpiryTime > 0 && nowMs >= u.ExpiryTime
 		isExceeded := u.TotalGB > 0 && totalUsed >= u.TotalGB*1024*1024*1024
 		blocked := !u.Enable || isExpired || isExceeded || u.CombinedBlock
-		s.ocpasswdSetLocked(u.Name, blocked)
+		for _, rt := range s.entitledOcRuntimes(&u) {
+			s.ocpasswdSetLockedFor(rt, u.Name, blocked)
+		}
 		sessions := liveByName[strings.ToLower(u.Name)]
 		if blocked {
 			if len(sessions) > 0 {
@@ -1127,8 +1160,8 @@ func (s *OpenConnectService) SyncTrafficAndEnforceLimits() {
 		// at connect time; this sweep covers config edits mid-session).
 		if u.LimitIP > 0 && len(sessions) > u.LimitIP {
 			for _, extra := range sessions[u.LimitIP:] {
-				if extra.SessionId != "" {
-					_ = s.occtlRun("disconnect", "id", extra.SessionId)
+				if extra.sess.SessionId != "" {
+					_ = s.occtlRunFor(extra.rt, "disconnect", "id", extra.sess.SessionId)
 				}
 			}
 		}
@@ -1176,31 +1209,12 @@ exit 0
 	return os.WriteFile(ocservDiscScript, []byte(discScript), 0755)
 }
 
-// ensureCertificate generates a self-signed server certificate when none is
-// configured (clients then rely on the SHA-1 pin shown on the sub page; a
-// real certificate can replace these files at any time).
+// ensureCertificate generates the default inbound's self-signed server
+// certificate when none is configured (clients then rely on the SHA-1 pin
+// shown on the sub page; a real certificate can replace these files at any
+// time).
 func (s *OpenConnectService) ensureCertificate() error {
-	if _, err := os.Stat(getOcservCertPath()); err == nil {
-		if _, err := os.Stat(ocservKeyPath); err == nil {
-			return nil
-		}
-	}
-	st := loadOpenConnectSettings()
-	host := st.remoteHost()
-	san := "DNS:" + host
-	if isIP := strings.Count(host, ".") == 3 && strings.Trim(host, "0123456789.") == ""; isIP {
-		san = "IP:" + host
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	script := fmt.Sprintf(`
-openssl req -new -x509 -days 3650 -nodes -newkey rsa:2048 \
-  -keyout %s -out %s -subj "/CN=%s" \
-  -addext "subjectAltName=%s" >/dev/null 2>&1
-chmod 600 %s
-`, ocservKeyPath, getOcservCertPath(), host, san, ocservKeyPath)
-	_, err := execModuleBash(ctx, script)
-	return err
+	return s.ensureOcInboundCert(ocDefaultRuntime())
 }
 
 // SaveSettings persists module settings, rewrites the daemon config and
@@ -1307,13 +1321,8 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 	if db != nil {
 		var users []model.OpenConnectUser
 		_ = db.Find(&users).Error
-		for _, u := range users {
-			if u.Password != "" {
-				_ = s.ocpasswdSet(u.Name, u.Password)
-			}
-			s.ocpasswdForgetLock(u.Name)
-			s.ocpasswdSetLocked(u.Name, !u.Enable || u.CombinedBlock)
-			s.syncPerUserConfig(u.Name, u.LimitIP)
+		for i := range users {
+			s.syncClientEntitlement(&users[i])
 		}
 	}
 

@@ -359,6 +359,23 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 		rg.HEAD(":subid/l2tp.mobileconfig", a.subL2TPMobileConfig)
 		rg.GET(":subid/l2tp", a.subL2TPMobileConfig)
 		rg.HEAD(":subid/l2tp", a.subL2TPMobileConfig)
+		// Multi-inbound delivery: per-inbound OpenVPN profiles, the
+		// all-in-one profile, the OpenConnect connect QR, and the IKEv2
+		// artifacts. Legacy routes above keep serving the default inbound.
+		rg.GET(":subid/ovpn/:inbound", a.subOpenVPNProfile)
+		rg.HEAD(":subid/ovpn/:inbound", a.subOpenVPNProfile)
+		rg.GET(":subid/openvpn-all.ovpn", a.subOpenVPNAllInOne)
+		rg.HEAD(":subid/openvpn-all.ovpn", a.subOpenVPNAllInOne)
+		rg.GET(":subid/openconnect-qr", a.subOpenConnectQR)
+		rg.HEAD(":subid/openconnect-qr", a.subOpenConnectQR)
+		rg.GET(":subid/ikev2.mobileconfig", a.subIKEv2MobileConfig)
+		rg.HEAD(":subid/ikev2.mobileconfig", a.subIKEv2MobileConfig)
+		rg.GET(":subid/ikev2.sswan", a.subIKEv2Sswan)
+		rg.HEAD(":subid/ikev2.sswan", a.subIKEv2Sswan)
+		rg.GET(":subid/ikev2.ps1", a.subIKEv2Script)
+		rg.HEAD(":subid/ikev2.ps1", a.subIKEv2Script)
+		rg.GET(":subid/l2tp.ps1", a.subL2TPScript)
+		rg.HEAD(":subid/l2tp.ps1", a.subL2TPScript)
 		rg.GET(":subid/hwid-status", a.hwidStatus)
 		rg.HEAD(":subid/hwid-status", a.hwidStatus)
 		rg.GET(":subid/clash", a.subClashs)
@@ -1045,6 +1062,36 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		if vpnMap == nil {
 			vpnMap = map[string]any{}
 		}
+		// Multi-inbound delivery data: per-inbound profile/server lists.
+		// The legacy single-endpoint fields above stay untouched and keep
+		// describing the DEFAULT inbound.
+		inboundSvc := service.NewVpnInboundService()
+		allInbounds, _ := inboundSvc.ListInbounds("")
+		if ovpnMap != nil && identity.ovpn != nil {
+			entitled := service.EntitledInboundIds(identity.ovpn.InboundIds, model.VpnInboundKindOpenVPN, allInbounds)
+			profiles := []map[string]any{}
+			for _, ib := range allInbounds {
+				if ib.Kind != model.VpnInboundKindOpenVPN || !ib.Enable || !model.InboundIdsContain(entitled, ib.Id) {
+					continue
+				}
+				profiles = append(profiles, map[string]any{
+					"name":        ib.Name,
+					"remark":      ib.Remark,
+					"inboundId":   ib.Id,
+					"downloadUrl": base + "/ovpn/" + ib.Name,
+				})
+			}
+			ovpnMap["profiles"] = profiles
+			if len(profiles) > 1 {
+				ovpnMap["allInOneUrl"] = base + "/openvpn-all.ovpn"
+			}
+			if vm, ok := vpnMap["openvpn"].(map[string]any); ok {
+				vm["profiles"] = profiles
+				if len(profiles) > 1 {
+					vm["allInOneUrl"] = base + "/openvpn-all.ovpn"
+				}
+			}
+		}
 		if identity.oc != nil && identity.oc.Enable {
 			ocHost, ocPort, ocPin := service.OpenConnectSubEndpoint()
 			ocMap = map[string]any{
@@ -1062,6 +1109,38 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 				"username": identity.oc.Name,
 				"password": identity.oc.Password,
 				"certPin":  ocPin,
+			}
+			// Per-inbound server list (default included). Pins come from
+			// the module status payload, which reads each inbound's cert.
+			ocSvc := service.NewOpenConnectService()
+			pinById := map[int]string{}
+			if ocStatus, err := ocSvc.GetStatus(); err == nil && ocStatus != nil {
+				for _, row := range ocStatus.Inbounds {
+					pinById[row.Id] = row.CertPin
+				}
+			}
+			entitled := service.EntitledInboundIds(identity.oc.InboundIds, model.VpnInboundKindOpenConnect, allInbounds)
+			servers := []map[string]any{}
+			for _, ib := range allInbounds {
+				if ib.Kind != model.VpnInboundKindOpenConnect || !ib.Enable || !model.InboundIdsContain(entitled, ib.Id) {
+					continue
+				}
+				ibCopy := ib
+				host, portStr := ocSvc.ConnectHostPort(&ibCopy)
+				portNum, _ := strconv.Atoi(portStr)
+				servers = append(servers, map[string]any{
+					"name":    ib.Name,
+					"remark":  ib.Remark,
+					"server":  host,
+					"port":    portNum,
+					"certPin": pinById[ib.Id],
+					"url":     fmt.Sprintf("https://%s:%s", host, portStr),
+					"qrUrl":   base + "/openconnect-qr?inbound=" + ib.Name,
+				})
+			}
+			ocMap["servers"] = servers
+			if vm, ok := vpnMap["openconnect"].(map[string]any); ok {
+				vm["servers"] = servers
 			}
 		}
 		if identity.l2tp != nil && identity.l2tp.Enable {
@@ -1087,6 +1166,34 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 				"password":        identity.l2tp.Password,
 				"psk":             l2tpPSK,
 				"mobileconfigUrl": mcUrl,
+			}
+			// Per-inbound IKEv2 delivery: one artifact set per entitled
+			// IKEv2 inbound, plus the L2TP Windows setup script.
+			entitledIkev2 := service.EntitledInboundIds(identity.l2tp.InboundIds, model.VpnInboundKindIKEv2, allInbounds)
+			ikev2Servers := []map[string]any{}
+			for _, ib := range allInbounds {
+				if ib.Kind != model.VpnInboundKindIKEv2 || !ib.Enable || !model.InboundIdsContain(entitledIkev2, ib.Id) {
+					continue
+				}
+				server := ib.RemoteHost
+				if server == "" {
+					server = l2tpHost
+				}
+				ikev2Servers = append(ikev2Servers, map[string]any{
+					"name":             ib.Name,
+					"remark":           ib.Remark,
+					"server":           server,
+					"remoteId":         server,
+					"mobileconfigUrl":  base + "/ikev2.mobileconfig?inbound=" + ib.Name,
+					"sswanUrl":         base + "/ikev2.sswan?inbound=" + ib.Name,
+					"windowsScriptUrl": base + "/ikev2.ps1?inbound=" + ib.Name,
+				})
+			}
+			l2tpMap["ikev2Servers"] = ikev2Servers
+			l2tpMap["windowsScriptUrl"] = base + "/l2tp.ps1"
+			if vm, ok := vpnMap["l2tp"].(map[string]any); ok {
+				vm["ikev2Servers"] = ikev2Servers
+				vm["windowsScriptUrl"] = base + "/l2tp.ps1"
 			}
 		}
 		xrayAgg, _ := a.subService.AggregateTrafficByEmails(page.Emails)

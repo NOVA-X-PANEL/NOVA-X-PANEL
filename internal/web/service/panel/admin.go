@@ -109,9 +109,11 @@ type adminUsageRow struct {
 	Count     int64
 }
 
-// adminUsageByOwner aggregates per-admin traffic and owned-client counts.
-// Clients carry owner_admin_id; their traffic lives in client_traffics, keyed
-// by email.
+// adminUsageByOwner aggregates per-admin owned-client counts (and, for
+// reference, the traffic of the clients an admin currently owns). The
+// counts feed the admin views; the traffic aggregate is NOT the admin's
+// usage anymore — usage is the lifetime counter maintained by
+// service.FoldAdminUsage, which deleting clients cannot rewind.
 func adminUsageByOwner(db *gorm.DB) (map[int]int64, map[int]int64, error) {
 	used := map[int]int64{}
 	counts := map[int]int64{}
@@ -240,14 +242,17 @@ func (s *AdminService) List() ([]*AdminView, error) {
 		}
 	}
 
-	used, counts, err := adminUsageByOwner(db)
+	// UsedBytes on the freshly loaded rows is the lifetime counter,
+	// already synced above; adminUsageByOwner now only supplies the
+	// live owned-client counts.
+	_, counts, err := adminUsageByOwner(db)
 	if err != nil {
 		return nil, err
 	}
 
 	out := make([]*AdminView, 0, len(users))
 	for i := range users {
-		out = append(out, adminToView(&users[i], roles[users[i].RoleId], 0, used[users[i].Id], counts[users[i].Id]))
+		out = append(out, adminToView(&users[i], roles[users[i].RoleId], 0, users[i].UsedBytes, counts[users[i].Id]))
 	}
 	return out, nil
 }
@@ -269,17 +274,18 @@ func (s *AdminService) Get(id int) (*AdminView, error) {
 	if id <= 0 {
 		return nil, errors.New("invalid admin id")
 	}
+	_ = s.SyncAdminUsedBytes()
 	db := database.GetDB()
 	var user model.User
 	if err := db.Where("id = ?", id).First(&user).Error; err != nil {
 		return nil, err
 	}
 	role, _ := s.roleByID(db, user.RoleId)
-	used, counts, err := adminUsageByOwner(db)
+	_, counts, err := adminUsageByOwner(db)
 	if err != nil {
 		return nil, err
 	}
-	return adminToView(&user, role, 0, used[user.Id], counts[user.Id]), nil
+	return adminToView(&user, role, 0, user.UsedBytes, counts[user.Id]), nil
 }
 
 // Stats summarises panel accounts, refreshing each account's aggregated usage
@@ -309,12 +315,15 @@ func (s *AdminService) Stats() (*AdminStats, error) {
 	return &stats, nil
 }
 
-// SyncAdminUsedBytes recomputes every account's aggregated client traffic and
-// writes it back only when it changed. If an account has exceeded its data limit
+// SyncAdminUsedBytes folds every account's newly accrued client traffic
+// into its lifetime usage counter and mirrors the result into used_bytes.
+// The lifetime counter only grows: deleting a client or resetting a
+// client's counters never hands traffic back (see
+// service.FoldAdminUsage). If an account has exceeded its data limit
 // and its role specifies disconnectUsersWhenLimited, it auto-disables the admin's clients.
 func (s *AdminService) SyncAdminUsedBytes() error {
 	db := database.GetDB()
-	used, _, err := adminUsageByOwner(db)
+	used, err := core.FoldAdminUsage(db)
 	if err != nil {
 		return err
 	}
@@ -334,7 +343,10 @@ func (s *AdminService) SyncAdminUsedBytes() error {
 
 		if next != user.UsedBytes {
 			if err := db.Model(&model.User{}).Where("id = ?", user.Id).
-				Update("used_bytes", next).Error; err != nil {
+				Updates(map[string]any{
+					"used_bytes":          next,
+					"lifetime_used_bytes": next,
+				}).Error; err != nil {
 				return err
 			}
 		}
@@ -635,19 +647,21 @@ func (s *AdminService) ResetUsage(id int) error {
 		}
 	}
 
-	res := db.Model(&model.User{}).Where("id = ?", id).Update("used_bytes", 0)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return errors.New("admin not found")
-	}
-
 	if db.Migrator().HasTable("open_vpn_users") {
 		_ = db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ?", id).Updates(map[string]any{
 			"up":   0,
 			"down": 0,
 		}).Error
+	}
+
+	// Zero the lifetime counter too and re-baseline the clients'
+	// watermarks at their (just zeroed) counters; otherwise the next
+	// usage fold would resurrect the pre-reset total.
+	if err := core.ResetAdminLifetimeUsage(db, id); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("admin not found")
+		}
+		return err
 	}
 	_, _ = s.ActivateAllDisabledOpenVPNUsers(id)
 	_, _ = s.ActivateAllDisabledUsers(id)

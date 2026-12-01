@@ -49,11 +49,21 @@ type User struct {
 	Status string `json:"status" gorm:"column:status;default:active;index"`
 
 	// DataLimit caps the traffic the clients owned by this account may use;
-	// 0 means unlimited. UsedBytes is the aggregate traffic of those clients,
-	// refreshed on every admin-stats read. An account over its limit is
-	// "limited" and can be blocked/disconnected per its role's feature flags.
+	// 0 means unlimited. UsedBytes mirrors LifetimeUsedBytes: the total
+	// traffic ever folded from this account's clients. It only grows —
+	// deleting a client or resetting a client's counters never rewinds it,
+	// so a data limit cannot be dodged by recreating clients. An account
+	// over its limit is "limited" and can be blocked/disconnected per its
+	// role's feature flags.
 	DataLimit int64 `json:"dataLimit" gorm:"column:data_limit;default:0"`
 	UsedBytes int64 `json:"usedBytes" gorm:"column:used_bytes;default:0"`
+
+	// LifetimeUsedBytes is the monotonic accumulator behind UsedBytes,
+	// fed by the watermark fold in service.FoldAdminUsage. UsageSeeded
+	// marks that this account's pre-fold aggregate (the old UsedBytes)
+	// has been adopted as the lifetime baseline.
+	LifetimeUsedBytes int64 `json:"lifetimeUsedBytes" gorm:"column:lifetime_used_bytes;default:0"`
+	UsageSeeded       bool  `json:"usageSeeded" gorm:"column:usage_seeded;default:false"`
 
 	// PermissionOverridesJSON stores per-account limit overrides (e.g. max_users,
 	// data_limit_max, etc.) that take precedence over the role's default limits.

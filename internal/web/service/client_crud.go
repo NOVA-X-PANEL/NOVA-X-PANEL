@@ -934,6 +934,9 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 			return err
 		}
 		if !keepTraffic && existing.Email != "" {
+			// Preserve the client's usage in its owner's lifetime
+			// counter before the traffic row disappears.
+			FlushClientTrafficUsage(tx, existing.Email)
 			if err := tx.Where("email = ?", existing.Email).Delete(&xray.ClientTraffic{}).Error; err != nil {
 				return err
 			}
@@ -1163,6 +1166,9 @@ func (s *ClientService) DeleteByEmail(inboundSvc *InboundService, email string, 
 	}
 	if !keepTraffic {
 		db := database.GetDB()
+		// Preserve the client's usage in its owner's lifetime counter
+		// before the traffic row disappears.
+		FlushClientTrafficUsage(db, email)
 		if err := db.Where("email = ?", email).Delete(&xray.ClientTraffic{}).Error; err != nil {
 			return needRestart, err
 		}

@@ -1902,6 +1902,9 @@ func (s *OpenVPNService) DeleteClientBySubOrEmail(subId string, email string) er
 	}
 
 	for _, user := range users {
+		// Preserve the client's usage in its owner's lifetime counter
+		// before the row disappears (see FlushOpenVPNUserUsage).
+		FlushOpenVPNUserUsage(db, user.Name)
 		db.Delete(&user)
 		ccdPath := filepath.Join("/etc/openvpn/ccd", user.Name)
 		_ = os.Remove(ccdPath)
@@ -2043,6 +2046,10 @@ func (s *OpenVPNService) DeleteClient(name string) error {
 	if !validClientNameRegexp.MatchString(name) || name == "server" {
 		return fmt.Errorf("invalid client name")
 	}
+
+	// Fold the client's not-yet-counted traffic into its owner's
+	// lifetime usage first, so deleting it cannot free the admin's quota.
+	FlushOpenVPNUserUsage(database.GetDB(), name)
 
 	// Kick active connection
 	_ = s.KillClient(name)

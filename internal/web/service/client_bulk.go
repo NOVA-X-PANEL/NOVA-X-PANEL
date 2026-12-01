@@ -1013,6 +1013,11 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 				}
 			}
 			if !keepTraffic && len(successEmails) > 0 {
+				// Preserve each client's usage in its owner's lifetime
+				// counter before the traffic rows disappear.
+				for _, email := range successEmails {
+					FlushClientTrafficUsage(tx, email)
+				}
 				for _, batch := range chunkStrings(successEmails, sqlInChunk) {
 					if e := tx.Where("email IN ?", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
 						return e

@@ -1842,6 +1842,18 @@ func (a *ClientController) bulkResetTraffic(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
+	// Module-only identities have no Xray traffic rows for
+	// BulkResetTraffic to zero; reset their module rows instead,
+	// mirroring the single resetTrafficByEmail fallback (and the
+	// bulkDelete / bulkSetEnable module fallbacks above).
+	for _, email := range req.Emails {
+		if _, recErr := a.clientService.GetRecordByEmail(nil, email); recErr == nil {
+			continue
+		}
+		if reset, resetErr := a.unifiedService.ResetModuleIdentityTraffic(email); resetErr == nil && reset {
+			affected++
+		}
+	}
 	jsonObj(c, gin.H{"affected": affected}, nil)
 	a.xrayService.SetToNeedRestart()
 	notifyClientsChanged()

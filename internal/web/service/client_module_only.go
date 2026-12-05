@@ -25,6 +25,16 @@ import (
 // with the attach/cascade code (moduleRowsForIdentity): a module row
 // belongs to the identity when its sub_id matches, or its name/email
 // matches the identity's subId, email or email-derived module name.
+//
+// Two projections of that rule exist, for two different jobs. The
+// DISPLAY projection (moduleRowsForIdentity) keeps the two OpenVPN
+// scopes strictly separate and takes the first row per kind; it backs
+// the attach picker, edit-form hydration and subscription folding.
+// The MANAGEMENT projection (resolveModuleIdentityAllScopes) takes
+// every matching row of every kind in every scope; it backs the
+// record-addressed get / update / delete / enable / reset-traffic
+// flows and the scope gate in front of them, because those operate on
+// the identity itself, not on one surface's view of it.
 
 // moduleUserRow is one VPN module user row projected onto the fields
 // the clients registry needs, regardless of which module table it came
@@ -247,34 +257,55 @@ func (id moduleIdentity) matchesRecord(subId, email string) bool {
 	return false
 }
 
-// resolveModuleIdentity finds the module rows belonging to the
-// identity addressed by key (a clients-list row key: module username,
-// email or sub_id), or nil when the identity has no module rows.
-func resolveModuleIdentity(key string) []moduleUserRow {
-	ovpn, oc, l2tp := moduleRowsForIdentity(key, key)
+// resolveModuleIdentityAllScopes finds EVERY module row belonging
+// to the identity addressed by key (a clients-list row key: module
+// username, email or sub_id), regardless of which panel surface owns
+// the row. It is the resolver for identity MANAGEMENT — the
+// record-addressed get / update / delete / enable / reset-traffic
+// flows and the scope gate in front of them.
+//
+// It deliberately differs from the display resolver
+// (moduleRowsForIdentity): display surfaces keep the two OpenVPN
+// scopes strictly separate, but management operates on the identity
+// itself. An
+// identity whose only remnant is a module-scope OpenVPN row — a
+// cert-adoption orphan with an empty entitlement that never folds
+// into the Clients list — is invisible to the display resolver, and
+// resolving existence through it made every management flow answer
+// "client not found or not permitted" for such an identity, leaving
+// the row (and its table-wide unique name) stuck on the panel
+// forever: undeletable from the Clients page, and blocking
+// re-creation of the same name. The matching is the delete
+// resolver's (moduleRowsForDelete): the identity keys (sub_id /
+// name / email), every row per kind, every OpenVPN scope.
+func resolveModuleIdentityAllScopes(key string) []moduleUserRow {
+	ovpnRows, ocRows, l2tpRows := moduleRowsForDelete(key, key)
 	out := []moduleUserRow{}
-	if ovpn != nil {
+	for i := range ovpnRows {
+		u := &ovpnRows[i]
 		out = append(out, moduleUserRow{
-			Kind: "openvpn", Name: ovpn.Name, Email: ovpn.Email, SubId: ovpn.SubId, Password: ovpn.Password,
-			Enable: ovpn.Enable, TotalGB: ovpn.TotalGB, ExpiryTime: ovpn.ExpiryTime, LimitIP: ovpn.LimitIP,
-			Up: ovpn.Up, Down: ovpn.Down, OwnerAdminId: ovpn.OwnerAdminId, InboundIds: ovpn.InboundIds,
-			CreatedAt: ovpn.CreatedAt, UpdatedAt: ovpn.UpdatedAt,
+			Kind: "openvpn", Name: u.Name, Email: u.Email, SubId: u.SubId, Password: u.Password,
+			Enable: u.Enable, TotalGB: u.TotalGB, ExpiryTime: u.ExpiryTime, LimitIP: u.LimitIP,
+			Up: u.Up, Down: u.Down, OwnerAdminId: u.OwnerAdminId, InboundIds: u.InboundIds,
+			CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 		})
 	}
-	if oc != nil {
+	for i := range ocRows {
+		u := &ocRows[i]
 		out = append(out, moduleUserRow{
-			Kind: "openconnect", Name: oc.Name, Email: oc.Email, SubId: oc.SubId, Password: oc.Password,
-			Enable: oc.Enable, TotalGB: oc.TotalGB, ExpiryTime: oc.ExpiryTime, LimitIP: oc.LimitIP,
-			Up: oc.Up, Down: oc.Down, OwnerAdminId: oc.OwnerAdminId, InboundIds: oc.InboundIds, SpeedLimit: oc.SpeedLimit,
-			CreatedAt: oc.CreatedAt, UpdatedAt: oc.UpdatedAt,
+			Kind: "openconnect", Name: u.Name, Email: u.Email, SubId: u.SubId, Password: u.Password,
+			Enable: u.Enable, TotalGB: u.TotalGB, ExpiryTime: u.ExpiryTime, LimitIP: u.LimitIP,
+			Up: u.Up, Down: u.Down, OwnerAdminId: u.OwnerAdminId, InboundIds: u.InboundIds, SpeedLimit: u.SpeedLimit,
+			CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 		})
 	}
-	if l2tp != nil {
+	for i := range l2tpRows {
+		u := &l2tpRows[i]
 		out = append(out, moduleUserRow{
-			Kind: "ipsec", Name: l2tp.Name, Email: l2tp.Email, SubId: l2tp.SubId, Password: l2tp.Password,
-			Enable: l2tp.Enable, TotalGB: l2tp.TotalGB, ExpiryTime: l2tp.ExpiryTime, LimitIP: l2tp.LimitIP,
-			Up: l2tp.Up, Down: l2tp.Down, OwnerAdminId: l2tp.OwnerAdminId, InboundIds: l2tp.InboundIds,
-			CreatedAt: l2tp.CreatedAt, UpdatedAt: l2tp.UpdatedAt,
+			Kind: "ipsec", Name: u.Name, Email: u.Email, SubId: u.SubId, Password: u.Password,
+			Enable: u.Enable, TotalGB: u.TotalGB, ExpiryTime: u.ExpiryTime, LimitIP: u.LimitIP,
+			Up: u.Up, Down: u.Down, OwnerAdminId: u.OwnerAdminId, InboundIds: u.InboundIds,
+			CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 		})
 	}
 	return out
@@ -282,9 +313,14 @@ func resolveModuleIdentity(key string) []moduleUserRow {
 
 // ModuleIdentityInScope reports whether the identity addressed by
 // key has module rows at all, and whether every one of them is
-// visible under the scope.
+// visible under the scope. Existence is judged on the MANAGEMENT
+// resolver (resolveModuleIdentityAllScopes): this gate fronts the
+// record-addressed management handlers, so an identity whose only
+// remnant is a module-scope orphan must exist here — and the scope
+// verdict covers the full matched set, so a caller who cannot see
+// every row of the identity is still refused.
 func ModuleIdentityInScope(scope ClientAccessScope, key string) (exists bool, inScope bool) {
-	rows := resolveModuleIdentity(key)
+	rows := resolveModuleIdentityAllScopes(key)
 	if len(rows) == 0 {
 		return false, false
 	}
@@ -310,8 +346,11 @@ type ModuleClientView struct {
 }
 
 // GetModuleClientView builds the view for a module-only identity.
+// The view is a management surface, so it resolves through the
+// all-scopes management resolver: an identity whose only remnant is
+// a module-scope orphan still has a view (and can be edited).
 func GetModuleClientView(key string) (*ModuleClientView, bool) {
-	rows := resolveModuleIdentity(key)
+	rows := resolveModuleIdentityAllScopes(key)
 	if len(rows) == 0 {
 		return nil, false
 	}
@@ -359,9 +398,11 @@ func updateModuleRow(u moduleUserRow, password string, totalGB, expiryMs int64, 
 
 // SetModuleIdentityEnable flips the enable flag on every module row of
 // an identity (the clients-page toggle for a module-only row). It
-// returns how many rows changed state.
+// returns how many rows changed state. Resolution is the all-scopes
+// management resolver: the toggle must reach an identity whose only
+// remnant is a module-scope orphan, not answer "client not found".
 func (s *UnifiedClientService) SetModuleIdentityEnable(key string, enable bool) (int, error) {
-	rows := resolveModuleIdentity(key)
+	rows := resolveModuleIdentityAllScopes(key)
 	if len(rows) == 0 {
 		return 0, errors.New("client not found")
 	}
@@ -387,7 +428,7 @@ func (s *UnifiedClientService) SetModuleIdentityEnable(key string, enable bool) 
 // not the display resolver: an identity whose only remnant is a
 // module-scope OpenVPN row — e.g. an orphan re-adopted from a leftover
 // certificate, with an empty entitlement that never folds into the
-// Clients list — is invisible to resolveModuleIdentity, and the old
+// Clients list — is invisible to the display resolver, and the old
 // code answered "client not found" for it, leaving the row (and its
 // table-wide unique name) in place forever.
 func (s *UnifiedClientService) DeleteModuleIdentity(key string) (bool, error) {
@@ -427,8 +468,10 @@ func (s *UnifiedClientService) DeleteModuleIdentity(key string) (bool, error) {
 // ResetModuleIdentityTraffic zeroes the usage counters on every
 // module row of an identity (the clients-page reset-traffic action
 // for a module-only row). It reports whether any row existed.
+// Resolution is the all-scopes management resolver, like the other
+// management flows.
 func (s *UnifiedClientService) ResetModuleIdentityTraffic(key string) (bool, error) {
-	rows := resolveModuleIdentity(key)
+	rows := resolveModuleIdentityAllScopes(key)
 	if len(rows) == 0 {
 		return false, nil
 	}
@@ -460,8 +503,17 @@ func (s *UnifiedClientService) ResetModuleIdentityTraffic(key string) (bool, err
 // submitted plan and enable flag through their module services, and an
 // explicit OpenVPN password is applied when submitted. There is no
 // Xray record to update — the module rows ARE the client.
+//
+// The identity itself resolves through the all-scopes management
+// resolver, so an edit lands on an identity whose only remnant is a
+// module-scope orphan. The attachment SYNC inside keeps the display
+// resolver (SyncClientVpnAttachments / moduleRowsForIdentity):
+// entitlement changes stay on the unified surface, exactly like the
+// attach picker and the edit-form hydration that produced the
+// selection — an orphan has no unified attachments to sync, and the
+// plan/enable application below still reaches its row.
 func (s *UnifiedClientService) UpdateModuleOnlyClient(key string, totalBytes, expiryMs int64, limitIp int, enable bool, sel *ClientVpnInboundSelection, creds *ClientVpnCredentials, ownerAdminId int) error {
-	rows := resolveModuleIdentity(key)
+	rows := resolveModuleIdentityAllScopes(key)
 	if len(rows) == 0 {
 		return errors.New("client not found")
 	}
@@ -475,7 +527,7 @@ func (s *UnifiedClientService) UpdateModuleOnlyClient(key string, totalBytes, ex
 			return err
 		}
 	}
-	rows = resolveModuleIdentity(key)
+	rows = resolveModuleIdentityAllScopes(key)
 	totalGB := moduleGBFromBytes(totalBytes)
 	expiry := moduleExpiryFromClient(expiryMs)
 	var errs []error

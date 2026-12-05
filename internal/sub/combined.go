@@ -41,9 +41,17 @@ func resolveModuleIdentity(subId string, emails []string) moduleIdentity {
 		return id
 	}
 
-	var ovpn model.OpenVPNUser
-	if err := moduleIdentityQuery(db, subId, emails).First(&ovpn).Error; err == nil && ovpn.Id > 0 {
-		id.ovpn = &ovpn
+	// OpenVPN folds into a subscription identity only from the INBOUND
+	// scope: a module-scope user is the legacy module section's own
+	// customer and never appears on a subscription page/info payload.
+	var ovpnRows []model.OpenVPNUser
+	if err := moduleIdentityQuery(db, subId, emails).Find(&ovpnRows).Error; err == nil {
+		for i := range ovpnRows {
+			if ovpnRows[i].EffectiveScope() == model.VpnScopeInbound {
+				id.ovpn = &ovpnRows[i]
+				break
+			}
+		}
 	}
 	var oc model.OpenConnectUser
 	if err := moduleIdentityQuery(db, subId, emails).First(&oc).Error; err == nil && oc.Id > 0 {

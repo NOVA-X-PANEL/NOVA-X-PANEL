@@ -125,13 +125,13 @@ export default function FilterDrawer({
           />
         </Form.Item>
 
-        <Form.Item label={t('inbounds')}>
+        <Form.Item label={t('pages.clients.filters.inbounds')}>
           <Select
             mode="multiple"
             value={filters.inboundIds}
             onChange={(v) => patch('inboundIds', v as number[])}
             options={inboundOptions}
-            placeholder={t('inbounds')}
+            placeholder={t('pages.clients.filters.inbounds')}
             maxTagCount="responsive"
             allowClear
             showSearch={{ optionFilterProp: 'label' }}

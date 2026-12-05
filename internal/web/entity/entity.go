@@ -415,9 +415,14 @@ func isWildcardListen(listen string) bool {
 }
 
 type HostGroup struct {
-	GroupId    string   `json:"groupId"`
-	InboundIds []int    `json:"inboundIds" validate:"required,min=1"`
-	Hosts      []string `json:"hosts" validate:"omitempty"`
+	GroupId    string `json:"groupId"`
+	InboundIds []int  `json:"inboundIds" validate:"required,min=1"`
+	// InboundKind is the target family of every InboundId in the group:
+	// "" targets Xray inbounds; a VPN kind (openvpn/openconnect/ikev2/
+	// l2tp) targets VPN inbounds of that kind. A group is homogeneous —
+	// the kind applies to all of its inbound ids.
+	InboundKind string   `json:"inboundKind" validate:"omitempty,oneof=openvpn openconnect ikev2 l2tp"`
+	Hosts       []string `json:"hosts" validate:"omitempty"`
 
 	SortOrder              int      `json:"sortOrder"`
 	Remark                 string   `json:"remark" validate:"required,max=256"`

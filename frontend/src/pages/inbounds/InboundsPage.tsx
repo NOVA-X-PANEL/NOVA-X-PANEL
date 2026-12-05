@@ -18,8 +18,31 @@ import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
+import { useNavigate } from 'react-router';
+import { useQueryClient } from '@tanstack/react-query';
+
+import { keys } from '@/api/queryKeys';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
+import {
+  useUnifiedInbounds,
+  type VpnInboundKind,
+} from '@/api/queries/useUnifiedInbounds';
+import {
+  AddInboundPickerModal,
+  VpnInboundFormModal,
+  type InboundKindChoice,
+} from './vpn/VpnInboundModals';
+import {
+  deleteVpnInbound,
+  fetchModuleInbound,
+  fetchVpnInboundExportData,
+  modulePageForKind,
+  resetVpnInboundTraffic,
+  setVpnInboundEnable,
+} from './vpn/api';
+import { VpnAttachClientsModal, VpnCloneInboundModal } from './vpn/VpnRowMenuModals';
+import type { VpnRowAction } from './list/VpnRowActions';
 import { withHostEndpoints } from '@/lib/hosts/host-link';
 import AppSidebar from '@/layouts/AppSidebar';
 import { useAdmin } from '@/pg-ui/hooks/use-admin';
@@ -30,6 +53,7 @@ const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 
 import { useInbounds } from './useInbounds';
 import { InboundList } from './list';
+import type { BulkDeleteSelection, DBInboundRecord } from './list/types';
 import { InboundsHero, InboundsRail, InboundsStats } from './InboundsChrome';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
@@ -461,6 +485,193 @@ export default function InboundsPage() {
     setFormOpen(true);
   }, [canCreate]);
 
+  // --- Unified inbound creation (Ovira model): one Add action, kind first.
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  // The merged list is read-only and the backend gates VPN kinds by each
+  // module's read permission, so fetch it for every viewer of this page —
+  // not just admins who may also create/edit Xray inbounds.
+  const { vpnInbounds } = useUnifiedInbounds();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [vpnForm, setVpnForm] = useState<{ kind: VpnInboundKind; editingId: number | null } | null>(
+    null,
+  );
+
+  const refreshVpnInbounds = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: keys.inbounds.unified() });
+  }, [queryClient]);
+
+  const onPickInboundKind = useCallback(
+    (kind: InboundKindChoice) => {
+      setPickerOpen(false);
+      if (kind === 'xray') {
+        onAddInbound();
+        return;
+      }
+      setVpnForm({ kind, editingId: null });
+    },
+    [onAddInbound],
+  );
+
+  const [vpnCloneSource, setVpnCloneSource] = useState<DBInboundRecord | null>(null);
+  const [vpnAttachTarget, setVpnAttachTarget] = useState<DBInboundRecord | null>(null);
+
+  // Ports bound on this host across both row families, for the VPN
+  // clone dialog's client-side conflict pre-check (the backend
+  // re-validates against the registry).
+  const vpnClonePortsInUse = useMemo(() => {
+    const set = new Set<number>();
+    for (const ib of dbInbounds || []) if (ib.port > 0) set.add(ib.port);
+    for (const row of vpnInbounds || []) if (row.port > 0) set.add(row.port);
+    return set;
+  }, [dbInbounds, vpnInbounds]);
+
+  const onVpnRowAction = useCallback(
+    ({ key, dbInbound }: { key: VpnRowAction; dbInbound: DBInboundRecord }) => {
+      const kind = dbInbound.vpnKind;
+      if (!kind) return;
+      if (key === 'manage') {
+        navigate(modulePageForKind(kind));
+        return;
+      }
+      if (!isOwnerAdmin) return;
+      if (key === 'edit') {
+        setVpnForm({ kind, editingId: dbInbound.id });
+        return;
+      }
+      if (key === 'export' || key === 'subs') {
+        void (async () => {
+          try {
+            const entries = await fetchVpnInboundExportData(kind, dbInbound.id);
+            if (key === 'export') {
+              openText({
+                title: t('pages.inbounds.exportLinksTitle'),
+                content: entries.map((e) => e.configUrl).join('\n'),
+                fileName: dbInbound.remark || 'inbound',
+              });
+            } else {
+              openText({
+                title: t('pages.inbounds.exportSubsTitle'),
+                content: [...new Set(entries.map((e) => e.subUrl))].join('\n'),
+                fileName: `${dbInbound.remark || 'inbound'}-Subs`,
+              });
+            }
+          } catch (e) {
+            messageApi.error(
+              e instanceof Error ? e.message : t('pages.inbounds.unified.msgFailed'),
+            );
+          }
+        })();
+        return;
+      }
+      if (key === 'clipboard') {
+        void (async () => {
+          try {
+            const row = await fetchModuleInbound(kind, dbInbound.id);
+            if (!row) throw new Error(t('pages.inbounds.unified.msgFailed'));
+            let settings: unknown = row.settings || '';
+            if (typeof settings === 'string' && settings) {
+              try {
+                settings = JSON.parse(settings);
+              } catch {
+                /* keep the raw string */
+              }
+            }
+            openText({
+              title: t('pages.inbounds.inboundJsonTitle'),
+              content: JSON.stringify(
+                {
+                  kind,
+                  name: row.name,
+                  remark: row.remark || '',
+                  port: row.port || 0,
+                  proto: row.proto || '',
+                  subnet: row.subnet || '',
+                  remoteHost: row.remoteHost || '',
+                  remotePort: row.remotePort || 0,
+                  settings,
+                  scope: kind === 'openvpn' ? 'inbound' : (row.scope ?? ''),
+                  isDefault: !!row.isDefault,
+                },
+                null,
+                2,
+              ),
+              json: true,
+            });
+          } catch (e) {
+            messageApi.error(
+              e instanceof Error ? e.message : t('pages.inbounds.unified.msgFailed'),
+            );
+          }
+        })();
+        return;
+      }
+      if (key === 'resetTraffic') {
+        modal.confirm({
+          title: t('pages.inbounds.resetConfirmTitle', { remark: dbInbound.remark }),
+          content: t('pages.inbounds.resetConfirmContent'),
+          okText: t('reset'),
+          cancelText: t('cancel'),
+          onOk: async () => {
+            try {
+              await resetVpnInboundTraffic(kind, dbInbound.id);
+              refreshVpnInbounds();
+              void refresh();
+            } catch (e) {
+              messageApi.error(
+                e instanceof Error ? e.message : t('pages.inbounds.unified.msgFailed'),
+              );
+            }
+          },
+        });
+        return;
+      }
+      if (key === 'clone') {
+        setVpnCloneSource(dbInbound);
+        return;
+      }
+      if (key === 'attachExisting') {
+        setVpnAttachTarget(dbInbound);
+        return;
+      }
+      if (key === 'delete') {
+        modal.confirm({
+          title: t('pages.inbounds.unified.deleteConfirm'),
+          okText: t('delete'),
+          cancelText: t('cancel'),
+          okButtonProps: { danger: true },
+          onOk: async () => {
+            try {
+              await deleteVpnInbound(kind, dbInbound.id);
+              messageApi.success(t('pages.inbounds.unified.msgDeleted'));
+              refreshVpnInbounds();
+            } catch (e) {
+              messageApi.error(
+                e instanceof Error ? e.message : t('pages.inbounds.unified.msgFailed'),
+              );
+            }
+          },
+        });
+      }
+    },
+    [isOwnerAdmin, modal, navigate, refreshVpnInbounds, refresh, openText, messageApi, t],
+  );
+
+  const onVpnSwitchEnable = useCallback(
+    async (dbInbound: DBInboundRecord, next: boolean) => {
+      const kind = dbInbound.vpnKind;
+      if (!kind || !isOwnerAdmin) return;
+      try {
+        await setVpnInboundEnable(kind, dbInbound.id, next);
+        refreshVpnInbounds();
+      } catch (e) {
+        messageApi.error(e instanceof Error ? e.message : t('pages.inbounds.unified.msgFailed'));
+        refreshVpnInbounds();
+      }
+    },
+    [isOwnerAdmin, refreshVpnInbounds, messageApi, t],
+  );
+
   const openEdit = useCallback((dbInbound: DBInbound) => {
     if (!canEdit) return;
     setFormMode('edit');
@@ -487,47 +698,70 @@ export default function InboundsPage() {
   );
 
   const confirmBulkDelete = useCallback(
-    (ids: number[]) =>
+    (selection: BulkDeleteSelection) =>
       new Promise<boolean>((resolve) => {
-        if (ids.length === 0 || !canDelete) {
+        const total = selection.xrayIds.length + selection.vpnRows.length;
+        if (total === 0 || (!canDelete && !isOwnerAdmin)) {
           resolve(false);
           return;
         }
         modal.confirm({
-          title: t('pages.inbounds.bulkDeleteConfirmTitle', { count: ids.length }),
+          title: t('pages.inbounds.bulkDeleteConfirmTitle', { count: total }),
           content: t('pages.inbounds.bulkDeleteConfirmContent'),
           okText: t('delete'),
           okType: 'danger',
           cancelText: t('cancel'),
           onOk: async () => {
-            const msg = await HttpUtil.post(
-              '/panel/api/inbounds/bulkDel',
-              { ids },
-              { headers: { 'Content-Type': 'application/json' } },
-            );
-            const obj = (msg?.obj ?? {}) as {
-              deleted?: number;
-              skipped?: { id: number; reason: string }[];
-            };
-            const ok = obj.deleted ?? 0;
-            const skipped = obj.skipped ?? [];
-            if (msg?.success && skipped.length === 0) {
+            let ok = 0;
+            const failures: string[] = [];
+            // Xray rows go through the bulk endpoint, as before.
+            if (selection.xrayIds.length > 0) {
+              const msg = await HttpUtil.post(
+                '/panel/api/inbounds/bulkDel',
+                { ids: selection.xrayIds },
+                { headers: { 'Content-Type': 'application/json' } },
+              );
+              const obj = (msg?.obj ?? {}) as {
+                deleted?: number;
+                skipped?: { id: number; reason: string }[];
+              };
+              ok += obj.deleted ?? 0;
+              for (const s of obj.skipped ?? []) failures.push(s.reason);
+              if (!msg?.success && (obj.deleted ?? 0) === 0) {
+                failures.push(msg?.msg ?? t('pages.inbounds.unified.msgFailed'));
+              }
+            }
+            // VPN rows have no bulk endpoint: delete each through its
+            // own module endpoint. Defaults are deletable like any
+            // other inbound (the registry promotes a successor, or
+            // leaves the kind empty when none remains).
+            for (const row of selection.vpnRows) {
+              try {
+                await deleteVpnInbound(row.kind, row.id);
+                ok++;
+              } catch (e) {
+                failures.push(
+                  e instanceof Error ? e.message : t('pages.inbounds.unified.msgFailed'),
+                );
+              }
+            }
+            if (failures.length === 0) {
               messageApi.success(t('pages.inbounds.toasts.bulkDeleted', { count: ok }));
             } else {
-              const firstError = skipped[0]?.reason ?? msg?.msg ?? '';
               const base = t('pages.inbounds.toasts.bulkDeletedMixed', {
                 ok,
-                failed: skipped.length,
+                failed: failures.length,
               });
-              messageApi.warning(firstError ? `${base} — ${firstError}` : base);
+              messageApi.warning(failures[0] ? `${base} — ${failures[0]}` : base);
             }
             await refresh();
+            refreshVpnInbounds();
             resolve(true);
           },
           onCancel: () => resolve(false),
         });
       }),
-    [canDelete, modal, refresh, t, messageApi],
+    [canDelete, isOwnerAdmin, modal, refresh, refreshVpnInbounds, t, messageApi],
   );
 
   const confirmResetTraffic = useCallback(
@@ -804,7 +1038,7 @@ export default function InboundsPage() {
                       nodesById={nodesById}
                       hasActiveNode={showNodeInfo}
                       hosts={hosts}
-                      onAddInbound={onAddInbound}
+                      onAddInbound={() => canCreate && setPickerOpen(true)}
                       onGeneralAction={onGeneralAction}
                       onRowAction={({ key, dbInbound }) =>
                         onRowAction({ key, dbInbound: dbInbound as unknown as DBInbound })
@@ -814,6 +1048,10 @@ export default function InboundsPage() {
                       canCreate={canCreate}
                       canDelete={canDelete}
                       canResetUsage={canResetUsage}
+                      vpnInbounds={vpnInbounds}
+                      canManageVpn={isOwnerAdmin}
+                      onVpnRowAction={onVpnRowAction}
+                      onVpnSwitchEnable={onVpnSwitchEnable}
                     />
                   </div>
 
@@ -827,6 +1065,47 @@ export default function InboundsPage() {
             </Spin>
           </Layout.Content>
         </Layout>
+
+        <AddInboundPickerModal
+          open={pickerOpen}
+          l2tpExists={vpnInbounds.some((row) => row.kind === 'l2tp')}
+          onClose={() => setPickerOpen(false)}
+          onPick={onPickInboundKind}
+        />
+        <LazyMount when={vpnForm != null}>
+          {vpnForm && (
+            <VpnInboundFormModal
+              open
+              kind={vpnForm.kind}
+              editingId={vpnForm.editingId}
+              onClose={() => setVpnForm(null)}
+              onSaved={refreshVpnInbounds}
+            />
+          )}
+        </LazyMount>
+        <LazyMount when={vpnCloneSource != null}>
+          {vpnCloneSource?.vpnKind && (
+            <VpnCloneInboundModal
+              open
+              kind={vpnCloneSource.vpnKind}
+              source={vpnCloneSource}
+              portsInUse={vpnClonePortsInUse}
+              onClose={() => setVpnCloneSource(null)}
+              onCloned={refreshVpnInbounds}
+            />
+          )}
+        </LazyMount>
+        <LazyMount when={vpnAttachTarget != null}>
+          {vpnAttachTarget?.vpnKind && (
+            <VpnAttachClientsModal
+              open
+              kind={vpnAttachTarget.vpnKind}
+              target={vpnAttachTarget}
+              onClose={() => setVpnAttachTarget(null)}
+              onAttached={refreshVpnInbounds}
+            />
+          )}
+        </LazyMount>
 
         <LazyMount when={formOpen}>
           <InboundFormModal

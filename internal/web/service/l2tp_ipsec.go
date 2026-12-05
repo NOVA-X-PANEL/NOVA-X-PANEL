@@ -608,9 +608,14 @@ func (s *L2TPService) SetClientInbounds(name string, ids []int) error {
 	if err := db.Where("name = ?", strings.TrimSpace(name)).First(&user).Error; err != nil {
 		return fmt.Errorf("client '%s' not found", name)
 	}
+	oldStored := user.InboundIds
 	if err := db.Model(&user).Update("inbound_ids", model.FormatInboundIds(ids)).Error; err != nil {
 		return err
 	}
+	// Keep the row-traffic baselines in step with the entitlement
+	// change (gains baseline at current counters, losses drop).
+	syncVpnUserBaselines(vpnBaselineUserIPsec, "", user.Name,
+		oldStored, model.FormatInboundIds(ids), user.Up, user.Down)
 	return s.SyncSecrets()
 }
 
@@ -628,6 +633,16 @@ func (s *L2TPService) IKEv2ServerFor(ib *model.VpnInbound) (server, remoteId str
 	server = loadL2TPSettings().remoteHost()
 	if ib != nil && strings.TrimSpace(ib.RemoteHost) != "" {
 		server = strings.TrimSpace(ib.RemoteHost)
+	}
+	// A Host attached to this inbound overrides the connect address; its
+	// SNI, when set, becomes the remote identity (the name the client
+	// expects the gateway to present), mirroring how Xray hosts split
+	// address and SNI.
+	if addr, _, sni, ok := VpnInboundHostOverride(ib); ok {
+		server = addr
+		if sni != "" {
+			return server, sni
+		}
 	}
 	return server, server
 }
@@ -688,6 +703,9 @@ func (s *L2TPService) GenerateL2TPScriptFor(user *model.L2TPUser) (string, error
 	server := st.remoteHost()
 	if l2tpInbound != nil && strings.TrimSpace(l2tpInbound.RemoteHost) != "" {
 		server = strings.TrimSpace(l2tpInbound.RemoteHost)
+	}
+	if addr, _, _, ok := VpnInboundHostOverride(l2tpInbound); ok {
+		server = addr
 	}
 	return GenerateL2TPPowerShell("NOVA L2TP", server, psk), nil
 }

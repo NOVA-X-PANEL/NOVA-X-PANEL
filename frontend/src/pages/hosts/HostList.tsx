@@ -13,13 +13,17 @@ import {
 } from '@ant-design/icons';
 
 import type { HostRecord } from '@/api/queries/useHostsQuery';
+import type { UnifiedVpnInbound, VpnInboundKind } from '@/api/queries/useUnifiedInbounds';
 import type { InboundOption } from '@/schemas/client';
 import { usePointerRowReorder, type PointerRowDrop } from '@/hooks/usePointerRowReorder';
+import { kindLabelKey } from '@/pages/inbounds/vpn/VpnInboundModals';
 import './HostList.css';
 
 interface HostListProps {
   hosts: HostRecord[];
   inboundOptions: InboundOption[];
+  /** VPN inbounds, for resolving chips of VPN-target host groups. */
+  vpnInbounds: UnifiedVpnInbound[];
   loading?: boolean;
   isMobile?: boolean;
   selectedGroupIds: string[];
@@ -74,6 +78,7 @@ export default function HostList(props: HostListProps) {
   const {
     hosts,
     inboundOptions,
+    vpnInbounds,
     loading,
     isMobile,
     selectedGroupIds,
@@ -94,6 +99,14 @@ export default function HostList(props: HostListProps) {
     for (const ib of inboundOptions) map.set(ib.id, ib);
     return map;
   }, [inboundOptions]);
+
+  // VPN inbounds keyed by kind+id: their ids live in a different table
+  // than Xray inbounds, so a bare id lookup would resolve the wrong row.
+  const vpnInboundsMap = useMemo(() => {
+    const map = new Map<string, UnifiedVpnInbound>();
+    for (const ib of vpnInbounds) map.set(`${ib.kind}:${ib.id}`, ib);
+    return map;
+  }, [vpnInbounds]);
 
   const sorted = useMemo(() => sortHosts(hosts), [hosts]);
   const tableRef = useRef<HTMLDivElement>(null);
@@ -250,6 +263,18 @@ export default function HostList(props: HostListProps) {
         const visible = ids.slice(0, 1);
         const overflow = ids.slice(1);
         const chip = (id: number) => {
+          if (h.inboundKind) {
+            const vib = vpnInboundsMap.get(`${h.inboundKind}:${id}`);
+            const base = vib ? vib.remark || vib.name : `#${id}`;
+            const label = `${base} · ${t(kindLabelKey(h.inboundKind as VpnInboundKind))}`;
+            return (
+              <Tooltip key={id} title={label}>
+                <Tag color="purple" style={{ margin: 2 }}>
+                  {label}
+                </Tag>
+              </Tooltip>
+            );
+          }
           const ib = inboundsMap.get(id);
           const label = ib ? ib.remark || ib.tag || `#${id}` : `#${id}`;
           const proto = (ib?.protocol || '').toLowerCase();

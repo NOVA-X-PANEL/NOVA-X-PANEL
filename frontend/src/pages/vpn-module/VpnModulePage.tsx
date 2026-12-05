@@ -71,7 +71,7 @@ export interface VpnClientInfo {
   is_traffic_exceeded: boolean;
   owner_admin_id?: number;
   sub_id?: string;
-  /** Multi-inbound entitlement (OpenConnect status rows). */
+  /** Multi-inbound entitlement (module status rows). */
   inboundIds?: number[];
   speedLimit?: number;
 }
@@ -826,14 +826,12 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
                                   </Button>
                                   <Popconfirm
                                     title={t(`${ns}.deleteInboundConfirm`)}
-                                    disabled={row.isDefault}
                                     onConfirm={() => void handleInboundDelete(row)}
                                   >
                                     <Button
                                       size="small"
                                       danger
                                       icon={<DeleteOutlined />}
-                                      disabled={row.isDefault}
                                     >
                                       {t(`${ns}.deleteInbound`)}
                                     </Button>

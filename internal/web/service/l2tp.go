@@ -22,6 +22,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 // L2TP/IPsec module — a sibling of the OpenVPN module built on the stock
@@ -74,9 +75,10 @@ const (
 
 // Path overrides used by tests (same pattern as the OpenVPN module).
 var (
-	l2tpChapSecretsOverride string
-	l2tpSpoolBaseOverride   string
-	l2tpSysNetDir           = "/sys/class/net"
+	l2tpChapSecretsOverride  string
+	l2tpIPSecSecretsOverride string
+	l2tpSpoolBaseOverride    string
+	l2tpSysNetDir            = "/sys/class/net"
 )
 
 func getL2TPChapSecretsPath() string {
@@ -84,6 +86,13 @@ func getL2TPChapSecretsPath() string {
 		return l2tpChapSecretsOverride
 	}
 	return l2tpChapSecretsPath
+}
+
+func getL2TPIPSecSecretsPath() string {
+	if l2tpIPSecSecretsOverride != "" {
+		return l2tpIPSecSecretsOverride
+	}
+	return l2tpIPSecSecretsPath
 }
 
 func getL2TPSpoolBase() string {
@@ -130,11 +139,16 @@ func (st L2TPSettings) remoteHost() string {
 
 // L2TPSubEndpoint returns the public server + PSK the subscription page
 // shows for the L2TP / IKEv2 blocks. The PSK is the effective one: the
-// l2tp inbound's own PSK, falling back to the module setting.
+// l2tp inbound's own PSK, falling back to the module setting. A Host
+// attached to the L2TP inbound overrides the server address.
 func L2TPSubEndpoint() (host string, psk string) {
 	st := loadL2TPSettings()
 	_, l2tpInbound := loadIPSecInbounds()
-	return st.remoteHost(), effectiveL2TPPSK(l2tpInbound)
+	host = st.remoteHost()
+	if addr, _, _, ok := VpnInboundHostOverride(l2tpInbound); ok {
+		host = addr
+	}
+	return host, effectiveL2TPPSK(l2tpInbound)
 }
 
 // l2tpCred is one credential pair for the file renderers.
@@ -432,6 +446,16 @@ func parseL2TPFinalRecord(data []byte) (*l2tpFinalRecord, error) {
 	return &rec, nil
 }
 
+// L2TPClientInfoExt is the status client row: the shared VPNClientInfo
+// shape plus the multi-inbound entitlement (IKEv2 + L2TP ids in one
+// list), mirroring OpenConnectClientInfoExt. Without it the module
+// page's edit form cannot display a client's current entitlement and
+// its picker always opens empty.
+type L2TPClientInfoExt struct {
+	VPNClientInfo
+	InboundIds []int `json:"inboundIds"`
+}
+
 // L2TPStatus mirrors OpenVPNStatus's JSON shape for the module page.
 type L2TPStatus struct {
 	Installed        bool                  `json:"installed"`
@@ -449,7 +473,7 @@ type L2TPStatus struct {
 	TotalUpStr       string                `json:"total_up_str"`
 	TotalDownStr     string                `json:"total_down_str"`
 	ConnectedClients []L2TPConnectedClient `json:"connected_clients"`
-	Clients          []L2TPClientInfo      `json:"clients"`
+	Clients          []L2TPClientInfoExt   `json:"clients"`
 	AdminStats       []OpenVPNAdminUsage   `json:"admin_stats"`
 }
 
@@ -577,21 +601,35 @@ func (s *L2TPService) SyncSecrets() error {
 	if err := os.MkdirAll(filepath.Dir(chapPath), 0755); err != nil {
 		return err
 	}
-	tmp := chapPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(RenderChapSecrets(chapCreds)), 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, chapPath); err != nil {
-		return err
+	if err := writeModuleConfigFile(chapPath, []byte(RenderChapSecrets(chapCreds)), 0600); err != nil {
+		return fmt.Errorf("write chap-secrets: %w", err)
 	}
 
+	// ipsec.secrets carries the L2TP PSK and every IKEv2 EAP credential:
+	// if this write (or the strongSwan reload) fails, authentication
+	// cannot work, so the failure MUST surface to the caller — an earlier
+	// version of this code swallowed it and the API reported success
+	// while strongSwan kept running with stale (or no) secrets.
+	secretsPath := getL2TPIPSecSecretsPath()
+	if err := os.MkdirAll(filepath.Dir(secretsPath), 0755); err != nil {
+		return err
+	}
 	secrets := RenderIPSecSecretsMulti(effectiveL2TPPSK(l2tpInbound), eapUsers)
-	tmpSec := l2tpIPSecSecretsPath + ".tmp"
-	if err := os.WriteFile(tmpSec, []byte(secrets), 0600); err == nil {
-		_ = os.Rename(tmpSec, l2tpIPSecSecretsPath)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = execModulePrivileged(ctx, "ipsec", "rereadsecrets")
+	if err := writeModuleConfigFile(secretsPath, []byte(secrets), 0600); err != nil {
+		return fmt.Errorf("write ipsec.secrets: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if out, err := execModulePrivileged(ctx, "ipsec", "rereadsecrets"); err != nil {
+		if _, lookErr := exec.LookPath("ipsec"); lookErr != nil {
+			// strongSwan is not installed on this host yet: the files
+			// are rendered and will be picked up when the stack is
+			// installed, so a failed reload is not an error — but it
+			// must not pass unnoticed either.
+			logger.Warningf("l2tp: ipsec.secrets written but strongSwan is not installed, skipping rereadsecrets: %v", err)
+			return nil
+		}
+		return fmt.Errorf("reload ipsec.secrets (rereadsecrets): %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -626,7 +664,7 @@ func (s *L2TPService) GetStatus(scopes ...L2TPAccessScope) (*L2TPStatus, error) 
 		RemoteHost:       st.RemoteHost,
 		PSK:              st.PSK,
 		ConnectedClients: []L2TPConnectedClient{},
-		Clients:          []L2TPClientInfo{},
+		Clients:          []L2TPClientInfoExt{},
 		AdminStats:       []OpenVPNAdminUsage{},
 	}
 	if status.Installed {
@@ -682,10 +720,14 @@ func (s *L2TPService) GetStatus(scopes ...L2TPAccessScope) (*L2TPStatus, error) 
 		info := moduleClientInfo(u.Name, u.Password, u.Enable, u.TotalGB, u.ExpiryTime, u.LimitIP,
 			u.Up, u.Down, u.CreatedAt, u.OwnerAdminId, adminNames[u.OwnerAdminId], u.SubId,
 			ovpnSvc.BuildClientSubUrl(u.SubId), onlineIPs, nowMs)
-		if rows, ok := liveByName[strings.ToLower(u.Name)]; ok && len(rows) > 0 && rows[0].ConnectedAt > 0 {
-			info.Since = time.Unix(rows[0].ConnectedAt, 0).Format("2006-01-02 15:04:05")
+		ext := L2TPClientInfoExt{VPNClientInfo: info, InboundIds: model.ParseInboundIds(u.InboundIds)}
+		if ext.InboundIds == nil {
+			ext.InboundIds = []int{}
 		}
-		status.Clients = append(status.Clients, info)
+		if rows, ok := liveByName[strings.ToLower(u.Name)]; ok && len(rows) > 0 && rows[0].ConnectedAt > 0 {
+			ext.Since = time.Unix(rows[0].ConnectedAt, 0).Format("2006-01-02 15:04:05")
+		}
+		status.Clients = append(status.Clients, ext)
 
 		agg, ok := adminAgg[u.OwnerAdminId]
 		if !ok {
@@ -825,6 +867,8 @@ func (s *L2TPService) addClientInternal(name string, password string, totalGB in
 	if err := db.Create(user).Error; err != nil {
 		return err
 	}
+	// Fresh user: baseline the entitled set at zero.
+	initVpnUserBaselines(vpnBaselineUserIPsec, "", user.Name, user.InboundIds)
 	return s.SyncSecrets()
 }
 
@@ -924,7 +968,11 @@ func (s *L2TPService) GenerateMobileConfig(user *model.L2TPUser) (string, error)
 	if psk == "" {
 		return "", errors.New("L2TP PSK is not configured")
 	}
-	return GenerateMobileConfig(st.remoteHost(), user.Name, user.Password, psk), nil
+	server := st.remoteHost()
+	if addr, _, _, ok := VpnInboundHostOverride(l2tpInbound); ok {
+		server = addr
+	}
+	return GenerateMobileConfig(server, user.Name, user.Password, psk), nil
 }
 
 // readIfaceCounters reads rx/tx bytes for one network interface.
@@ -1145,8 +1193,15 @@ func (s *L2TPService) KillClient(name string) error {
 // disabled/expired/over-quota/combined-blocked users), then killing live
 // sessions of ineligible users and enforcing per-user session caps.
 func (s *L2TPService) SyncTrafficAndEnforceLimits() {
-	_ = s.SyncAccounting()
-	_ = s.SyncSecrets()
+	if err := s.SyncAccounting(); err != nil {
+		logger.Errorf("l2tp: traffic accounting sync failed: %v", err)
+	}
+	if err := s.SyncSecrets(); err != nil {
+		// The job has no API caller to report to, so the log is the
+		// surface: a failed secrets sync means strongSwan/pppd keep
+		// authenticating against stale files and must be visible.
+		logger.Errorf("l2tp: secrets sync failed: %v", err)
+	}
 
 	db := database.GetDB()
 	if db == nil {
@@ -1304,24 +1359,34 @@ func (s *L2TPService) SaveSettings(remoteHost string, psk string, subnet string,
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
-	_ = moduleSettingSet("l2tp_remote_host", strings.TrimSpace(remoteHost))
+	if err := moduleSettingSet("l2tp_remote_host", strings.TrimSpace(remoteHost)); err != nil {
+		return fmt.Errorf("save remote host: %w", err)
+	}
 	if psk = strings.TrimSpace(psk); psk != "" {
 		if !validL2TPSecret(psk) {
 			return errors.New("PSK must not contain spaces, quotes or backslashes")
 		}
-		_ = moduleSettingSet("l2tp_psk", psk)
+		if err := moduleSettingSet("l2tp_psk", psk); err != nil {
+			return fmt.Errorf("save PSK: %w", err)
+		}
 	}
 	if subnet = strings.TrimSpace(subnet); subnet != "" {
 		if _, _, _, err := subnetPool(subnet); err != nil {
 			return err
 		}
-		_ = moduleSettingSet("l2tp_subnet", subnet)
+		if err := moduleSettingSet("l2tp_subnet", subnet); err != nil {
+			return fmt.Errorf("save subnet: %w", err)
+		}
 	}
 	if dns1 = strings.TrimSpace(dns1); dns1 != "" {
-		_ = moduleSettingSet("l2tp_dns1", dns1)
+		if err := moduleSettingSet("l2tp_dns1", dns1); err != nil {
+			return fmt.Errorf("save DNS1: %w", err)
+		}
 	}
 	if dns2 = strings.TrimSpace(dns2); dns2 != "" {
-		_ = moduleSettingSet("l2tp_dns2", dns2)
+		if err := moduleSettingSet("l2tp_dns2", dns2); err != nil {
+			return fmt.Errorf("save DNS2: %w", err)
+		}
 	}
 
 	if s.isInstalled() {
@@ -1372,7 +1437,9 @@ func (s *L2TPService) AutoInstallL2TP() error {
 	defer s.lock.Unlock()
 
 	if loadL2TPSettings().PSK == "" {
-		_ = moduleSettingSet("l2tp_psk", RandomOpenVPNSubId()+RandomOpenVPNSubId())
+		if err := moduleSettingSet("l2tp_psk", RandomOpenVPNSubId()+RandomOpenVPNSubId()); err != nil {
+			return fmt.Errorf("failed to generate and persist the L2TP PSK: %w", err)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

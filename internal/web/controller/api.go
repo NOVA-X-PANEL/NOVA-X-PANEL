@@ -209,6 +209,15 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	inbounds := api.Group("/inbounds")
 	a.inboundController = NewInboundController(inbounds)
 
+	// Unified inbound list (Xray + standalone VPN module registry rows in
+	// one list, kind-tagged) for the Inbounds page. Read-only aggregation;
+	// writes still dispatch to the per-kind endpoints.
+	unifiedInbounds := NewUnifiedInboundController()
+	api.GET("/unified-inbounds", requireAnyPanelPermission(
+		panelPermissionRequirement{Section: "inbounds", Permission: "view"},
+		panelPermissionRequirement{Section: "inbounds", Permission: "viewSimple"},
+	), unifiedInbounds.list)
+
 	clients := api.Group("/clients")
 	NewClientController(clients)
 	NewGroupController(clients)

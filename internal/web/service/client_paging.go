@@ -37,6 +37,20 @@ type ClientSlim struct {
 	Traffic      *xray.ClientTraffic `json:"traffic,omitempty"`
 	CreatedAt    int64               `json:"createdAt" example:"1735000000000"`
 	UpdatedAt    int64               `json:"updatedAt" example:"1735100000000"`
+	// VpnAttachments lists the VPN module inbounds this client is
+	// entitled to (kind + registry id + remark), folded from the
+	// module user rows that share this client's identity.
+	VpnAttachments []ClientVpnAttachment `json:"vpnAttachments,omitempty"`
+	// ModuleOnly marks a row synthesized from VPN module users with
+	// no Xray ClientRecord behind it.
+	ModuleOnly bool `json:"moduleOnly,omitempty"`
+}
+
+// ClientVpnAttachment is one VPN inbound badge on a clients-list row.
+type ClientVpnAttachment struct {
+	Kind      string `json:"kind"`
+	InboundId int    `json:"inboundId"`
+	Remark    string `json:"remark"`
 }
 
 // ClientPageParams are the query params accepted by /panel/api/clients/list/paged.
@@ -437,6 +451,18 @@ func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *Settin
 		}
 	}
 
+	groups, err := s.listGroupNames()
+	if err != nil {
+		return nil, err
+	}
+
+	// Module-only customers (VPN module users with no Xray record)
+	// belong in this list too: when any are visible under the scope,
+	// the merged path folds them in as first-class rows.
+	if moduleRows, merr := visibleModuleUserRows(db, scope); merr == nil && len(moduleRows) > 0 {
+		return s.listPagedMerged(q, params, onlines, total, filtered, summary, groups, moduleRows, page, pageSize, expireDiffMs, trafficDiffBytes)
+	}
+
 	items := []ClientSlim{}
 	offset := (page - 1) * pageSize
 	if int64(offset) < filtered {
@@ -444,11 +470,6 @@ func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *Settin
 		if err != nil {
 			return nil, err
 		}
-	}
-
-	groups, err := s.listGroupNames()
-	if err != nil {
-		return nil, err
 	}
 
 	return &ClientPageResponse{

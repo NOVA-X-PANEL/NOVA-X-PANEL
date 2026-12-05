@@ -55,7 +55,7 @@ func (s *SubService) loadSubscriptionHosts(inbounds []*model.Inbound) error {
 	}
 	for lo := 0; lo < len(ids); lo += 400 {
 		var rows []*model.Host
-		if err := database.GetDB().Where("inbound_id IN ?", ids[lo:min(lo+400, len(ids))]).Order("inbound_id ASC, sort_order ASC, id ASC").Find(&rows).Error; err != nil {
+		if err := database.GetDB().Where("inbound_id IN ? AND "+model.HostXrayKindCondition, ids[lo:min(lo+400, len(ids))]).Order("inbound_id ASC, sort_order ASC, id ASC").Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, row := range rows {

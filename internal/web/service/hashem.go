@@ -1628,7 +1628,7 @@ func (s *HashemService) AutoCreateMatchingInbounds(portsStr string, iranIP strin
 				}
 
 				var templateHost model.Host
-				if err := database.GetDB().Where("inbound_id = ?", templateInbound.Id).First(&templateHost).Error; err == nil && templateHost.Id > 0 {
+				if err := database.GetDB().Where("inbound_id = ? AND "+model.HostXrayKindCondition, templateInbound.Id).First(&templateHost).Error; err == nil && templateHost.Id > 0 {
 					newHost := templateHost
 					newHost.Id = 0
 					newHost.InboundId = addedInbound.Id

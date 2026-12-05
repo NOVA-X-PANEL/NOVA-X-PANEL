@@ -165,6 +165,40 @@ func execModuleBash(ctx context.Context, script string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+// writeModuleConfigFile persists a daemon config file (secrets, hooks,
+// per-user configs) for the standalone VPN modules.
+//
+// It first tries the atomic route — write "<path>.tmp", then rename over
+// the target — so a crash can never leave a torn file. That route fails
+// outright in the panel's systemd sandbox (ProtectSystem=full): the
+// ReadWritePaths whitelist names the target FILES (e.g. /etc/ipsec.secrets)
+// but not their .tmp siblings in the same read-only directory, so creating
+// the sibling is refused even though the target itself is writable. When
+// the atomic route fails for that reason, fall back to a direct write of
+// the target — the file the sandbox actually whitelists. If both routes
+// fail, the caller gets the direct-write error (with the atomic error
+// wrapped in for diagnosis): a config sync must never fail silently,
+// because the daemons authenticate against these files.
+func writeModuleConfigFile(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err == nil {
+		if err := os.Rename(tmp, path); err == nil {
+			return nil
+		} else {
+			_ = os.Remove(tmp)
+			if derr := os.WriteFile(path, data, perm); derr != nil {
+				return fmt.Errorf("atomic rename failed (%v) and direct write failed: %w", err, derr)
+			}
+			return nil
+		}
+	} else {
+		if derr := os.WriteFile(path, data, perm); derr != nil {
+			return fmt.Errorf("temp write failed (%v) and direct write failed: %w", err, derr)
+		}
+		return nil
+	}
+}
+
 // moduleSettingGet / moduleSettingSet read and write the panel's key/value
 // settings table. They are thin exported-for-the-package wrappers over the
 // same storage the OpenVPN module uses (getOpenVPNSetting/setOpenVPNSetting)

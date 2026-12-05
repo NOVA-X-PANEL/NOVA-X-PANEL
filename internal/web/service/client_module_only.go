@@ -1,0 +1,799 @@
+package service
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+
+	"gorm.io/gorm"
+)
+
+// Module-only clients: customers that exist purely as VPN module rows
+// (created from a module page, or detached from any Xray record). The
+// Clients section is the panel's single registry, so these users are
+// folded into the clients list and the record-addressed client actions
+// (get / update / delete / bulk enable / bulk delete) fall back to the
+// module rows when no Xray ClientRecord carries the identity.
+//
+// Identity resolution is the subscription layer's folding rule, shared
+// with the attach/cascade code (moduleRowsForIdentity): a module row
+// belongs to the identity when its sub_id matches, or its name/email
+// matches the identity's subId, email or email-derived module name.
+
+// moduleUserRow is one VPN module user row projected onto the fields
+// the clients registry needs, regardless of which module table it came
+// from. Kind is the module family ("openvpn" | "openconnect" |
+// "ipsec"); an ipsec row serves both the ikev2 and l2tp kinds.
+type moduleUserRow struct {
+	Kind         string
+	Name         string
+	Email        string
+	SubId        string
+	Password     string
+	Enable       bool
+	TotalGB      int64 // GB units, as the module tables store it
+	ExpiryTime   int64 // ms since epoch; 0 = never
+	LimitIP      int
+	Up           int64
+	Down         int64
+	OwnerAdminId int
+	InboundIds   string // stored entitlement JSON
+	SpeedLimit   int    // openconnect only
+	CreatedAt    int64
+	UpdatedAt    int64
+}
+
+func loadModuleUserRows(db *gorm.DB) ([]moduleUserRow, error) {
+	out := []moduleUserRow{}
+	var ovpn []model.OpenVPNUser
+	if err := db.Find(&ovpn).Error; err != nil {
+		return nil, err
+	}
+	for _, u := range ovpn {
+		// The Clients page is a unified surface: only INBOUND-scope
+		// OpenVPN users appear in it. Module-scope users belong to the
+		// legacy module section alone.
+		if u.EffectiveScope() != model.VpnScopeInbound {
+			continue
+		}
+		out = append(out, moduleUserRow{
+			Kind: "openvpn", Name: u.Name, Email: u.Email, SubId: u.SubId, Password: u.Password,
+			Enable: u.Enable, TotalGB: u.TotalGB, ExpiryTime: u.ExpiryTime, LimitIP: u.LimitIP,
+			Up: u.Up, Down: u.Down, OwnerAdminId: u.OwnerAdminId, InboundIds: u.InboundIds,
+			CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		})
+	}
+	var oc []model.OpenConnectUser
+	if err := db.Find(&oc).Error; err != nil {
+		return nil, err
+	}
+	for _, u := range oc {
+		out = append(out, moduleUserRow{
+			Kind: "openconnect", Name: u.Name, Email: u.Email, SubId: u.SubId, Password: u.Password,
+			Enable: u.Enable, TotalGB: u.TotalGB, ExpiryTime: u.ExpiryTime, LimitIP: u.LimitIP,
+			Up: u.Up, Down: u.Down, OwnerAdminId: u.OwnerAdminId, InboundIds: u.InboundIds, SpeedLimit: u.SpeedLimit,
+			CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		})
+	}
+	var l2tp []model.L2TPUser
+	if err := db.Find(&l2tp).Error; err != nil {
+		return nil, err
+	}
+	for _, u := range l2tp {
+		out = append(out, moduleUserRow{
+			Kind: "ipsec", Name: u.Name, Email: u.Email, SubId: u.SubId, Password: u.Password,
+			Enable: u.Enable, TotalGB: u.TotalGB, ExpiryTime: u.ExpiryTime, LimitIP: u.LimitIP,
+			Up: u.Up, Down: u.Down, OwnerAdminId: u.OwnerAdminId, InboundIds: u.InboundIds,
+			CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+// moduleRowVisible mirrors the ClientRecord scope rules for a module
+// row: owner-scoped roles see only their own rows, and group- or
+// Xray-inbound-restricted roles see none (a module row carries neither
+// a group nor Xray inbound attachments it could be matched by).
+func moduleRowVisible(scope ClientAccessScope, ownerAdminId int) bool {
+	scope = normalizeClientAccessScope(scope)
+	switch scope.Mode {
+	case ClientAccessAll:
+	case ClientAccessOwn:
+		if ownerAdminId != scope.AdminID {
+			return false
+		}
+	default:
+		return false
+	}
+	if scope.RestrictGroups && !scope.AllowAllGroups {
+		return false
+	}
+	if scope.RestrictInbounds && !scope.AllowAllInbounds {
+		return false
+	}
+	return true
+}
+
+func visibleModuleUserRows(db *gorm.DB, scope ClientAccessScope) ([]moduleUserRow, error) {
+	rows, err := loadModuleUserRows(db)
+	if err != nil {
+		return nil, err
+	}
+	out := rows[:0]
+	for _, r := range rows {
+		if moduleRowVisible(scope, r.OwnerAdminId) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// moduleIdentity is a set of module rows folded into one customer.
+type moduleIdentity struct {
+	Users []moduleUserRow
+}
+
+// identityKeys returns every key under which a module row can be
+// matched to an identity: its sub_id, its name and its email.
+func (r moduleUserRow) identityKeys() []string {
+	keys := []string{}
+	if r.SubId != "" {
+		keys = append(keys, "sub:"+r.SubId)
+	}
+	if r.Name != "" {
+		keys = append(keys, "name:"+r.Name)
+	}
+	if r.Email != "" {
+		keys = append(keys, "email:"+r.Email)
+	}
+	return keys
+}
+
+// foldModuleIdentities groups module rows into customers using
+// union-find over the shared keys (sub_id / name / email), the same
+// folding the subscription layer applies.
+func foldModuleIdentities(rows []moduleUserRow) []moduleIdentity {
+	parent := make([]int, len(rows))
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(i int) int {
+		for parent[i] != i {
+			parent[i] = parent[parent[i]]
+			i = parent[i]
+		}
+		return i
+	}
+	owner := map[string]int{}
+	for i, r := range rows {
+		for _, k := range r.identityKeys() {
+			if j, seen := owner[k]; seen {
+				ri, rj := find(i), find(j)
+				if ri != rj {
+					parent[ri] = rj
+				}
+			} else {
+				owner[k] = i
+			}
+		}
+	}
+	groups := map[int][]moduleUserRow{}
+	order := []int{}
+	for i, r := range rows {
+		root := find(i)
+		if _, ok := groups[root]; !ok {
+			order = append(order, root)
+		}
+		groups[root] = append(groups[root], r)
+	}
+	out := make([]moduleIdentity, 0, len(order))
+	for _, root := range order {
+		out = append(out, moduleIdentity{Users: groups[root]})
+	}
+	return out
+}
+
+// Key is the row key the clients list addresses this identity by: the
+// first module username in kind order (openvpn, openconnect, ipsec) —
+// module usernames are unique per module and are what the admin
+// recognises. Resolution accepts the key as name, email or sub_id.
+func (id moduleIdentity) Key() string {
+	for _, kind := range []string{"openvpn", "openconnect", "ipsec"} {
+		for _, u := range id.Users {
+			if u.Kind == kind && u.Name != "" {
+				return u.Name
+			}
+		}
+	}
+	return ""
+}
+
+// SubId is the identity's shared subscription id (first non-empty).
+func (id moduleIdentity) SubId() string {
+	for _, u := range id.Users {
+		if u.SubId != "" {
+			return u.SubId
+		}
+	}
+	return ""
+}
+
+// matchesRecord reports whether this module identity is the same
+// customer as a ClientRecord, using the standing folding rule.
+func (id moduleIdentity) matchesRecord(subId, email string) bool {
+	derived := ModuleClientName(email, subId)
+	for _, u := range id.Users {
+		if subId != "" && u.SubId != "" && u.SubId == subId {
+			return true
+		}
+		for _, candidate := range []string{subId, email, derived} {
+			if candidate != "" && u.Name == candidate {
+				return true
+			}
+		}
+		for _, candidate := range []string{subId, email} {
+			if candidate != "" && u.Email == candidate {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolveModuleIdentity finds the module rows belonging to the
+// identity addressed by key (a clients-list row key: module username,
+// email or sub_id), or nil when the identity has no module rows.
+func resolveModuleIdentity(key string) []moduleUserRow {
+	ovpn, oc, l2tp := moduleRowsForIdentity(key, key)
+	out := []moduleUserRow{}
+	if ovpn != nil {
+		out = append(out, moduleUserRow{
+			Kind: "openvpn", Name: ovpn.Name, Email: ovpn.Email, SubId: ovpn.SubId, Password: ovpn.Password,
+			Enable: ovpn.Enable, TotalGB: ovpn.TotalGB, ExpiryTime: ovpn.ExpiryTime, LimitIP: ovpn.LimitIP,
+			Up: ovpn.Up, Down: ovpn.Down, OwnerAdminId: ovpn.OwnerAdminId, InboundIds: ovpn.InboundIds,
+			CreatedAt: ovpn.CreatedAt, UpdatedAt: ovpn.UpdatedAt,
+		})
+	}
+	if oc != nil {
+		out = append(out, moduleUserRow{
+			Kind: "openconnect", Name: oc.Name, Email: oc.Email, SubId: oc.SubId, Password: oc.Password,
+			Enable: oc.Enable, TotalGB: oc.TotalGB, ExpiryTime: oc.ExpiryTime, LimitIP: oc.LimitIP,
+			Up: oc.Up, Down: oc.Down, OwnerAdminId: oc.OwnerAdminId, InboundIds: oc.InboundIds, SpeedLimit: oc.SpeedLimit,
+			CreatedAt: oc.CreatedAt, UpdatedAt: oc.UpdatedAt,
+		})
+	}
+	if l2tp != nil {
+		out = append(out, moduleUserRow{
+			Kind: "ipsec", Name: l2tp.Name, Email: l2tp.Email, SubId: l2tp.SubId, Password: l2tp.Password,
+			Enable: l2tp.Enable, TotalGB: l2tp.TotalGB, ExpiryTime: l2tp.ExpiryTime, LimitIP: l2tp.LimitIP,
+			Up: l2tp.Up, Down: l2tp.Down, OwnerAdminId: l2tp.OwnerAdminId, InboundIds: l2tp.InboundIds,
+			CreatedAt: l2tp.CreatedAt, UpdatedAt: l2tp.UpdatedAt,
+		})
+	}
+	return out
+}
+
+// ModuleIdentityInScope reports whether the identity addressed by
+// key has module rows at all, and whether every one of them is
+// visible under the scope.
+func ModuleIdentityInScope(scope ClientAccessScope, key string) (exists bool, inScope bool) {
+	rows := resolveModuleIdentity(key)
+	if len(rows) == 0 {
+		return false, false
+	}
+	for _, r := range rows {
+		if !moduleRowVisible(scope, r.OwnerAdminId) {
+			return true, false
+		}
+	}
+	return true, true
+}
+
+// ModuleClientView is the synthesized client view for a module-only
+// identity, shaped for the record-addressed get/update flows.
+type ModuleClientView struct {
+	Key        string
+	SubId      string
+	Enable     bool
+	TotalGB    int64 // bytes, the ClientRecord unit
+	ExpiryTime int64
+	LimitIP    int
+	UsedBytes  int64
+	OwnerId    int
+}
+
+// GetModuleClientView builds the view for a module-only identity.
+func GetModuleClientView(key string) (*ModuleClientView, bool) {
+	rows := resolveModuleIdentity(key)
+	if len(rows) == 0 {
+		return nil, false
+	}
+	id := moduleIdentity{Users: rows}
+	v := &ModuleClientView{Key: id.Key(), SubId: id.SubId(), OwnerId: rows[0].OwnerAdminId}
+	if v.Key == "" {
+		v.Key = key
+	}
+	var earliestExpiry int64
+	for _, u := range rows {
+		if u.Enable {
+			v.Enable = true
+		}
+		if u.TotalGB > 0 {
+			if b := u.TotalGB * (1024 * 1024 * 1024); b > v.TotalGB {
+				v.TotalGB = b
+			}
+		}
+		if u.ExpiryTime > 0 && (earliestExpiry == 0 || u.ExpiryTime < earliestExpiry) {
+			earliestExpiry = u.ExpiryTime
+		}
+		if u.LimitIP > v.LimitIP {
+			v.LimitIP = u.LimitIP
+		}
+		v.UsedBytes += u.Up + u.Down
+	}
+	v.ExpiryTime = earliestExpiry
+	return v, true
+}
+
+// updateModuleRow applies plan/enable (and optionally a new password)
+// to one module row through its own module service, so daemon-side
+// state (ocpasswd, CCD, secrets files) stays in step with the row.
+func updateModuleRow(u moduleUserRow, password string, totalGB, expiryMs int64, limitIp int, enable bool) error {
+	switch u.Kind {
+	case "openvpn":
+		return NewOpenVPNService().UpdateClient(u.Name, password, totalGB, expiryMs, limitIp, enable)
+	case "openconnect":
+		return NewOpenConnectService().UpdateClientWithInbounds(u.Name, password, totalGB, expiryMs, limitIp, enable, u.InboundIds, u.SpeedLimit)
+	case "ipsec":
+		return NewL2TPService().UpdateClient(u.Name, password, totalGB, expiryMs, limitIp, enable)
+	}
+	return fmt.Errorf("unknown module kind %q", u.Kind)
+}
+
+// SetModuleIdentityEnable flips the enable flag on every module row of
+// an identity (the clients-page toggle for a module-only row). It
+// returns how many rows changed state.
+func (s *UnifiedClientService) SetModuleIdentityEnable(key string, enable bool) (int, error) {
+	rows := resolveModuleIdentity(key)
+	if len(rows) == 0 {
+		return 0, errors.New("client not found")
+	}
+	changed := 0
+	var errs []error
+	for _, u := range rows {
+		if u.Enable == enable {
+			continue
+		}
+		if err := updateModuleRow(u, "", u.TotalGB, u.ExpiryTime, u.LimitIP, enable); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", u.Kind, err))
+			continue
+		}
+		changed++
+	}
+	return changed, errors.Join(errs...)
+}
+
+// DeleteModuleIdentity removes every module row of an identity through
+// the cascade path. It reports whether any row existed.
+func (s *UnifiedClientService) DeleteModuleIdentity(key string) (bool, error) {
+	rows := resolveModuleIdentity(key)
+	if len(rows) == 0 {
+		return false, nil
+	}
+	subId := moduleIdentity{Users: rows}.SubId()
+	if err := s.DeleteClientVpnAttachments(subId, key); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// ResetModuleIdentityTraffic zeroes the usage counters on every
+// module row of an identity (the clients-page reset-traffic action
+// for a module-only row). It reports whether any row existed.
+func (s *UnifiedClientService) ResetModuleIdentityTraffic(key string) (bool, error) {
+	rows := resolveModuleIdentity(key)
+	if len(rows) == 0 {
+		return false, nil
+	}
+	db := database.GetDB()
+	var errs []error
+	for _, u := range rows {
+		var err error
+		switch u.Kind {
+		case "openvpn":
+			err = db.Model(&model.OpenVPNUser{}).Where("name = ?", u.Name).
+				Updates(map[string]any{"up": 0, "down": 0}).Error
+		case "openconnect":
+			err = db.Model(&model.OpenConnectUser{}).Where("name = ?", u.Name).
+				Updates(map[string]any{"up": 0, "down": 0}).Error
+		case "ipsec":
+			err = db.Model(&model.L2TPUser{}).Where("name = ?", u.Name).
+				Updates(map[string]any{"up": 0, "down": 0}).Error
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return true, errors.Join(errs...)
+}
+
+// UpdateModuleOnlyClient applies an edit-form submission to a
+// module-only identity: the attachment selection syncs first (kinds
+// represented in the payload), then the surviving rows receive the
+// submitted plan and enable flag through their module services, and an
+// explicit OpenVPN password is applied when submitted. There is no
+// Xray record to update — the module rows ARE the client.
+func (s *UnifiedClientService) UpdateModuleOnlyClient(key string, totalBytes, expiryMs int64, limitIp int, enable bool, sel *ClientVpnInboundSelection, creds *ClientVpnCredentials, ownerAdminId int) error {
+	rows := resolveModuleIdentity(key)
+	if len(rows) == 0 {
+		return errors.New("client not found")
+	}
+	id := moduleIdentity{Users: rows}
+	subId := id.SubId()
+	if subId == "" {
+		subId = key
+	}
+	if sel != nil {
+		if err := s.SyncClientVpnAttachments(subId, key, sel, creds, totalBytes, expiryMs, limitIp, ownerAdminId); err != nil {
+			return err
+		}
+	}
+	rows = resolveModuleIdentity(key)
+	totalGB := moduleGBFromBytes(totalBytes)
+	expiry := moduleExpiryFromClient(expiryMs)
+	var errs []error
+	for _, u := range rows {
+		password := ""
+		if u.Kind == "openvpn" {
+			if oc := creds.OpenVPNOrNil(); oc != nil && oc.Password != "" {
+				password = oc.Password
+			}
+		}
+		if u.TotalGB == totalGB && u.ExpiryTime == expiry && u.LimitIP == limitIp && u.Enable == enable && password == "" {
+			continue
+		}
+		if err := updateModuleRow(u, password, totalGB, expiry, limitIp, enable); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", u.Kind, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ---------------------------------------------------------------------------
+// Clients-list merge: fold module identities into the paged clients list.
+// ---------------------------------------------------------------------------
+
+// moduleIdentityBadges resolves an identity's VPN inbound badges
+// (kind + registry remark) from its module rows' entitlements.
+func moduleIdentityBadges(users []moduleUserRow, registry []model.VpnInbound) []ClientVpnAttachment {
+	byId := make(map[int]model.VpnInbound, len(registry))
+	for _, ib := range registry {
+		byId[ib.Id] = ib
+	}
+	seen := map[string]bool{}
+	out := []ClientVpnAttachment{}
+	add := func(kind string, ids []int) {
+		for _, id := range ids {
+			key := kind + ":" + fmt.Sprint(id)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			remark := ""
+			if ib, ok := byId[id]; ok {
+				remark = ib.Remark
+				if remark == "" {
+					remark = ib.Name
+				}
+			}
+			out = append(out, ClientVpnAttachment{Kind: kind, InboundId: id, Remark: remark})
+		}
+	}
+	for _, u := range users {
+		switch u.Kind {
+		case "openvpn":
+			add(model.VpnInboundKindOpenVPN, EntitledInboundIds(u.InboundIds, model.VpnInboundKindOpenVPN, registry))
+		case "openconnect":
+			add(model.VpnInboundKindOpenConnect, EntitledInboundIds(u.InboundIds, model.VpnInboundKindOpenConnect, registry))
+		case "ipsec":
+			add(model.VpnInboundKindIKEv2, EntitledInboundIds(u.InboundIds, model.VpnInboundKindIKEv2, registry))
+			add(model.VpnInboundKindL2TP, EntitledInboundIds(u.InboundIds, model.VpnInboundKindL2TP, registry))
+		}
+	}
+	return out
+}
+
+// syntheticClientRow builds the clients-list row for a module-only
+// identity. Plan fields fold the way the subscription layer folds
+// them: the largest positive quota wins, the earliest expiry wins.
+func syntheticClientRow(id moduleIdentity, registry []model.VpnInbound) ClientSlim {
+	row := ClientSlim{
+		Email:          id.Key(),
+		SubID:          id.SubId(),
+		InboundIds:     []int{},
+		ModuleOnly:     true,
+		VpnAttachments: moduleIdentityBadges(id.Users, registry),
+	}
+	var up, down int64
+	var earliestExpiry, minCreated, maxUpdated int64
+	for i, u := range id.Users {
+		if u.Enable {
+			row.Enable = true
+		}
+		if b := u.TotalGB * (1024 * 1024 * 1024); b > row.TotalGB {
+			row.TotalGB = b
+		}
+		if u.ExpiryTime > 0 && (earliestExpiry == 0 || u.ExpiryTime < earliestExpiry) {
+			earliestExpiry = u.ExpiryTime
+		}
+		if u.LimitIP > row.LimitIP {
+			row.LimitIP = u.LimitIP
+		}
+		if i == 0 || u.OwnerAdminId != 0 {
+			row.OwnerAdminId = int64(u.OwnerAdminId)
+		}
+		up += u.Up
+		down += u.Down
+		if u.CreatedAt > 0 && (minCreated == 0 || u.CreatedAt < minCreated) {
+			minCreated = u.CreatedAt
+		}
+		if u.UpdatedAt > maxUpdated {
+			maxUpdated = u.UpdatedAt
+		}
+	}
+	row.ExpiryTime = earliestExpiry
+	row.CreatedAt = minCreated
+	row.UpdatedAt = maxUpdated
+	row.Traffic = &xray.ClientTraffic{Email: row.Email, Up: up, Down: down}
+	return row
+}
+
+// moduleBucket classifies a synthesized row with the same expressions
+// the SQL summary uses (depleted / expiring / deactive / active).
+func moduleBucket(row ClientSlim, nowMs, expireDiffMs, trafficDiffBytes int64) string {
+	used := int64(0)
+	if row.Traffic != nil {
+		used = row.Traffic.Up + row.Traffic.Down
+	}
+	depleted := (row.TotalGB > 0 && used >= row.TotalGB) ||
+		(row.ExpiryTime > 0 && row.ExpiryTime <= nowMs)
+	if depleted {
+		return "depleted"
+	}
+	if !row.Enable {
+		return "deactive"
+	}
+	near := (row.ExpiryTime > 0 && row.ExpiryTime-nowMs < expireDiffMs) ||
+		(row.TotalGB > 0 && row.TotalGB-used < trafficDiffBytes)
+	if near {
+		return "expiring"
+	}
+	return "active"
+}
+
+// moduleRowMatchesFilters applies the clients-page filters to a
+// synthesized row in Go. Filters a module row cannot satisfy (group,
+// Xray protocol/inbound, telegram id, comment) exclude it, mirroring
+// how the SQL scope treats rows that cannot match.
+func moduleRowMatchesFilters(row ClientSlim, id moduleIdentity, params ClientPageParams, nowMs, expireDiffMs, trafficDiffBytes int64) bool {
+	if needle := strings.ToLower(strings.TrimSpace(params.Search)); needle != "" {
+		hay := []string{strings.ToLower(row.Email), strings.ToLower(row.SubID)}
+		for _, u := range id.Users {
+			hay = append(hay, strings.ToLower(u.Name), strings.ToLower(u.Email))
+		}
+		found := false
+		for _, h := range hay {
+			if h != "" && strings.Contains(h, needle) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	if params.Filter != "" {
+		bucket := moduleBucket(row, nowMs, expireDiffMs, trafficDiffBytes)
+		matched := false
+		for _, f := range strings.Split(params.Filter, ",") {
+			if strings.TrimSpace(f) == bucket {
+				matched = true
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if strings.TrimSpace(params.Group) != "" || strings.TrimSpace(params.Protocol) != "" || strings.TrimSpace(params.Inbound) != "" {
+		return false
+	}
+	if params.ExpiryFrom > 0 || params.ExpiryTo > 0 {
+		if row.ExpiryTime <= 0 {
+			return false
+		}
+		if params.ExpiryFrom > 0 && row.ExpiryTime < params.ExpiryFrom {
+			return false
+		}
+		if params.ExpiryTo > 0 && row.ExpiryTime > params.ExpiryTo {
+			return false
+		}
+	}
+	used := int64(0)
+	if row.Traffic != nil {
+		used = row.Traffic.Up + row.Traffic.Down
+	}
+	if params.UsageFrom > 0 && used < params.UsageFrom {
+		return false
+	}
+	if params.UsageTo > 0 && used > params.UsageTo {
+		return false
+	}
+	if params.AutoRenew == "on" {
+		return false
+	}
+	if params.HasTgID == "yes" || params.HasComment == "yes" {
+		return false
+	}
+	return true
+}
+
+// listPagedMerged is ListPaged's path when visible module users
+// exist: the full filtered record set is loaded, module identities are
+// folded onto matching records (badges only) or appended as synthetic
+// rows, and the merged set is sorted and paged in Go. The summary —
+// computed over the whole visible set, like the SQL path — gains the
+// module-only identities so the header counters count every client.
+func (s *ClientService) listPagedMerged(q clientQuery, params ClientPageParams, onlines []string, total, filtered int64, summary ClientsSummary, groups []string, moduleRows []moduleUserRow, page, pageSize int, expireDiffMs, trafficDiffBytes int64) (*ClientPageResponse, error) {
+	records := []ClientSlim{}
+	if filtered > 0 {
+		var err error
+		records, err = q.pageRows(params, onlines, 0, int(filtered))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	registry, _ := (&VpnInboundService{}).ListInboundsScoped("", model.VpnScopeInbound)
+	identities := foldModuleIdentities(moduleRows)
+	nowMs := time.Now().UnixMilli()
+
+	consumed := make([]bool, len(identities))
+	for i := range records {
+		for j, id := range identities {
+			if consumed[j] || !id.matchesRecord(records[i].SubID, records[i].Email) {
+				continue
+			}
+			consumed[j] = true
+			records[i].VpnAttachments = append(records[i].VpnAttachments, moduleIdentityBadges(id.Users, registry)...)
+		}
+	}
+
+	syntheticAll := []ClientSlim{}
+	syntheticFiltered := []ClientSlim{}
+	for j, id := range identities {
+		if consumed[j] {
+			continue
+		}
+		row := syntheticClientRow(id, registry)
+		syntheticAll = append(syntheticAll, row)
+
+		// The summary covers the whole visible set (unfiltered), like
+		// the SQL path.
+		switch moduleBucket(row, nowMs, expireDiffMs, trafficDiffBytes) {
+		case "active":
+			summary.Active++
+		case "depleted":
+			summary.DepletedCount++
+			if len(summary.Depleted) < clientSummaryEmailCap {
+				summary.Depleted = append(summary.Depleted, row.Email)
+			}
+		case "expiring":
+			summary.ExpiringCount++
+			if len(summary.Expiring) < clientSummaryEmailCap {
+				summary.Expiring = append(summary.Expiring, row.Email)
+			}
+		case "deactive":
+			summary.DeactiveCount++
+			if len(summary.Deactive) < clientSummaryEmailCap {
+				summary.Deactive = append(summary.Deactive, row.Email)
+			}
+		}
+
+		if moduleRowMatchesFilters(row, id, params, nowMs, expireDiffMs, trafficDiffBytes) {
+			syntheticFiltered = append(syntheticFiltered, row)
+		}
+	}
+	summary.Total += len(syntheticAll)
+
+	merged := make([]ClientSlim, 0, len(records)+len(syntheticFiltered))
+	merged = append(merged, records...)
+	if params.Sort != "" {
+		merged = append(merged, syntheticFiltered...)
+		sortMergedClients(merged, params)
+	} else {
+		sort.SliceStable(syntheticFiltered, func(a, b int) bool {
+			if syntheticFiltered[a].CreatedAt != syntheticFiltered[b].CreatedAt {
+				return syntheticFiltered[a].CreatedAt < syntheticFiltered[b].CreatedAt
+			}
+			return syntheticFiltered[a].Email < syntheticFiltered[b].Email
+		})
+		merged = append(merged, syntheticFiltered...)
+	}
+
+	mergedFiltered := int64(len(merged))
+	items := []ClientSlim{}
+	offset := (page - 1) * pageSize
+	if offset < len(merged) {
+		end := offset + pageSize
+		if end > len(merged) {
+			end = len(merged)
+		}
+		items = merged[offset:end]
+	}
+
+	return &ClientPageResponse{
+		Items:    items,
+		Total:    int(total) + len(syntheticAll),
+		Filtered: int(mergedFiltered),
+		Page:     page,
+		PageSize: pageSize,
+		Summary:  summary,
+		Groups:   groups,
+	}, nil
+}
+
+// sortMergedClients orders the merged list for an explicit sort key,
+// mirroring the SQL ordering closely enough for a mixed list (the
+// never-expires sentinel sorts last ascending, first descending).
+func sortMergedClients(rows []ClientSlim, params ClientPageParams) {
+	desc := strings.EqualFold(params.Order, "desc")
+	used := func(r ClientSlim) int64 {
+		if r.Traffic == nil {
+			return 0
+		}
+		return r.Traffic.Up + r.Traffic.Down
+	}
+	less := func(a, b ClientSlim) bool { return false }
+	switch params.Sort {
+	case "email":
+		less = func(a, b ClientSlim) bool { return strings.ToLower(a.Email) < strings.ToLower(b.Email) }
+	case "enable":
+		less = func(a, b ClientSlim) bool { return !a.Enable && b.Enable }
+	case "traffic":
+		less = func(a, b ClientSlim) bool { return used(a) < used(b) }
+	case "expiryTime":
+		less = func(a, b ClientSlim) bool {
+			ea, eb := a.ExpiryTime, b.ExpiryTime
+			if ea == 0 {
+				ea = int64(1) << 62
+			}
+			if eb == 0 {
+				eb = int64(1) << 62
+			}
+			return ea < eb
+		}
+	case "createdAt":
+		less = func(a, b ClientSlim) bool { return a.CreatedAt < b.CreatedAt }
+	case "updatedAt":
+		less = func(a, b ClientSlim) bool { return a.UpdatedAt < b.UpdatedAt }
+	case "inboundIds":
+		less = func(a, b ClientSlim) bool {
+			return len(a.InboundIds)+len(a.VpnAttachments) < len(b.InboundIds)+len(b.VpnAttachments)
+		}
+	default:
+		return
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if desc {
+			return less(rows[j], rows[i])
+		}
+		return less(rows[i], rows[j])
+	})
+}

@@ -129,6 +129,17 @@ func (s *SharedQuotaService) EnforceCombinedQuotas() {
 	_ = db.Find(&ovpnUsers).Error
 	_ = db.Find(&ocUsers).Error
 	_ = db.Find(&l2tpUsers).Error
+	// Combined quotas are a unified-surface feature: only INBOUND-scope
+	// OpenVPN rows take part. Module-scope users keep their individual
+	// per-module limits (enforced by the OpenVPN traffic job) and are
+	// never combined-blocked from here.
+	filtered := ovpnUsers[:0]
+	for _, u := range ovpnUsers {
+		if u.EffectiveScope() == model.VpnScopeInbound {
+			filtered = append(filtered, u)
+		}
+	}
+	ovpnUsers = filtered
 	for _, u := range ovpnUsers {
 		if u.SubId != "" {
 			subIds[u.SubId] = true

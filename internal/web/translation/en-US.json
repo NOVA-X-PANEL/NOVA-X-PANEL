@@ -122,7 +122,6 @@
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
     "combinedPlan": "Combined plan — traffic is shared across all protocols",
     "allInOneProfile": "All-in-One Profile",
-    "profilesByServer": "Profiles by Server",
     "ikev2AppleProfile": "IKEv2 — Apple Profile",
     "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
     "ikev2WindowsScript": "IKEv2 — Windows Setup Script",
@@ -155,9 +154,7 @@
     "brandTagline": "Fast • Secure • Free",
     "hashem": "NOVA-TUNNEL",
     "telegramShop": "Telegram Shop",
-    "openvpn": "OpenVPN",
-    "openconnect": "OpenConnect",
-    "l2tp": "L2TP / IPsec"
+    "openvpn": "OpenVPN"
   },
   "pages": {
     "login": {
@@ -351,7 +348,8 @@
       "telegramChannelBtn": "Join Channel",
       "donateTitle": "Support NOVA-X Project",
       "donateDesc": "Support the development and maintenance of NOVA-X Panel via Reymit donation.",
-      "donateBtn": "Donate (Reymit)"
+      "donateBtn": "Donate (Reymit)",
+      "logLines": "Log lines"
     },
     "inbounds": {
       "totalDownUp": "Total Sent/Received",
@@ -792,7 +790,36 @@
         "autoSystemDnsToGateway": "System DNS to gateway",
         "autoSystemDnsToGatewayTooltip": "Linux only: points systemd-resolved at the TUN gateway so system lookups go through Xray. Needs a gateway, and the TUN does not start if this fails.",
         "autoSystemWfpBlockLeak": "Block leaks (WFP)",
-        "autoSystemWfpBlockLeakTooltip": "Windows only, with Auto system routes: dns keeps DNS inside the TUN (needs DNS servers), misconfigtun blocks an IP version that no route sends into the TUN."
+        "autoSystemWfpBlockLeakTooltip": "Windows only, with Auto system routes: dns keeps DNS inside the TUN (needs DNS servers), misconfigtun blocks an IP version that no route sends into the TUN.",
+        "echConfigList": "ECH config list",
+        "echConfigListHint": "Paste a base64 ECHConfigList, or build a dynamic one with the helper below.",
+        "echDynamicPlaceholder": "cloudflare-ech.com+https://dns.alidns.com/dns-query",
+        "echCdnWarningTitle": "ECH behind a CDN",
+        "echCdnWarningBody": "If this host is served through a CDN, the CDN terminates TLS and negotiates ECH itself, so this ECH config is ignored for CDN traffic. Use it only for hosts clients connect to directly.",
+        "echDynamicTitle": "Dynamic ECH",
+        "echDynamicIntro": "Build a dynamic ECH config from a public name plus a DNS-over-HTTPS resolver. Xray fetches the ECH keys from DNS and refreshes them automatically, so the config keeps working as keys rotate.",
+        "echExistingNotDynamic": "The current value is a static ECH config, not a dynamic one. Applying the helper will replace it.",
+        "echPresetLabel": "Preset",
+        "echPresetAdvanced": "Advanced (custom name / resolver)",
+        "echPresetOtherDomains": "Other domains",
+        "echDomainAuto": "Automatic (from SNI)",
+        "echDynamicDomain": "Public name (outer SNI)",
+        "echDynamicDoh": "DoH resolver",
+        "echDynamicCustom": "Custom resolver",
+        "echDynamicUnsupportedScheme": "Only https:// DoH URLs (or udp:// plain DNS endpoints) are supported.",
+        "echMainlandAdvisory": "Pick a resolver that is reachable from your clients’ networks — some public DoH resolvers are blocked or unreliable in certain regions.",
+        "echDynamicInvalid": "The current selection does not produce a valid dynamic ECH value.",
+        "echDynamicApply": "Apply",
+        "echDynamicOverwriteTitle": "Replace the current ECH config?",
+        "echDynamicOverwriteBody": "The field already has a value. Applying will replace it with:",
+        "echDynamicOverwriteConfirm": "Replace",
+        "echRecommended": "Recommended",
+        "echDohGroup": {
+          "china": "China",
+          "global": "Global",
+          "europe": "Europe",
+          "udp": "UDP"
+        }
       },
       "info": {
         "mode": "Mode",
@@ -811,7 +838,68 @@
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Peer {n} config"
       },
-      "sniffingDestOverride": "Destination override"
+      "sniffingDestOverride": "Destination override",
+      "unified": {
+        "addTitle": "Add inbound",
+        "pickKind": "Choose the protocol type for the new inbound.",
+        "kindXray": "Xray",
+        "kindOpenvpn": "OpenVPN",
+        "kindOpenconnect": "OpenConnect (Cisco)",
+        "kindIkev2": "IKEv2",
+        "kindL2tp": "L2TP/IPsec",
+        "descXray": "VLESS, VMess, Trojan, Shadowsocks, WireGuard and the other Xray protocols.",
+        "descOpenvpn": "OpenVPN server (TCP/UDP) with certificate or password sign-in.",
+        "descOpenconnect": "Cisco AnyConnect / OpenConnect server (ocserv).",
+        "descIkev2": "IKEv2/IPsec with EAP sign-in on the shared strongSwan stack.",
+        "descL2tp": "Legacy L2TP/IPsec with a pre-shared key, on the shared strongSwan stack.",
+        "l2tpExists": "Already exists — at most one L2TP inbound per host.",
+        "createTitle": "New {{kind}} inbound",
+        "editTitle": "Edit {{kind}} inbound",
+        "name": "Inbound name (English, no spaces)",
+        "namePattern": "a-z, 0-9, - or _ (max 24)",
+        "port": "Port",
+        "proto": "Protocol",
+        "subnet": "Tunnel subnet",
+        "remoteHost": "Remote host (users connect to)",
+        "listenAddress": "Listen address",
+        "listenAuto": "Automatic (server IP)",
+        "listenCustom": "Custom",
+        "listenInvalid": "Enter a valid IP address or hostname (no scheme or port)",
+        "remotePort": "Remote port (0 = same as port)",
+        "authMode": "Sign-in mode",
+        "authUserpass": "Username + password",
+        "authCertpass": "Certificate + password",
+        "authCert": "Certificate only",
+        "tlsCrypt": "tls-crypt",
+        "extraDirectives": "Extra directives (dangerous ones such as script/management are rejected)",
+        "tcpPort": "TCP port",
+        "udpPort": "UDP (DTLS) port",
+        "dtls": "DTLS",
+        "ciscoClientCompat": "Cisco client compatibility",
+        "camouflageSecret": "Camouflage secret path",
+        "cookieTimeout": "Cookie / resume timeout (sec)",
+        "idleTimeout": "Idle timeout (sec)",
+        "dpd": "DPD (sec)",
+        "mobileDpd": "Mobile DPD (sec)",
+        "psk": "Pre-shared key (PSK)",
+        "dns1": "DNS 1",
+        "dns2": "DNS 2",
+        "enable": "Enabled",
+        "defaultBadge": "Default",
+        "manageClients": "Manage clients",
+        "deleteConfirm": "Delete this VPN inbound?",
+        "msgCreated": "Inbound created",
+        "msgUpdated": "Inbound updated",
+        "msgDeleted": "Inbound deleted",
+        "msgFailed": "Operation failed",
+        "cloneDesc": "Creates a copy of this inbound with a new name and port, with the same settings. Users entitled to the original also become entitled to the copy.",
+        "attachDesc": "Attaches existing users ({count} available) to this inbound — same username/password and shared traffic. Their other inbounds are not affected.",
+        "attachNoCandidates": "No users available to attach — everyone is already entitled to this inbound, or no users exist yet.",
+        "portInUse": "This port is already in use",
+        "defaultNotDeletable": "The default inbound of a kind cannot be deleted"
+      },
+      "bulkDelete": "Bulk delete",
+      "setSuccess": "Certificate applied successfully"
     },
     "clients": {
       "tabBasics": "Basics",
@@ -849,7 +937,8 @@
       "clearAllFilters": "Clear all",
       "filters": {
         "nodes": "Nodes",
-        "localPanel": "Local (this panel)"
+        "localPanel": "Local (this panel)",
+        "inbounds": "Inbounds"
       },
       "showingCount": "Showing {shown} of {total}",
       "sortOldest": "Oldest first",
@@ -1085,7 +1174,10 @@
       "defaultLimitsHint": "Applied automatically to every client created from now on. Set a value to 0 for no limit.",
       "defaultLimits": "Client Defaults",
       "renewIntervalDesc": "Adds the configured number of 24-hour days to the previous cutoff after expiry and resets the client's traffic. Keep independent traffic resets disabled unless an additional reset is intended.",
-      "renewWeeklyDesc": "Calendar renewal uses midnight in the panel timezone and also resets the client's traffic. Keep independent traffic resets disabled unless an additional reset is intended."
+      "renewWeeklyDesc": "Calendar renewal uses midnight in the panel timezone and also resets the client's traffic. Keep independent traffic resets disabled unless an additional reset is intended.",
+      "openvpnUsername": "OpenVPN username",
+      "openvpnPassword": "OpenVPN password",
+      "openvpnCredentialsRequired": "Enter the OpenVPN username and password for the selected OpenVPN inbound"
     },
     "groups": {
       "name": "Name",
@@ -1132,6 +1224,7 @@
       "addHost": "Add Host",
       "editHost": "Edit Host",
       "selectInbound": "Select an inbound",
+      "targetXray": "Xray inbound",
       "selectedCount": "{count} selected",
       "summary": {
         "total": "Total",
@@ -1156,6 +1249,7 @@
         "remark": "Remark",
         "serverDescription": "Description",
         "inbound": "Inbounds",
+        "targetKind": "Target",
         "address": "Address",
         "port": "Port",
         "endpoint": "Endpoint",
@@ -1183,7 +1277,9 @@
         "tags": "Tags",
         "nodeGuids": "Nodes",
         "excludeFromSubTypes": "Exclude from formats",
-        "inheritAddress": "Inherits"
+        "inheritAddress": "Inherits",
+        "randomCount": "Random address count",
+        "sniSharedRandom": "Shared random SNI"
       },
       "hints": {
         "address": "Leave blank to inherit the inbound's own address.",
@@ -1193,7 +1289,8 @@
         "serverDescription": "Optional note shown under the remark.",
         "allowInsecure": "Skip TLS certificate verification (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Single VLESS route value (0-65535) baked into the UUID, e.g. 443. Leave blank for none.",
-        "remark": "A plain label for this host. Shown as the config name only when the inbound has no remark of its own."
+        "remark": "A plain label for this host. Shown as the config name only when the inbound has no remark of its own.",
+        "mihomoX25519": "Use X25519 key exchange in subscription links generated for Mihomo clients."
       },
       "remarkVars": {
         "title": "Template Variables",
@@ -1244,7 +1341,8 @@
         "delete": "Host deleted successfully",
         "badTag": "Invalid tag",
         "badVlessRoute": "Enter a single number between 0 and 65535"
-      }
+      },
+      "dragToReorder": "Drag to reorder"
     },
     "nodes": {
       "addNode": "Add Node",
@@ -2502,7 +2600,8 @@
       "defaultOutboundDesc": "Traffic that does not match any routing rule uses this outbound (Xray uses the first outbound in the list).",
       "routingScript": "Routing Script",
       "routingScriptDesc": "Path to a .lua file defining HandleRoute, absolute or relative to the Xray bin folder. The script then picks every route and Xray ignores all routing rules, the panel's api rule included: send the api inbound to the api outbound or traffic stats and live client changes stop. Xray will not start if the file is missing or invalid.",
-      "routingScriptActive": "A routing script is set under {section}, so Xray ignores these rules."
+      "routingScriptActive": "A routing script is set under {section}, so Xray ignores these rules.",
+      "balancerLabel": "Balancer"
     },
     "sponsors": {
       "title": "Sponsors",
@@ -2596,7 +2695,11 @@
         "installSuccess": "NOVA Tunnel core installed successfully",
         "removeSuccess": "Tunnel successfully removed",
         "benchmarkSuccess": "Carrier benchmark completed successfully",
-        "autoPilotSuccess": "Carrier auto-pilot setting updated"
+        "autoPilotSuccess": "Carrier auto-pilot setting updated",
+        "addPortSuccess": "Port added successfully",
+        "editPortsSuccess": "Ports updated successfully",
+        "inboundCreated": "Inbound created",
+        "removePortSuccess": "Port removed successfully"
       },
       "tabOneLiner": "Iran Server One-Liner",
       "tabAdvanced": "Advanced Manual Setup",
@@ -2659,7 +2762,20 @@
         "tcp": "TCP / TCPO (Direct Single-Connection)",
         "tun": "TUN (L3 Network Interface Tunnel)"
       },
-      "inboundHostPlaceholder": "your iran domain"
+      "inboundHostPlaceholder": "your iran domain",
+      "activeMode": "Active mode",
+      "addPortAndGetCmd": "Add port & get command",
+      "addPortDesc": "Add a port to create the tunnel inbound",
+      "addPortModalTitle": "Add port",
+      "autoCreateInboundCheck": "Create the inbound automatically",
+      "invalidPortNumber": "Invalid port number",
+      "iranOneLinerInstruction": "Run this command on the Iran server",
+      "newPortNumber": "New port number",
+      "portAddedSuccessTitle": "Port added",
+      "removePortBtn": "Remove port",
+      "removePortConfirmDesc": "This port and its inbound will be removed.",
+      "removePortConfirmTitle": "Remove this port?",
+      "statusRunning": "Running"
     },
     "telegramShop": {
       "title": "Telegram Shop",
@@ -2899,6 +3015,11 @@
       "subLink": "Subscription link",
       "createError": "Failed to create the unified customer",
       "loadError": "Failed to load inbounds"
+    },
+    "setting": {
+      "toasts": {
+        "saveSuccess": "Settings saved successfully"
+      }
     }
   },
   "tgbot": {
@@ -3221,6 +3342,105 @@
     "apiTokenNameHint": "Give it a name you will recognise later.",
     "createdAt": "Created",
     "telegramShopAccess": "Telegram Shop access",
-    "telegramShopAccessHint": "Show or hide the Telegram Shop menu in the sidebar for this admin."
-  }
+    "telegramShopAccessHint": "Show or hide the Telegram Shop menu in the sidebar for this admin.",
+    "adminUnit": "Admin",
+    "createSuccess": "Admin created successfully",
+    "currentUsage": "Current usage",
+    "dataLimit": "Data limit",
+    "deleteSuccess": "Admin deleted successfully",
+    "editSuccess": "Admin updated successfully",
+    "exceededLimit": "Exceeded limit",
+    "lifetimeUsage": "Lifetime usage",
+    "modeCurrent": "Current",
+    "modeLifetime": "Lifetime",
+    "removeAllUsersFailed": "Failed to remove all users",
+    "removeAllUsersSuccess": "All users removed successfully",
+    "resetUsageFailed": "Failed to reset usage",
+    "resetUsageSuccess": "Usage reset successfully",
+    "topConsumer": "Top consumer",
+    "totalClients": "Total clients",
+    "totalCurrentUsed": "Total current usage",
+    "totalLifetimeUsed": "Total lifetime usage",
+    "usageAnalyticsDesc": "Traffic usage across admins",
+    "usageAnalyticsTitle": "Usage analytics"
+  },
+  "bulk": {
+    "applyTemplate": "Apply template",
+    "targets": "Targets"
+  },
+  "community": "Community",
+  "copyFail": "Copy failed",
+  "copyVariable": "Copy variable",
+  "coreEditor": {
+    "tagPicker": {
+      "addCustomTag": "Add custom tag",
+      "allMatchingAdded": "All matching tags are already added",
+      "apply": "Apply",
+      "chooseTag": "Choose a tag",
+      "customPlaceholder": "Custom tag…",
+      "customTag": "Custom tag",
+      "customValueActive": "Custom value is active",
+      "noMatches": "No matching tags",
+      "noProfileTags": "No profile tags",
+      "removeTag": "Remove tag",
+      "searchOrAdd": "Search or add",
+      "searchTags": "Search tags",
+      "selectedTags": "Selected tags",
+      "useSearchAsTag": "Use search text as a tag"
+    }
+  },
+  "disable": "Disable",
+  "donation": {
+    "starOnGitHub": "Star on GitHub"
+  },
+  "duplicate": "Duplicate",
+  "empty": "Empty",
+  "error": "Error",
+  "goal": {
+    "contribute": "Contribute",
+    "currentGoal": "Current goal",
+    "githubProgress": "GitHub progress",
+    "githubStarsUnit": "stars",
+    "of": "of",
+    "progress": "Progress",
+    "remaining": "Remaining"
+  },
+  "gridView": "Grid view",
+  "groups": "Groups",
+  "hostsDialog": {
+    "variables": {
+      "title": "Variables"
+    }
+  },
+  "itemsPerPage": "Items per page",
+  "language": {
+    "title": "Language"
+  },
+  "listView": "List view",
+  "next": "Next",
+  "pasarguard": "Pasarguard",
+  "platform": "Platform",
+  "previous": "Previous",
+  "select": "Select",
+  "setOwnerModal": {
+    "title": "Set owner"
+  },
+  "settings": {
+    "cores": {
+      "title": "Cores"
+    }
+  },
+  "sidebar": {
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar"
+  },
+  "support": "Support",
+  "supportUs": "Support us",
+  "templates": {
+    "nonSudoGroupsExistingWarning": "Some groups already exist and will be kept."
+  },
+  "tutorial": "Tutorial",
+  "view": "View",
+  "viewMode": "View mode",
+  "warning": "Warning"
 }

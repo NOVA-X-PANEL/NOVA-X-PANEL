@@ -253,8 +253,9 @@ export default function AppSidebar() {
       { key: '/nodes', icon: 'cluster', title: t('menu.nodes') },
       { key: '/nova-tunnel', icon: 'hashem', title: t('menu.hashem') },
       { key: '/openvpn', icon: 'openvpn', title: t('menu.openvpn') },
-      { key: '/openconnect', icon: 'openconnect', title: t('menu.openconnect') },
-      { key: '/l2tp', icon: 'l2tp', title: t('menu.l2tp') },
+      // OpenConnect / L2TP have no sidebar entries: their inbounds are
+      // managed from the unified Inbounds page (Ovira model). The routes
+      // themselves stay for deep links and per-module client management.
       { key: '/telegram-shop', icon: 'telegramShop', title: t('menu.telegramShop') },
       { key: '/admins', icon: 'admins', title: t('menu.admins') },
       { key: '/admin-roles', icon: 'roles', title: t('menu.adminRoles') },

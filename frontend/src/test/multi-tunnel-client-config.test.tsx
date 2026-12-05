@@ -190,6 +190,7 @@ describe('Multi-tunnel Client Modals', () => {
     {
       groupId: 'cdn',
       inboundIds: [201],
+      inboundKind: '',
       hosts: ['edge.example.com:443', 'edge2.example.com'],
       remark: 'CDN',
     },
@@ -241,9 +242,10 @@ describe('Multi-tunnel Client Modals', () => {
       inboundIds: [301],
     } as unknown as ClientRecord;
     const hosts: HostRecord[] = [
-      { groupId: 'clash', inboundIds: [301], hosts: ['clash.example.com:443'] },
+      { groupId: 'clash', inboundIds: [301], inboundKind: '', hosts: ['clash.example.com:443'] },
       {
         groupId: 'raw-only',
+        inboundKind: '',
         inboundIds: [301],
         hosts: ['raw.example.com:443'],
         excludeFromSubTypes: ['clash'],

@@ -36,6 +36,21 @@ export interface DBInboundRecord extends ProtocolFlags {
   nodeId?: number | null;
   settings: unknown;
   streamSettings: unknown;
+  /**
+   * Set when this row is a standalone VPN module registry entry
+   * (vpn_inbounds) merged into the unified list. `id` is the registry
+   * id (its own sequence, unrelated to Xray inbound ids); the kind is
+   * the discriminator for every VPN-specific render/action branch.
+   */
+  vpnKind?: import('@/api/queries/useUnifiedInbounds').VpnInboundKind;
+  vpnName?: string;
+  vpnProto?: string;
+  vpnSubnet?: string;
+  vpnRemoteHost?: string;
+  vpnRemotePort?: number;
+  vpnIsDefault?: boolean;
+  /** Entitled module-user count for VPN rows (from the unified payload). */
+  vpnClientCount?: number;
 }
 
 export interface ClientCountEntry {
@@ -65,6 +80,22 @@ export type RowAction =
 
 export type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
 
+/**
+ * A bulk-delete request spanning both row families of the unified
+ * list. Xray ids go to the bulk endpoint; VPN rows are deleted one by
+ * one through their own module endpoints (there is no VPN bulk
+ * endpoint), with the kind's default rows flagged so the caller can
+ * skip them with the guard's message.
+ */
+export interface BulkDeleteSelection {
+  xrayIds: number[];
+  vpnRows: {
+    kind: import('@/api/queries/useUnifiedInbounds').VpnInboundKind;
+    id: number;
+    isDefault: boolean;
+  }[];
+}
+
 export interface InboundListProps {
   dbInbounds: DBInboundRecord[];
   clientCount: Record<number, ClientCountEntry>;
@@ -82,9 +113,18 @@ export interface InboundListProps {
   onAddInbound: () => void;
   onGeneralAction: (key: GeneralAction) => void;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
-  onBulkDelete: (ids: number[]) => Promise<boolean>;
+  onBulkDelete: (selection: BulkDeleteSelection) => Promise<boolean>;
   canEdit?: boolean;
   canCreate?: boolean;
   canDelete?: boolean;
   canResetUsage?: boolean;
+  /** VPN registry rows merged into the same table (unified list). */
+  vpnInbounds?: import('@/api/queries/useUnifiedInbounds').UnifiedVpnInbound[];
+  /** VPN inbound writes are owner-only on the module endpoints. */
+  canManageVpn?: boolean;
+  onVpnRowAction?: (action: {
+    key: import('./VpnRowActions').VpnRowAction;
+    dbInbound: DBInboundRecord;
+  }) => void;
+  onVpnSwitchEnable?: (dbInbound: DBInboundRecord, next: boolean) => void;
 }

@@ -10,6 +10,8 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
+import { VpnRowActionsCell, type VpnRowAction } from './VpnRowActions';
+import { kindLabelKey } from '../vpn/VpnInboundModals';
 import {
   SPEED_COLUMN_WIDTH,
   SPEED_TAG_CLASS_NAME,
@@ -44,6 +46,10 @@ interface UseInboundColumnsParams {
   canResetUsage?: boolean;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
   onSwitchEnable: (dbInbound: DBInboundRecord, next: boolean) => void;
+  /** VPN registry rows (merged unified list): owner-gated module writes. */
+  canManageVpn?: boolean;
+  onVpnRowAction?: (action: { key: VpnRowAction; dbInbound: DBInboundRecord }) => void;
+  onVpnSwitchEnable?: (dbInbound: DBInboundRecord, next: boolean) => void;
 }
 
 export function useInboundColumns({
@@ -63,6 +69,9 @@ export function useInboundColumns({
   canResetUsage = true,
   onRowAction,
   onSwitchEnable,
+  canManageVpn = false,
+  onVpnRowAction,
+  onVpnSwitchEnable,
 }: UseInboundColumnsParams): TableColumnType<DBInboundRecord>[] {
   const { t } = useTranslation();
   const { datepicker } = useDatepicker();
@@ -77,9 +86,12 @@ export function useInboundColumns({
     };
 
     const clientTotal = (record: DBInboundRecord) =>
-      (clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0;
+      record.vpnKind
+        ? (record.vpnClientCount ?? 0)
+        : ((clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0);
 
     const speedTotal = (record: DBInboundRecord) => {
+      if (record.vpnKind) return 0;
       const speed = inboundSpeed[record.id];
       return speed ? speed.up + speed.down : 0;
     };
@@ -125,18 +137,26 @@ export function useInboundColumns({
               key: 'action',
               align: 'center' as const,
               width: 60,
-              render: (_: unknown, record: DBInboundRecord) => (
-                <RowActionsCell
-                  record={record}
-                  subEnable={subEnable}
-                  hasClients={(clientCount[record.id]?.clients || 0) > 0}
-                  onClick={(key: RowAction) => onRowAction({ key, dbInbound: record })}
-                  canEdit={canEdit}
-                  canDelete={canDelete}
-                  canClone={canClone}
-                  canResetUsage={canResetUsage}
-                />
-              ),
+              render: (_: unknown, record: DBInboundRecord) =>
+                record.vpnKind ? (
+                  <VpnRowActionsCell
+                    record={record}
+                    canManage={canManageVpn}
+                    subEnable={subEnable}
+                    onClick={(key: VpnRowAction) => onVpnRowAction?.({ key, dbInbound: record })}
+                  />
+                ) : (
+                  <RowActionsCell
+                    record={record}
+                    subEnable={subEnable}
+                    hasClients={(clientCount[record.id]?.clients || 0) > 0}
+                    onClick={(key: RowAction) => onRowAction({ key, dbInbound: record })}
+                    canEdit={canEdit}
+                    canDelete={canDelete}
+                    canClone={canClone}
+                    canResetUsage={canResetUsage}
+                  />
+                ),
             },
           ]
         : []),
@@ -150,8 +170,10 @@ export function useInboundColumns({
             <Switch
               size="small"
               checked={record.enable}
-              disabled={!canEdit}
-              onChange={(next) => onSwitchEnable(record, next)}
+              disabled={record.vpnKind ? !canManageVpn : !canEdit}
+              onChange={(next) =>
+                record.vpnKind ? onVpnSwitchEnable?.(record, next) : onSwitchEnable(record, next)
+              }
             />
             <span className={`inb-switch-label ${record.enable ? 'is-armed' : 'is-off'}`}>
               {record.enable ? 'ARMED' : 'OFF'}
@@ -170,6 +192,19 @@ export function useInboundColumns({
         width: 120,
         sorter: (a, b) => compareText(a.remark, b.remark),
         render: (_, record) => {
+          if (record.vpnKind) {
+            return (
+              <div className="inbound-remark-cell">
+                <div className="inbound-remark">{record.remark || record.vpnName}</div>
+                {record.vpnName && record.remark && (
+                  <div className="inbound-host-remarks">{record.vpnName}</div>
+                )}
+                {record.vpnIsDefault && (
+                  <Tag color="blue">{t('pages.inbounds.unified.defaultBadge')}</Tag>
+                )}
+              </div>
+            );
+          }
           const hostRemarks = hostRemarksByInboundId.get(record.id) ?? [];
           if (hostRemarks.length === 0) {
             return record.remark || null;
@@ -230,7 +265,13 @@ export function useInboundColumns({
         align: 'center',
         width: 70,
         sorter: (a, b) => a.port - b.port,
-        render: (port: number) => <span className="inb-port-cyber">:{port}</span>,
+        render: (port: number, record: DBInboundRecord) => {
+          if (record.vpnKind) {
+            const shown = record.vpnRemotePort || port;
+            return <span className="inb-port-cyber">{shown > 0 ? `:${shown}` : '—'}</span>;
+          }
+          return <span className="inb-port-cyber">:{port}</span>;
+        },
       },
       {
         title: t('pages.inbounds.protocol'),
@@ -239,6 +280,23 @@ export function useInboundColumns({
         width: 145,
         sorter: (a, b) => compareText(a.protocol, b.protocol),
         render: (_, record) => {
+          if (record.vpnKind) {
+            return (
+              <div className="inb-protocol-group">
+                <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
+                  {t(kindLabelKey(record.vpnKind))}
+                </Tag>
+                {record.vpnProto && (
+                  <span className="inb-proto-cyber inb-proto-transport">
+                    {record.vpnProto.toUpperCase()}
+                  </span>
+                )}
+                {record.vpnSubnet && (
+                  <span className="inb-proto-cyber inb-proto-transport">{record.vpnSubnet}</span>
+                )}
+              </div>
+            );
+          }
           const tags: ReactElement[] = [
             <span key="p" className="inb-proto-cyber inb-proto-main">
               {record.protocol.toUpperCase()}
@@ -312,6 +370,26 @@ export function useInboundColumns({
         width: 140,
         sorter: (a, b) => clientTotal(a) - clientTotal(b),
         render: (_, record) => {
+          if (record.vpnKind) {
+            return (
+              <div className="inb-clients-cell">
+                <div className="inb-clients-total-row">
+                  <Tooltip title={t('pages.inbounds.unified.manageClients')}>
+                    <Tag
+                      className="client-count-tag is-total"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => onVpnRowAction?.({ key: 'manage', dbInbound: record })}
+                    >
+                      <TeamOutlined /> <span>{record.vpnClientCount ?? 0}</span>
+                    </Tag>
+                  </Tooltip>
+                </div>
+                <div className="inb-clients-sub-row">
+                  <span className="inb-clients-placeholder">—</span>
+                </div>
+              </div>
+            );
+          }
           const cc = clientCount[record.id] || fallbackClientCount(record);
           if (!cc) return null;
 
@@ -438,7 +516,7 @@ export function useInboundColumns({
               {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
             </Tag>
           </Popover>
-        ),
+          ),
       },
       {
         title: t('pages.inbounds.speed'),
@@ -447,6 +525,13 @@ export function useInboundColumns({
         width: SPEED_COLUMN_WIDTH,
         sorter: (a, b) => speedTotal(a) - speedTotal(b),
         render: (_, record) => {
+          if (record.vpnKind) {
+            return (
+              <Tag color="default" className={SPEED_TAG_CLASS_NAME} style={SPEED_TAG_STYLE}>
+                —
+              </Tag>
+            );
+          }
           const speed = inboundSpeed[record.id];
           if (!isActiveSpeed(speed)) {
             return (
@@ -465,6 +550,9 @@ export function useInboundColumns({
         width: 85,
         sorter: (a, b) => expirySortValue(a) - expirySortValue(b),
         render: (_, record) => {
+          if (record.vpnKind) {
+            return <Tag color="default">—</Tag>;
+          }
           if (record.expiryTime > 0) {
             return (
               <Popover content={IntlUtil.formatDate(record.expiryTime, datepicker)}>
@@ -506,5 +594,8 @@ export function useInboundColumns({
     canDelete,
     canClone,
     canResetUsage,
+    canManageVpn,
+    onVpnRowAction,
+    onVpnSwitchEnable,
   ]);
 }

@@ -46,6 +46,10 @@ func (s *SubService) clientHostBinding(inbound *model.Inbound, client model.Clie
 		switch {
 		case !ok:
 			gone = append(gone, id)
+		case h.VPNKind() != "":
+			// A VPN-target host id in an Xray client's rules names no
+			// Xray host at all: it neither binds here nor counts as gone.
+			continue
 		case h.InboundId == inbound.Id:
 			here = append(here, h)
 		}
@@ -123,7 +127,7 @@ func (s *SubService) hostEndpoints(inbound *model.Inbound, format string) []map[
 	if s.hostsByInbound != nil {
 		hosts = s.hostsByInbound[inbound.Id]
 	} else if err := database.GetDB().
-		Where("inbound_id = ? AND is_disabled = ?", inbound.Id, false).
+		Where("inbound_id = ? AND is_disabled = ? AND "+model.HostXrayKindCondition, inbound.Id, false).
 		Order("sort_order asc, id asc").
 		Find(&hosts).Error; err != nil {
 		logger.Warning("SubService - hostEndpoints:", err)

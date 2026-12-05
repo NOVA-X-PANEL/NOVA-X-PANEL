@@ -57,7 +57,23 @@ func (c ClientWithAttachments) MarshalJSON() ([]byte, error) {
 	return out, nil
 }
 
-type ClientService struct{}
+type ClientService struct {
+	// deleteVpnAttachments removes a deleted client record's VPN module
+	// rows (see UnifiedClientService.DeleteClientVpnAttachments). Nil
+	// resolves to the unified client service; tests substitute it
+	// because the real module delete paths drive daemon state.
+	deleteVpnAttachments func(subId, email string) error
+}
+
+// cascadeDeleteVpnAttachments runs the VPN-module cascade for one
+// deleted client record through the (possibly substituted) delete
+// entry point.
+func (s *ClientService) cascadeDeleteVpnAttachments(subId, email string) error {
+	if s.deleteVpnAttachments != nil {
+		return s.deleteVpnAttachments(subId, email)
+	}
+	return NewUnifiedClientService().DeleteClientVpnAttachments(subId, email)
+}
 
 // ErrClientNotInInbound is returned (wrapped) when a client cannot be located
 // in an inbound's settings during deletion. Deletion treats it as non-fatal so
@@ -72,6 +88,26 @@ type ClientCreatePayload struct {
 	Traffic         *ClientPortableTraffic `json:"traffic,omitempty"`
 	EnableOpenVPN   bool                   `json:"enableOpenvpn"`
 	OpenVPNPassword string                 `json:"openvpnPassword"`
+	// VpnInboundIds, when non-nil, additionally provisions the client in
+	// the standalone VPN modules (OpenVPN / OpenConnect / IKEv2 / L2TP)
+	// for the selected registry inbounds, sharing this client's identity
+	// (see UnifiedClientService.AttachModulesToClient). Nil means the
+	// caller did not ask for module attachments at all.
+	VpnInboundIds *ClientVpnInboundSelection `json:"vpnInboundIds,omitempty"`
+	// VpnPassword optionally pins the shared module password; empty lets
+	// the unified flow generate one server-side.
+	VpnPassword string `json:"vpnPassword,omitempty"`
+	// VpnCredentials optionally carries explicit per-kind module
+	// credentials (the clients form collects them for username+
+	// password OpenVPN inbounds); nil keeps the shared-identity
+	// derivation for every module row.
+	VpnCredentials *ClientVpnCredentials `json:"vpnCredentials,omitempty"`
+	// AllowNoInbounds lets Create persist a client record with zero Xray
+	// inbounds. It is set by the clients controller only when a VPN
+	// module selection accompanies the request (a VPN-only client);
+	// every other caller keeps the historical "at least one inbound is
+	// required" rule.
+	AllowNoInbounds bool `json:"-"`
 }
 
 const sqlInChunk = 400
@@ -83,11 +119,14 @@ type clientPayloadWithHwid struct {
 
 func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Client          json.RawMessage        `json:"client"`
-		InboundIds      []int                  `json:"inboundIds"`
-		Traffic         *ClientPortableTraffic `json:"traffic"`
-		EnableOpenVPN   bool                   `json:"enableOpenvpn"`
-		OpenVPNPassword string                 `json:"openvpnPassword"`
+		Client          json.RawMessage            `json:"client"`
+		InboundIds      []int                      `json:"inboundIds"`
+		Traffic         *ClientPortableTraffic     `json:"traffic"`
+		EnableOpenVPN   bool                       `json:"enableOpenvpn"`
+		OpenVPNPassword string                     `json:"openvpnPassword"`
+		VpnInboundIds   *ClientVpnInboundSelection `json:"vpnInboundIds"`
+		VpnPassword     string                     `json:"vpnPassword"`
+		VpnCredentials  *ClientVpnCredentials      `json:"vpnCredentials"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -104,6 +143,9 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	p.Traffic = raw.Traffic
 	p.EnableOpenVPN = raw.EnableOpenVPN
 	p.OpenVPNPassword = raw.OpenVPNPassword
+	p.VpnInboundIds = raw.VpnInboundIds
+	p.VpnPassword = raw.VpnPassword
+	p.VpnCredentials = raw.VpnCredentials
 	// Omit enable → true (legacy API); explicit false is preserved (#6478).
 	var keys map[string]json.RawMessage
 	if len(raw.Client) > 0 && json.Unmarshal(raw.Client, &keys) == nil {
@@ -116,12 +158,16 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 
 func (p ClientCreatePayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Client     clientPayloadWithHwid  `json:"client"`
-		InboundIds []int                  `json:"inboundIds"`
-		Traffic    *ClientPortableTraffic `json:"traffic,omitempty"`
+		Client         clientPayloadWithHwid      `json:"client"`
+		InboundIds     []int                      `json:"inboundIds"`
+		Traffic        *ClientPortableTraffic     `json:"traffic,omitempty"`
+		VpnInboundIds  *ClientVpnInboundSelection `json:"vpnInboundIds,omitempty"`
+		VpnCredentials *ClientVpnCredentials      `json:"vpnCredentials,omitempty"`
 	}{
-		Client:     clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
-		InboundIds: p.InboundIds,
-		Traffic:    p.Traffic,
+		Client:         clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
+		InboundIds:     p.InboundIds,
+		Traffic:        p.Traffic,
+		VpnInboundIds:  p.VpnInboundIds,
+		VpnCredentials: p.VpnCredentials,
 	})
 }

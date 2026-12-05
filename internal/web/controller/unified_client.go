@@ -102,7 +102,7 @@ func (a *UnifiedClientController) inbounds(c *gin.Context) {
 		L2TP:        []model.VpnInbound{},
 	}
 	var err error
-	if groups.OpenVPN, err = svc.ListInbounds(model.VpnInboundKindOpenVPN); err != nil {
+	if groups.OpenVPN, err = svc.ListInboundsScoped(model.VpnInboundKindOpenVPN, model.VpnScopeInbound); err != nil {
 		jsonObj(c, nil, err)
 		return
 	}

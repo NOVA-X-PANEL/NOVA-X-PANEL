@@ -8,6 +8,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -348,6 +349,16 @@ func (s *ClientService) DeleteOrphans() (int, error) {
 		return nil
 	}); err != nil {
 		return 0, err
+	}
+
+	// Cascade: an unattached record can still own VPN module rows — a
+	// VPN-only client has no inbound mappings by construction — and
+	// those rows must not outlive the record. The deletion has already
+	// committed, so a cascade failure is logged loudly, not returned.
+	for i := range rows {
+		if err := s.cascadeDeleteVpnAttachments(rows[i].SubID, rows[i].Email); err != nil {
+			logger.Errorf("delete orphans: removing the VPN attachments of client %q failed: %v", rows[i].Email, err)
+		}
 	}
 	return len(ids), nil
 }

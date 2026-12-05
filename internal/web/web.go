@@ -890,6 +890,11 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		st, err := ovpn.GetStatus()
 		if err == nil && st != nil && (st.Running || st.Installed) {
 			ovpn.EnsureNAT()
+			// Align the OpenVPN daemons with the registry: stop
+			// orphans left behind by a DB restore and daemons of
+			// disabled inbounds. Runs after every panel (re)start,
+			// including the restart a DB import schedules.
+			ovpn.ReconcileOpenVPNDaemons()
 		}
 	}()
 

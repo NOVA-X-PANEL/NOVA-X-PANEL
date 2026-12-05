@@ -62,6 +62,11 @@ func (a *OpenVPNController) initRouter(g *gin.RouterGroup) {
 	g.POST("/inbounds/add", requireOwnerRole(), a.addInbound)
 	g.POST("/inbounds/update", requireOwnerRole(), a.updateInbound)
 	g.POST("/inbounds/del", requireOwnerRole(), a.delInbound)
+	g.GET("/inbounds/exportData", requireOwnerRole(), a.inboundExportData)
+	g.GET("/inbounds/attachCandidates", requireOwnerRole(), a.inboundAttachCandidates)
+	g.POST("/inbounds/attach", requireOwnerRole(), a.inboundAttach)
+	g.POST("/inbounds/resetTraffic", requireOwnerRole(), a.resetInboundTraffic)
+	g.POST("/inbounds/clone", requireOwnerRole(), a.cloneInbound)
 	g.GET("/config", requireOwnerRole(), a.inboundConfig)
 	g.POST("/replaceCert", requireAnyPanelPermission(panelPermissionRequirement{"openvpn", "update"}), a.replaceCert)
 }
@@ -223,16 +228,20 @@ func (a *OpenVPNController) addClient(c *gin.Context) {
 // applyClientEntitlement normalises and persists a client's inbound
 // entitlement / static IP from the add/update forms. Fields absent from
 // the request leave the stored values untouched (update semantics).
+//
+// The entitlement follows the cross-module rule (OpenConnect/L2TP): an
+// EMPTY inboundIds value means "not supplied — keep the stored
+// entitlement", in every encoding. Key presence alone must not count as
+// supplied: the panel UI posts form-encoded and always includes the key,
+// so presence-based detection silently reset a client's entitlement to
+// the default inbound on any edit that left the picker empty. An
+// explicit "[]" still resets to the default (it normalises to "").
+// The static IP keeps presence semantics so the edit form can clear it.
 func (a *OpenVPNController) applyClientEntitlement(c *gin.Context, name, inboundIdsRaw, staticIp string) error {
-	_, hasIds := c.GetPostForm("inboundIds")
+	hasIds := strings.TrimSpace(inboundIdsRaw) != ""
 	_, hasIp := c.GetPostForm("staticIp")
-	if c.ContentType() == "application/json" {
-		if inboundIdsRaw != "" {
-			hasIds = true
-		}
-		if staticIp != "" {
-			hasIp = true
-		}
+	if c.ContentType() == "application/json" && staticIp != "" {
+		hasIp = true
 	}
 	if !hasIds && !hasIp {
 		return nil
@@ -477,7 +486,7 @@ func (a *OpenVPNController) install(c *gin.Context) {
 
 func (a *OpenVPNController) log(c *gin.Context) {
 	if ref := strings.TrimSpace(c.Query("inbound")); ref != "" {
-		ib, err := service.NewVpnInboundService().ResolveInboundByRef(model.VpnInboundKindOpenVPN, ref)
+		ib, err := service.NewVpnInboundService().ResolveInboundByRefScoped(model.VpnInboundKindOpenVPN, ref, a.inboundSurfaceScope(c, ""))
 		if err != nil || ib == nil {
 			jsonObj(c, gin.H{"log": ""}, fmt.Errorf("inbound %q not found", ref))
 			return
@@ -492,8 +501,28 @@ func (a *OpenVPNController) log(c *gin.Context) {
 
 // --- multi-inbound endpoints ----------------------------------------------
 
+// inboundSurfaceScope resolves which OpenVPN surface a request to the
+// module endpoints belongs to. These endpoints serve TWO surfaces after
+// the OpenVPN split: the legacy module section (module page + token
+// API), which sends no scope signal and owns the module scope, and the
+// unified Inbounds page, which identifies itself with scope=inbound
+// (query parameter or form field). Each surface only ever sees and
+// mutates its own scope's inbounds.
+func (a *OpenVPNController) inboundSurfaceScope(c *gin.Context, formScope string) string {
+	if formScope == model.VpnScopeInbound || c.Query("scope") == model.VpnScopeInbound {
+		return model.VpnScopeInbound
+	}
+	return model.VpnScopeModule
+}
+
 func (a *OpenVPNController) listInbounds(c *gin.Context) {
-	inbounds, err := service.NewVpnInboundService().ListInbounds(model.VpnInboundKindOpenVPN)
+	scope := a.inboundSurfaceScope(c, "")
+	if scope == model.VpnScopeModule {
+		// The module surface bootstraps its own default inbound on
+		// first use (never adopting the inbound scope's rows).
+		_, _ = a.openvpnService.EnsureModuleDefaultInbound()
+	}
+	inbounds, err := service.NewVpnInboundService().ListInboundsScoped(model.VpnInboundKindOpenVPN, scope)
 	jsonObj(c, inbounds, err)
 }
 
@@ -508,6 +537,10 @@ type openVPNInboundForm struct {
 	RemotePort int    `json:"remotePort" form:"remotePort"`
 	Settings   string `json:"settings" form:"settings"`
 	Enable     *bool  `json:"enable" form:"enable"`
+	// Scope is the calling surface's signal (see inboundSurfaceScope);
+	// it is never taken from the stored row and cannot move a row
+	// between scopes.
+	Scope string `json:"scope" form:"scope"`
 }
 
 func (f *openVPNInboundForm) toModel() *model.VpnInbound {
@@ -526,7 +559,14 @@ func (f *openVPNInboundForm) toModel() *model.VpnInbound {
 func (a *OpenVPNController) addInbound(c *gin.Context) {
 	var form openVPNInboundForm
 	_ = c.ShouldBind(&form)
+	scope := a.inboundSurfaceScope(c, form.Scope)
+	if scope == model.VpnScopeModule {
+		// The module default must exist first, so the new row is not
+		// mistaken for the scope's first inbound (its default).
+		_, _ = a.openvpnService.EnsureModuleDefaultInbound()
+	}
 	ib := form.toModel()
+	ib.Scope = scope
 	svc := service.NewVpnInboundService()
 	if err := svc.CreateInbound(ib); err != nil {
 		jsonMsg(c, "Failed to create inbound", err)
@@ -539,7 +579,14 @@ func (a *OpenVPNController) addInbound(c *gin.Context) {
 func (a *OpenVPNController) updateInbound(c *gin.Context) {
 	var form openVPNInboundForm
 	_ = c.ShouldBind(&form)
+	scope := a.inboundSurfaceScope(c, form.Scope)
 	svc := service.NewVpnInboundService()
+	// The target row must belong to the caller's scope: one surface can
+	// never edit the other surface's inbound by id.
+	if _, err := svc.GetInboundScoped(form.Id, scope); err != nil {
+		jsonMsg(c, "Failed to update inbound", err)
+		return
+	}
 	if err := svc.UpdateInbound(form.toModel()); err != nil {
 		jsonMsg(c, "Failed to update inbound", err)
 		return
@@ -553,7 +600,8 @@ func (a *OpenVPNController) updateInbound(c *gin.Context) {
 
 func (a *OpenVPNController) delInbound(c *gin.Context) {
 	var form struct {
-		Id int `json:"id" form:"id"`
+		Id    int    `json:"id" form:"id"`
+		Scope string `json:"scope" form:"scope"`
 	}
 	_ = c.ShouldBind(&form)
 	if form.Id <= 0 {
@@ -561,8 +609,9 @@ func (a *OpenVPNController) delInbound(c *gin.Context) {
 			form.Id, _ = strconv.Atoi(idStr)
 		}
 	}
+	scope := a.inboundSurfaceScope(c, form.Scope)
 	svc := service.NewVpnInboundService()
-	ib, err := svc.GetInbound(form.Id)
+	ib, err := svc.GetInboundScoped(form.Id, scope)
 	if err != nil {
 		jsonMsg(c, "Failed to delete inbound", err)
 		return
@@ -575,18 +624,58 @@ func (a *OpenVPNController) delInbound(c *gin.Context) {
 	jsonMsg(c, fmt.Sprintf("Inbound '%s' deleted", ib.Name), err)
 }
 
+// --- unified row-menu actions (export / attach / reset / clone) ----------
+
+func (a *OpenVPNController) inboundExportData(c *gin.Context) {
+	scope := a.inboundSurfaceScope(c, c.Query("scope"))
+	vpnInboundExportData(c, model.VpnInboundKindOpenVPN, scope, vpnInboundIdFromRequest(c, 0))
+}
+
+func (a *OpenVPNController) inboundAttachCandidates(c *gin.Context) {
+	scope := a.inboundSurfaceScope(c, c.Query("scope"))
+	vpnInboundAttachCandidates(c, model.VpnInboundKindOpenVPN, scope, vpnInboundIdFromRequest(c, 0))
+}
+
+func (a *OpenVPNController) inboundAttach(c *gin.Context) {
+	var form vpnInboundAttachForm
+	_ = c.ShouldBind(&form)
+	scope := a.inboundSurfaceScope(c, form.Scope)
+	vpnInboundAttach(c, model.VpnInboundKindOpenVPN, scope, form)
+}
+
+func (a *OpenVPNController) resetInboundTraffic(c *gin.Context) {
+	var form vpnInboundIdForm
+	_ = c.ShouldBind(&form)
+	scope := a.inboundSurfaceScope(c, form.Scope)
+	vpnInboundResetTraffic(c, model.VpnInboundKindOpenVPN, scope, vpnInboundIdFromRequest(c, form.Id))
+}
+
+func (a *OpenVPNController) cloneInbound(c *gin.Context) {
+	var form vpnInboundCloneForm
+	_ = c.ShouldBind(&form)
+	scope := a.inboundSurfaceScope(c, form.Scope)
+	clone, err := service.NewVpnInboundActionService().CloneInbound(
+		model.VpnInboundKindOpenVPN, scope, form.Name, vpnInboundIdFromRequest(c, form.Id), form.Port)
+	if err != nil {
+		jsonMsg(c, "Failed to clone inbound", err)
+		return
+	}
+	err = a.openvpnService.SyncOpenVPNInbound(clone)
+	jsonMsgObj(c, fmt.Sprintf("Inbound '%s' cloned successfully", clone.Name), clone, err)
+}
+
 // inboundConfig returns one inbound's server config file content
 // (the default inbound resolves to the live legacy server.conf).
 func (a *OpenVPNController) inboundConfig(c *gin.Context) {
 	ref := strings.TrimSpace(c.Query("inbound"))
-	ib, err := service.NewVpnInboundService().ResolveInboundByRef(model.VpnInboundKindOpenVPN, ref)
+	ib, err := service.NewVpnInboundService().ResolveInboundByRefScoped(model.VpnInboundKindOpenVPN, ref, a.inboundSurfaceScope(c, ""))
 	if err != nil || ib == nil {
 		jsonObj(c, nil, fmt.Errorf("inbound %q not found", ref))
 		return
 	}
 	confPath := service.OvpnInboundConfPath(ib)
 	data, err := os.ReadFile(confPath)
-	if err != nil && ib.IsDefault {
+	if err != nil && service.OvpnInboundUsesLegacyLayout(ib) {
 		data, err = os.ReadFile("/etc/openvpn/server.conf")
 	}
 	if err != nil {

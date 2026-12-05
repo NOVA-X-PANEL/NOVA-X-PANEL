@@ -54,6 +54,11 @@ func (a *L2TPController) initRouter(g *gin.RouterGroup) {
 	g.POST("/inbounds/add", requireOwnerRole(), a.addInbound)
 	g.POST("/inbounds/update", requireOwnerRole(), a.updateInbound)
 	g.POST("/inbounds/del", requireOwnerRole(), a.delInbound)
+	g.GET("/inbounds/exportData", requireOwnerRole(), a.inboundExportData)
+	g.GET("/inbounds/attachCandidates", requireOwnerRole(), a.inboundAttachCandidates)
+	g.POST("/inbounds/attach", requireOwnerRole(), a.inboundAttach)
+	g.POST("/inbounds/resetTraffic", requireOwnerRole(), a.resetInboundTraffic)
+	g.POST("/inbounds/clone", requireOwnerRole(), a.cloneInbound)
 	g.GET("/client/ikev2MobileConfig", requireAnyPanelPermission(
 		panelPermissionRequirement{"l2tp", "config"},
 		panelPermissionRequirement{"l2tp", "read"},
@@ -101,8 +106,24 @@ type l2tpAddForm struct {
 func parseInboundIdsInput(raw json.RawMessage, csv string) ([]int, bool) {
 	parseCsv := func(s string) ([]int, bool) {
 		s = strings.TrimSpace(s)
+		// The panel UI posts the selection as a JSON array string
+		// ("[3,4]") in a form field. gin cannot bind that into the
+		// json.RawMessage field (it tries to parse it as []uint8 and
+		// fails), so the value lands here via the PostForm fallback —
+		// strip one pair of surrounding brackets before splitting, or
+		// every token fails to parse and the caller reads an empty
+		// (but "supplied") list, silently resetting the entitlement
+		// to the default inbound.
+		bracketed := false
+		if len(s) >= 2 && strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+			bracketed = true
+			s = strings.TrimSpace(s[1 : len(s)-1])
+		}
 		if s == "" {
-			return nil, false
+			// A bare "" means not supplied (false); an explicit "[]"
+			// means an empty selection was supplied (true — the caller
+			// resets the entitlement to the default inbound).
+			return nil, bracketed
 		}
 		var ids []int
 		for _, part := range strings.Split(s, ",") {
@@ -408,6 +429,76 @@ func (a *L2TPController) delInbound(c *gin.Context) {
 	}
 	err := a.resyncAfterInboundChange()
 	jsonMsg(c, "Inbound deleted successfully", err)
+}
+
+// --- unified row-menu actions (export / attach / reset / clone) ----------
+
+// vpnActionKind resolves the IPsec kind (ikev2 or l2tp) of a registry
+// row for the row-menu actions; the row itself is authoritative.
+func (a *L2TPController) vpnActionKind(c *gin.Context, id int) (string, bool) {
+	ib, err := service.NewVpnInboundService().GetInbound(id)
+	if err != nil || ib == nil {
+		jsonObj(c, nil, fmt.Errorf("inbound %d not found", id))
+		return "", false
+	}
+	return ib.Kind, true
+}
+
+func (a *L2TPController) inboundExportData(c *gin.Context) {
+	id := vpnInboundIdFromRequest(c, 0)
+	kind, ok := a.vpnActionKind(c, id)
+	if !ok {
+		return
+	}
+	vpnInboundExportData(c, kind, "", id)
+}
+
+func (a *L2TPController) inboundAttachCandidates(c *gin.Context) {
+	id := vpnInboundIdFromRequest(c, 0)
+	kind, ok := a.vpnActionKind(c, id)
+	if !ok {
+		return
+	}
+	vpnInboundAttachCandidates(c, kind, "", id)
+}
+
+func (a *L2TPController) inboundAttach(c *gin.Context) {
+	var form vpnInboundAttachForm
+	_ = c.ShouldBind(&form)
+	id := vpnInboundIdFromRequest(c, form.Id)
+	kind, ok := a.vpnActionKind(c, id)
+	if !ok {
+		return
+	}
+	vpnInboundAttach(c, kind, "", form)
+}
+
+func (a *L2TPController) resetInboundTraffic(c *gin.Context) {
+	var form vpnInboundIdForm
+	_ = c.ShouldBind(&form)
+	id := vpnInboundIdFromRequest(c, form.Id)
+	kind, ok := a.vpnActionKind(c, id)
+	if !ok {
+		return
+	}
+	vpnInboundResetTraffic(c, kind, "", id)
+}
+
+func (a *L2TPController) cloneInbound(c *gin.Context) {
+	var form vpnInboundCloneForm
+	_ = c.ShouldBind(&form)
+	id := vpnInboundIdFromRequest(c, form.Id)
+	kind, ok := a.vpnActionKind(c, id)
+	if !ok {
+		return
+	}
+	clone, err := service.NewVpnInboundActionService().CloneInbound(kind, "", form.Name, id, form.Port)
+	if err != nil {
+		jsonMsg(c, "Failed to clone inbound", err)
+		return
+	}
+	err = a.resyncAfterInboundChange()
+	jsonMsgObj(c, fmt.Sprintf("Inbound '%s' cloned successfully", clone.Name), clone, err)
 }
 
 // --- per-client IPsec delivery artifacts -----------------------------------

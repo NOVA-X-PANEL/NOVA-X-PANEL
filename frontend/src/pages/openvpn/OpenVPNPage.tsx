@@ -1974,10 +1974,9 @@ export default function OpenVPNPage() {
                                 </Button>
                                 <Popconfirm
                                   title="این اینباند حذف شود؟ نمونه سرور آن متوقف می‌شود."
-                                  disabled={row.isDefault}
                                   onConfirm={() => void handleDeleteInbound(row)}
                                 >
-                                  <Button size="small" danger icon={<DeleteOutlined />} disabled={row.isDefault}>
+                                  <Button size="small" danger icon={<DeleteOutlined />}>
                                     حذف
                                   </Button>
                                 </Popconfirm>
@@ -2342,7 +2341,7 @@ export default function OpenVPNPage() {
                 </div>
 
                 {/* Multi-inbound entitlement + fixed tunnel IP */}
-                {(status?.inbounds?.length || 0) > 1 && (
+                {(status?.inbounds?.length || 0) > 0 && (
                   <Form.Item name="inboundIds" label="اینباندهای مجاز (خالی = پیش‌فرض)">
                     <Select
                       mode="multiple"
@@ -2450,7 +2449,7 @@ export default function OpenVPNPage() {
                 </Form.Item>
 
                 {/* Multi-inbound entitlement + fixed tunnel IP */}
-                {(status?.inbounds?.length || 0) > 1 && (
+                {(status?.inbounds?.length || 0) > 0 && (
                   <Form.Item name="inboundIds" label="اینباندهای مجاز (خالی = بدون تغییر)">
                     <Select
                       mode="multiple"

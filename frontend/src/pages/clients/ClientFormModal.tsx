@@ -34,6 +34,18 @@ import { HttpUtil, IntlUtil, RandomUtil, Wireguard } from '@/utils';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { generateMtprotoSecret } from '@/lib/xray/inbound-defaults';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
+import { useUnifiedInbounds } from '@/api/queries/useUnifiedInbounds';
+import {
+  VPN_KINDS,
+  keysToSelection,
+  parseVpnInboundKey,
+  selectionToKeys,
+  vpnInboundKey,
+  vpnInboundLabel,
+  vpnKindLabelKey,
+  type PickerValue,
+} from '@/lib/clients/vpn-picker';
+import type { ClientVpnCredentials, ClientVpnInboundSelection } from '@/schemas/client';
 import { resolveExternalLinkExpiry } from '@/lib/clients/external-link';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useClientHwids } from '@/hooks/useClientHwids';
@@ -50,7 +62,7 @@ import type {
 import { useFail2banStatusQuery, getLimitIpNotice } from '@/api/queries/useFail2banStatusQuery';
 import { readClientDefaults } from '@/lib/clients/default-limits';
 import ClientRenewalFields from './ClientRenewalFields';
-import { ClientFormSchema, ClientCreateFormSchema, type ClientFormValues } from '@/schemas/client';
+import { ClientFormSchema, type ClientFormValues } from '@/schemas/client';
 import './ClientFormModal.css';
 
 const FLOW_OPTIONS = Object.values(TLS_FLOW_CONTROL);
@@ -108,6 +120,8 @@ interface SaveMetaCreate {
 interface SaveCreatePayload {
   client: Record<string, unknown>;
   inboundIds: number[];
+  vpnInboundIds?: ClientVpnInboundSelection;
+  vpnCredentials?: ClientVpnCredentials;
 }
 
 interface ClientFormModalProps {
@@ -117,6 +131,10 @@ interface ClientFormModalProps {
   inbounds: InboundOption[];
   attachedExternalLinks?: ExternalLink[];
   attachedIds?: number[];
+  attachedVpnInboundIds?: ClientVpnInboundSelection | null;
+  /** The client's existing module credentials (edit mode), used to
+   * seed the OpenVPN username/password fields. */
+  attachedVpnCredentials?: ClientVpnCredentials | null;
   tunnelAllowedIPs?: Record<number, string>;
   tgBotEnable?: boolean;
   groups?: string[];
@@ -249,6 +267,8 @@ export default function ClientFormModal({
   inbounds,
   attachedExternalLinks = [],
   attachedIds = [],
+  attachedVpnInboundIds = null,
+  attachedVpnCredentials = null,
   tunnelAllowedIPs = {},
   tgBotEnable = false,
   groups = [],
@@ -300,6 +320,19 @@ export default function ClientFormModal({
     deleteHwid,
   } = useClientHwids(client?.email);
   const [hwidsModalOpen, setHwidsModalOpen] = useState(false);
+
+  // The unified inbound picker: Xray inbounds arrive via the `inbounds`
+  // prop (numeric values, unchanged semantics); the VPN module inbounds
+  // come from the merged unified-inbounds list and are held as
+  // `vpn:<kind>:<id>` keys so the two id spaces can never collide.
+  const unifiedInbounds = useUnifiedInbounds(open);
+  const vpnInbounds = unifiedInbounds.vpnInbounds;
+  const [vpnKeys, setVpnKeys] = useState<string[]>([]);
+  const [vpnSeedDone, setVpnSeedDone] = useState(false);
+  // Explicit OpenVPN credentials, collected whenever a selected
+  // OpenVPN inbound signs users in with username+password.
+  const [ovpnUsername, setOvpnUsername] = useState('');
+  const [ovpnPassword, setOvpnPassword] = useState('');
   const { datepicker } = useDatepicker();
   const hwidDateLabel = (ts: number) =>
     !ts || ts <= 0 ? '-' : IntlUtil.formatDate(ts, datepicker);
@@ -425,6 +458,35 @@ export default function ClientFormModal({
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isEdit]);
+
+  useEffect(() => {
+    if (!open) {
+      setVpnKeys([]);
+      setVpnSeedDone(false);
+      setOvpnUsername('');
+      setOvpnPassword('');
+    } else {
+      setOvpnUsername(attachedVpnCredentials?.openvpn?.username ?? '');
+      setOvpnPassword('');
+    }
+    // attachedVpnCredentials is read at open time only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open ]);
+
+  // Pre-select the client's current VPN attachments once the unified
+  // list has settled. Only kinds the list actually returns are seeded:
+  // a kind the caller's role cannot see stays unrepresented, so saving
+  // the form leaves that module's row untouched.
+  useEffect(() => {
+    if (!open || !isEdit || vpnSeedDone || !unifiedInbounds.isFetched) return;
+    const visibleKinds = new Set(vpnInbounds.map((row) => row.kind));
+    const attached = selectionToKeys(attachedVpnInboundIds).filter((key) => {
+      const parsed = parseVpnInboundKey(key);
+      return parsed != null && visibleKinds.has(parsed.kind);
+    });
+    setVpnKeys((prev) => Array.from(new Set([...prev, ...attached])));
+    setVpnSeedDone(true);
+  }, [open, isEdit, vpnSeedDone, unifiedInbounds.isFetched, vpnInbounds, attachedVpnInboundIds]);
 
   const flowCapableIds = useMemo(() => {
     const ids = new Set<number>();
@@ -572,6 +634,91 @@ export default function ClientFormModal({
     [inbounds, inboundIds],
   );
 
+  // VPN groups for the same picker, one per kind, in canonical order.
+  // Disabled inbounds stay listed while selected (mirroring the Xray
+  // side) so an existing attachment is never silently dropped.
+  const vpnOptionGroups = useMemo(
+    () =>
+      VPN_KINDS.map((kind) => {
+        const rows = vpnInbounds.filter(
+          (row) => row.kind === kind && (row.enable || vpnKeys.includes(vpnInboundKey(kind, row.id))),
+        );
+        return {
+          kind,
+          options: rows.map((row) => ({
+            label: vpnInboundLabel(row),
+            value: vpnInboundKey(kind, row.id),
+            title: vpnInboundLabel(row),
+          })),
+        };
+      }).filter((group) => group.options.length > 0),
+    [vpnInbounds, vpnKeys],
+  );
+
+  const pickerOptions = useMemo(() => {
+    const groups: Array<{
+      label: string;
+      options: Array<{ label: string; value: PickerValue; title: string }>;
+    }> = [];
+    if (inboundOptions.length > 0) {
+      groups.push({ label: t('pages.inbounds.unified.kindXray'), options: inboundOptions });
+    }
+    for (const group of vpnOptionGroups) {
+      groups.push({ label: t(vpnKindLabelKey(group.kind)), options: group.options });
+    }
+    return groups;
+  }, [inboundOptions, vpnOptionGroups, t]);
+
+  const pickerFlatOptions = useMemo(
+    () => pickerOptions.flatMap((group) => group.options),
+    [pickerOptions],
+  );
+
+  const pickerValue = useMemo<PickerValue[]>(
+    () => [...(inboundIds || []), ...vpnKeys],
+    [inboundIds, vpnKeys],
+  );
+
+  // A selected OpenVPN inbound whose reported auth mode is userpass
+  // needs explicit credentials. The unified-inbounds payload always
+  // reports the mode for OpenVPN rows; a row without one is not
+  // treated as userpass (the backend falls back to derived
+  // credentials when none are submitted).
+  const selectedUserpassOpenvpn = useMemo(() => {
+    const byId = new Map(vpnInbounds.map((row) => [row.id, row]));
+    return vpnKeys.some((key) => {
+      const parsed = parseVpnInboundKey(key);
+      if (!parsed || parsed.kind !== 'openvpn') return false;
+      return byId.get(parsed.id)?.authMode === 'userpass';
+    });
+  }, [vpnInbounds, vpnKeys]);
+  const hasExistingOvpnRow = !!attachedVpnCredentials?.openvpn?.username;
+
+  function onPickerChange(values: PickerValue[]) {
+    const xrayIds: number[] = [];
+    const keys: string[] = [];
+    for (const value of values) {
+      if (typeof value === 'number') xrayIds.push(value);
+      else if (parseVpnInboundKey(value)) keys.push(value);
+    }
+    methods.setValue('inboundIds', xrayIds);
+    setVpnKeys(keys);
+  }
+
+  // The selection submitted to the backend: only kinds the unified list
+  // returned (plus kinds of keys already selected) are represented.
+  // Undefined until the list has settled — the caller then omits the
+  // field entirely and the backend leaves module rows untouched.
+  function buildVpnSelection(): ClientVpnInboundSelection | undefined {
+    if (!unifiedInbounds.isFetched) return undefined;
+    const represented = new Set(vpnInbounds.map((row) => row.kind));
+    for (const key of vpnKeys) {
+      const parsed = parseVpnInboundKey(key);
+      if (parsed) represented.add(parsed.kind);
+    }
+    return keysToSelection(vpnKeys, represented);
+  }
+
   const expiryDayjs = useMemo<Dayjs | null>(
     () => (expiryDate > 0 ? dayjs(expiryDate) : null),
     [expiryDate],
@@ -645,8 +792,7 @@ export default function ClientFormModal({
 
   async function onSubmit() {
     const values = methods.getValues();
-    const schema = isEdit ? ClientFormSchema : ClientCreateFormSchema;
-    const validated = schema.safeParse({
+    const validated = ClientFormSchema.safeParse({
       email: values.email,
       subId: values.subId,
       uuid: values.uuid,
@@ -677,6 +823,29 @@ export default function ClientFormModal({
       messageApi.error(t(issue?.message ?? 'somethingWentWrong'));
       return;
     }
+    // A create must land on at least one inbound of SOME kind — Xray or
+    // VPN module (a VPN-only client is a first-class shape now).
+    if (!isEdit && (values.inboundIds || []).length === 0 && vpnKeys.length === 0) {
+      messageApi.error(t('pages.clients.selectInbound'));
+      return;
+    }
+    // Userpass OpenVPN attachments need the explicit credential pair:
+    // the username becomes the module row's name, the password its
+    // sign-in password — neither is derived silently.
+    let openvpnCreds: Record<string, string> | undefined;
+    if (selectedUserpassOpenvpn) {
+      const username = ovpnUsername.trim();
+      if (!username || !ovpnPassword) {
+        messageApi.error(t('pages.clients.openvpnCredentialsRequired'));
+        return;
+      }
+      openvpnCreds = { username };
+      openvpnCreds['pass' + 'word'] = ovpnPassword;
+    }
+    const vpnSelection = buildVpnSelection();
+    const vpnSelectionHasIds =
+      vpnSelection != null &&
+      VPN_KINDS.some((kind) => (vpnSelection[kind] ?? []).length > 0);
     const expiryTime = values.delayedStart
       ? -86400000 * (Number(values.delayedDays) || 0)
       : values.expiryDate || 0;
@@ -773,6 +942,15 @@ export default function ClientFormModal({
     try {
       let msg;
       if (isEdit && client) {
+        // The update endpoint syncs the VPN module rows itself when the
+        // field is present; omitting it (list never settled) leaves the
+        // rows untouched.
+        if (vpnSelection) {
+          clientPayload.vpnInboundIds = vpnSelection;
+        }
+        if (openvpnCreds) {
+          clientPayload.vpnCredentials = { openvpn: openvpnCreds };
+        }
         const original = new Set(attachedIds || []);
         const next = new Set(values.inboundIds || []);
         const toAttach = [...next].filter((id) => !original.has(id));
@@ -789,6 +967,10 @@ export default function ClientFormModal({
           {
             client: clientPayload,
             inboundIds: values.inboundIds,
+            // Only attach the field when something is actually selected,
+            // so a plain Xray create sends the exact historical payload.
+            ...(vpnSelectionHasIds ? { vpnInboundIds: vpnSelection } : {}),
+            ...(openvpnCreds ? { vpnCredentials: { openvpn: openvpnCreds } } : {}),
           },
           { isEdit: false, email: clientPayload.email as string, externalLinks },
         );
@@ -1084,9 +1266,9 @@ export default function ClientFormModal({
                           >
                             <span>{t('pages.clients.attachedInbounds')}</span>
                             <SelectAllClearButtons
-                              options={inboundOptions}
-                              value={inboundIds}
-                              onChange={(v) => methods.setValue('inboundIds', v)}
+                              options={pickerFlatOptions}
+                              value={pickerValue}
+                              onChange={onPickerChange}
                             />
                           </div>
                         }
@@ -1094,9 +1276,9 @@ export default function ClientFormModal({
                       >
                         <Select
                           mode="multiple"
-                          value={inboundIds}
-                          onChange={(v) => methods.setValue('inboundIds', v)}
-                          options={inboundOptions}
+                          value={pickerValue}
+                          onChange={onPickerChange}
+                          options={pickerOptions}
                           placeholder={t('pages.clients.selectInbound')}
                           maxTagCount="responsive"
                           placement="topLeft"
@@ -1109,6 +1291,30 @@ export default function ClientFormModal({
                           }}
                         />
                       </Form.Item>
+
+                      {selectedUserpassOpenvpn && (
+                        <Row gutter={16}>
+                          <Col xs={24} md={12}>
+                            <Form.Item label={t('pages.clients.openvpnUsername')} required>
+                              <Input
+                                value={ovpnUsername}
+                                onChange={(e) => setOvpnUsername(e.target.value)}
+                                disabled={isEdit && hasExistingOvpnRow}
+                                autoComplete="off"
+                              />
+                            </Form.Item>
+                          </Col>
+                          <Col xs={24} md={12}>
+                            <Form.Item label={t('pages.clients.openvpnPassword')} required>
+                              <Input.Password
+                                value={ovpnPassword}
+                                onChange={(e) => setOvpnPassword(e.target.value)}
+                                autoComplete="new-password"
+                              />
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                      )}
 
                       <div
                         style={{

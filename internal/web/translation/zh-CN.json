@@ -121,7 +121,6 @@
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
     "combinedPlan": "Combined plan — traffic is shared across all protocols",
     "allInOneProfile": "一体式配置文件",
-    "profilesByServer": "按服务器的配置文件",
     "ikev2AppleProfile": "IKEv2 — Apple 配置文件",
     "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
     "ikev2WindowsScript": "IKEv2 — Windows 设置脚本",
@@ -154,9 +153,7 @@
     "telegramShop": "电报商店",
     "admins": "Admins",
     "adminRoles": "Admin Roles",
-    "openvpn": "OpenVPN",
-    "openconnect": "OpenConnect",
-    "l2tp": "L2TP / IPsec"
+    "openvpn": "OpenVPN"
   },
   "pages": {
     "login": {
@@ -191,7 +188,8 @@
           "title": "Global",
           "desc": "Worldwide Access"
         }
-      }
+      },
+      "donateTitle": "Support Project (Reymit)"
     },
     "index": {
       "cpu": "CPU",
@@ -346,7 +344,11 @@
       "importKeepHostSettingsDesc": "保留本面板的监听地址、端口、基础路径、证书和节点身份，而不是使用上传文件中的值。",
       "telegramChannel": "官方 Telegram 频道",
       "telegramChannelDesc": "加入我们的官方 Telegram 频道以获取最新更新、指南和技术支持。",
-      "telegramChannelBtn": "加入频道"
+      "telegramChannelBtn": "加入频道",
+      "logLines": "Log lines",
+      "donateTitle": "Support NOVA-X Project",
+      "donateDesc": "Support the development and maintenance of NOVA-X Panel via Reymit donation.",
+      "donateBtn": "Donate (Reymit)"
     },
     "inbounds": {
       "totalDownUp": "总上传 / 下载",
@@ -786,7 +788,36 @@
         "autoSystemDnsToGateway": "系统 DNS 指向网关",
         "autoSystemDnsToGatewayTooltip": "仅限 Linux：将 systemd-resolved 指向 TUN 网关，使系统解析经过 Xray。需要设置网关，失败时 TUN 不会启动。",
         "autoSystemWfpBlockLeak": "阻止泄漏 (WFP)",
-        "autoSystemWfpBlockLeakTooltip": "仅限 Windows，需配合自动系统路由：dns 让 DNS 只走 TUN（需设置 DNS 服务器），misconfigtun 阻止没有任何路由指向 TUN 的 IP 版本。"
+        "autoSystemWfpBlockLeakTooltip": "仅限 Windows，需配合自动系统路由：dns 让 DNS 只走 TUN（需设置 DNS 服务器），misconfigtun 阻止没有任何路由指向 TUN 的 IP 版本。",
+        "echConfigList": "ECH config list",
+        "echConfigListHint": "Paste a base64 ECHConfigList, or build a dynamic one with the helper below.",
+        "echDynamicPlaceholder": "cloudflare-ech.com+https://dns.alidns.com/dns-query",
+        "echCdnWarningTitle": "ECH behind a CDN",
+        "echCdnWarningBody": "If this host is served through a CDN, the CDN terminates TLS and negotiates ECH itself, so this ECH config is ignored for CDN traffic. Use it only for hosts clients connect to directly.",
+        "echDynamicTitle": "Dynamic ECH",
+        "echDynamicIntro": "Build a dynamic ECH config from a public name plus a DNS-over-HTTPS resolver. Xray fetches the ECH keys from DNS and refreshes them automatically, so the config keeps working as keys rotate.",
+        "echExistingNotDynamic": "The current value is a static ECH config, not a dynamic one. Applying the helper will replace it.",
+        "echPresetLabel": "Preset",
+        "echPresetAdvanced": "Advanced (custom name / resolver)",
+        "echPresetOtherDomains": "Other domains",
+        "echDomainAuto": "Automatic (from SNI)",
+        "echDynamicDomain": "Public name (outer SNI)",
+        "echDynamicDoh": "DoH resolver",
+        "echDynamicCustom": "Custom resolver",
+        "echDynamicUnsupportedScheme": "Only https:// DoH URLs (or udp:// plain DNS endpoints) are supported.",
+        "echMainlandAdvisory": "Pick a resolver that is reachable from your clients’ networks — some public DoH resolvers are blocked or unreliable in certain regions.",
+        "echDynamicInvalid": "The current selection does not produce a valid dynamic ECH value.",
+        "echDynamicApply": "Apply",
+        "echDynamicOverwriteTitle": "Replace the current ECH config?",
+        "echDynamicOverwriteBody": "The field already has a value. Applying will replace it with:",
+        "echDynamicOverwriteConfirm": "Replace",
+        "echRecommended": "推荐",
+        "echDohGroup": {
+          "china": "中国",
+          "global": "全球",
+          "europe": "欧洲",
+          "udp": "UDP"
+        }
       },
       "info": {
         "mode": "模式",
@@ -806,7 +837,68 @@
         "peerNumberConfig": "Peer {n} 配置"
       },
       "sniffingDestOverride": "目标覆盖",
-      "advancedTitle": "高级设置"
+      "advancedTitle": "高级设置",
+      "unified": {
+        "addTitle": "添加入站",
+        "pickKind": "为新入站选择协议类型。",
+        "kindXray": "Xray",
+        "kindOpenvpn": "OpenVPN",
+        "kindOpenconnect": "OpenConnect (Cisco)",
+        "kindIkev2": "IKEv2",
+        "kindL2tp": "L2TP/IPsec",
+        "descXray": "VLESS、VMess、Trojan、Shadowsocks、WireGuard 及其他 Xray 协议。",
+        "descOpenvpn": "OpenVPN 服务器（TCP/UDP），支持证书或密码登录。",
+        "descOpenconnect": "Cisco AnyConnect / OpenConnect 服务器（ocserv）。",
+        "descIkev2": "在共享 strongSwan 栈上使用 EAP 登录的 IKEv2/IPsec。",
+        "descL2tp": "在共享 strongSwan 栈上使用预共享密钥的传统 L2TP/IPsec。",
+        "l2tpExists": "已存在——每台主机最多一个 L2TP 入站。",
+        "createTitle": "新建 {{kind}} 入站",
+        "editTitle": "编辑 {{kind}} 入站",
+        "name": "入站名称（英文，无空格）",
+        "namePattern": "a-z、0-9、- 或 _（最多 24 个字符）",
+        "port": "端口",
+        "proto": "协议",
+        "subnet": "隧道子网",
+        "remoteHost": "远程主机（用户连接地址）",
+        "listenAddress": "监听地址",
+        "listenAuto": "自动（服务器 IP）",
+        "listenCustom": "自定义",
+        "listenInvalid": "请输入有效的 IP 地址或主机名（不带协议或端口）",
+        "remotePort": "远程端口（0 = 与端口相同）",
+        "authMode": "登录方式",
+        "authUserpass": "用户名 + 密码",
+        "authCertpass": "证书 + 密码",
+        "authCert": "仅证书",
+        "tlsCrypt": "tls-crypt",
+        "extraDirectives": "额外指令（script/management 等危险指令会被拒绝）",
+        "tcpPort": "TCP 端口",
+        "udpPort": "UDP (DTLS) 端口",
+        "dtls": "DTLS",
+        "ciscoClientCompat": "Cisco 客户端兼容性",
+        "camouflageSecret": "伪装秘密路径",
+        "cookieTimeout": "Cookie / 恢复超时（秒）",
+        "idleTimeout": "空闲超时（秒）",
+        "dpd": "DPD（秒）",
+        "mobileDpd": "移动端 DPD（秒）",
+        "psk": "预共享密钥 (PSK)",
+        "dns1": "DNS 1",
+        "dns2": "DNS 2",
+        "enable": "启用",
+        "defaultBadge": "默认",
+        "manageClients": "管理客户端",
+        "deleteConfirm": "删除此 VPN 入站？",
+        "msgCreated": "入站已创建",
+        "msgUpdated": "入站已更新",
+        "msgDeleted": "入站已删除",
+        "msgFailed": "操作失败",
+        "cloneDesc": "以新名称和新端口创建此入站的副本，设置相同。有权使用原入站的用户也将有权使用副本。",
+        "attachDesc": "将现有用户（{count} 个可用）附加到此入站 — 相同的用户名/密码和共享流量。其其他入站不受影响。",
+        "attachNoCandidates": "没有可附加的用户 — 所有人都已拥有此入站的权限，或者尚无用户。",
+        "portInUse": "此端口已被占用",
+        "defaultNotDeletable": "The default inbound of a kind cannot be deleted"
+      },
+      "bulkDelete": "批量删除",
+      "setSuccess": "Certificate applied successfully"
     },
     "clients": {
       "tabBasics": "基本",
@@ -844,7 +936,8 @@
       "clearAllFilters": "清除全部",
       "filters": {
         "nodes": "节点",
-        "localPanel": "本机（此面板）"
+        "localPanel": "本机（此面板）",
+        "inbounds": "入站"
       },
       "showingCount": "显示 {shown} / {total}",
       "sortOldest": "最旧优先",
@@ -1080,7 +1173,10 @@
       "bulkAdjustTargetAll": "All clients ({count})",
       "skipUnlimitedUsers": "Skip unlimited users (unlimited traffic or expiry)",
       "skipUnlimitedUsersDesc": "Clients with unlimited traffic (Total=0) or unlimited expiry (Expiry=0) will not be modified.",
-      "bulkAdvancedSettings": "Advanced Settings (Flow, HWID, Proxy Tag)"
+      "bulkAdvancedSettings": "Advanced Settings (Flow, HWID, Proxy Tag)",
+      "openvpnUsername": "OpenVPN 用户名",
+      "openvpnPassword": "OpenVPN 密码",
+      "openvpnCredentialsRequired": "Enter the OpenVPN username and password for the selected OpenVPN inbound"
     },
     "groups": {
       "name": "名称",
@@ -2379,12 +2475,14 @@
       "defaultOutboundDesc": "未匹配任何路由规则的流量走此出站（列表中的第一个出站）。",
       "routingScript": "路由脚本",
       "routingScriptDesc": "定义了 HandleRoute 的 .lua 文件路径，可为绝对路径或相对于 Xray bin 目录的路径。设置后由脚本选择所有路由，Xray 会忽略全部路由规则，包括面板的 api 规则：请把 api 入站路由到 api 出站，否则流量统计和客户端变更的实时生效都会停止。文件不存在或无效时 Xray 无法启动。",
-      "routingScriptActive": "已在“{section}”中设置路由脚本，因此 Xray 会忽略这些规则。"
+      "routingScriptActive": "已在“{section}”中设置路由脚本，因此 Xray 会忽略这些规则。",
+      "balancerLabel": "Balancer"
     },
     "hosts": {
       "addHost": "添加主机",
       "editHost": "编辑主机",
       "selectInbound": "选择一个入站",
+      "targetXray": "Xray 入站",
       "selectedCount": "已选 {count} 项",
       "summary": {
         "total": "总计",
@@ -2409,6 +2507,7 @@
         "remark": "备注",
         "serverDescription": "描述",
         "inbound": "入站",
+        "targetKind": "目标",
         "address": "地址",
         "port": "端口",
         "endpoint": "端点",
@@ -2436,7 +2535,9 @@
         "tags": "标签",
         "nodeGuids": "节点",
         "excludeFromSubTypes": "从格式中排除",
-        "inheritAddress": "继承地址"
+        "inheritAddress": "继承地址",
+        "randomCount": "Random address count",
+        "sniSharedRandom": "Shared random SNI"
       },
       "hints": {
         "address": "留空则继承入站自身的地址。",
@@ -2446,7 +2547,8 @@
         "serverDescription": "可选备注，显示在备注下方。",
         "allowInsecure": "跳过 TLS 证书验证（allowInsecure / skip-cert-verify）。",
         "vlessRoute": "嵌入 UUID 的单个 VLESS 路由值（0-65535），例如 443。留空表示不路由。",
-        "remark": "此主机的纯文本标签。仅当入站没有自己的备注时，才作为配置名称显示。"
+        "remark": "此主机的纯文本标签。仅当入站没有自己的备注时，才作为配置名称显示。",
+        "mihomoX25519": "Use X25519 key exchange in subscription links generated for Mihomo clients."
       },
       "remarkVars": {
         "title": "模板变量",
@@ -2497,7 +2599,8 @@
         "delete": "删除主机",
         "badTag": "无效的标签",
         "badVlessRoute": "请输入 0 到 65535 之间的单个数字"
-      }
+      },
+      "dragToReorder": "拖动以重新排序"
     },
     "sponsors": {
       "title": "赞助商",
@@ -2576,7 +2679,11 @@
         "installSuccess": "NOVA Tunnel core installed successfully",
         "removeSuccess": "Tunnel successfully removed",
         "benchmarkSuccess": "Carrier benchmark completed successfully",
-        "autoPilotSuccess": "Carrier auto-pilot setting updated"
+        "autoPilotSuccess": "Carrier auto-pilot setting updated",
+        "addPortSuccess": "Port added successfully",
+        "editPortsSuccess": "Ports updated successfully",
+        "inboundCreated": "Inbound created",
+        "removePortSuccess": "Port removed successfully"
       },
       "tabOneLiner": "Iran Server One-Liner",
       "tabAdvanced": "Advanced Manual Setup",
@@ -2648,7 +2755,26 @@
       "inboundHostPlaceholder": "your iran domain",
       "tunnelPanelOption": "🛡️ GRETAP (Linux Kernel + NFTables - Fast Path)",
       "cardTunnelPanelTitle": "GRETAP Kernel Tunnel",
-      "tunnelRouting": "Routing Engine"
+      "tunnelRouting": "Routing Engine",
+      "activeMode": "Active mode",
+      "addPortAndGetCmd": "Add port & get command",
+      "addPortDesc": "Add a port to create the tunnel inbound",
+      "addPortModalTitle": "Add port",
+      "autoCreateInboundCheck": "Create the inbound automatically",
+      "invalidPortNumber": "Invalid port number",
+      "iranOneLinerInstruction": "Run this command on the Iran server",
+      "newPortNumber": "New port number",
+      "portAddedSuccessTitle": "Port added",
+      "removePortBtn": "Remove port",
+      "removePortConfirmDesc": "This port and its inbound will be removed.",
+      "removePortConfirmTitle": "Remove this port?",
+      "statusRunning": "Running",
+      "statusWaitingPeer": "Waiting for Peer Relay",
+      "statusReady": "Ready (UP)",
+      "teardownModalTitle": "Iran Server Teardown Command",
+      "teardownAlertTitle": "Crucial Action: Prevent Bandwidth Waste on Iran Server",
+      "teardownAlertDesc": "Tunnel has been removed from foreign server. To prevent packet looping, bandwidth loss and clear lingering sockets, run this one-liner command on your Iran server:",
+      "teardownBtn": "Iran Teardown Command"
     },
     "telegramShop": {
       "title": "Telegram Shop",
@@ -2706,7 +2832,15 @@
       "installDepsSuccess": "Bot prerequisites installed successfully.",
       "installDepsError": "Failed to install bot prerequisites.",
       "domainLabel": "Bot & Mini App Domain",
-      "domainExtra": "Domain pointed to this server for Mini App and Web Panel access (e.g. shop.example.com)"
+      "domainExtra": "Domain pointed to this server for Mini App and Web Panel access (e.g. shop.example.com)",
+      "restoreBtn": "Restore Bot Backup",
+      "restoring": "Restoring backup file and starting bot...",
+      "restoreSuccess": "✅ Bot backup restored successfully and service active.",
+      "restoreFailed": "❌ Failed to restore bot backup",
+      "restoreFileRequired": "Please select a valid backup file (.sql or .tar.gz).",
+      "backupBtn": "Export Bot Backup",
+      "backupStarted": "Bot database backup download initiated.",
+      "backupFailed": "❌ Failed to export bot backup"
     },
     "openconnect": {
       "installed": "Installed",
@@ -2880,6 +3014,11 @@
       "subLink": "订阅链接",
       "createError": "创建统一客户失败",
       "loadError": "加载入站失败"
+    },
+    "setting": {
+      "toasts": {
+        "saveSuccess": "Settings saved successfully"
+      }
     }
   },
   "tgbot": {
@@ -3202,6 +3341,106 @@
     "apiTokenNameHint": "取一个以后能认出的名称。",
     "createdAt": "创建于",
     "telegramShopAccess": "Telegram 商店访问权限",
-    "telegramShopAccessHint": "为此管理员在侧边栏显示或隐藏 Telegram 商店菜单。"
-  }
+    "telegramShopAccessHint": "为此管理员在侧边栏显示或隐藏 Telegram 商店菜单。",
+    "adminUnit": "Admin",
+    "createSuccess": "Admin created successfully",
+    "currentUsage": "Current usage",
+    "dataLimit": "Data limit",
+    "deleteSuccess": "Admin deleted successfully",
+    "editSuccess": "Admin updated successfully",
+    "exceededLimit": "Exceeded limit",
+    "lifetimeUsage": "Lifetime usage",
+    "modeCurrent": "Current",
+    "modeLifetime": "Lifetime",
+    "removeAllUsersFailed": "Failed to remove all users",
+    "removeAllUsersSuccess": "All users removed successfully",
+    "resetUsageFailed": "Failed to reset usage",
+    "resetUsageSuccess": "Usage reset successfully",
+    "topConsumer": "Top consumer",
+    "totalClients": "Total clients",
+    "totalCurrentUsed": "Total current usage",
+    "totalLifetimeUsed": "Total lifetime usage",
+    "usageAnalyticsDesc": "Traffic usage across admins",
+    "usageAnalyticsTitle": "Usage analytics"
+  },
+  "bulk": {
+    "applyTemplate": "Apply template",
+    "targets": "Targets"
+  },
+  "community": "Community",
+  "copyFail": "Copy failed",
+  "copyVariable": "Copy variable",
+  "coreEditor": {
+    "tagPicker": {
+      "addCustomTag": "Add custom tag",
+      "allMatchingAdded": "All matching tags are already added",
+      "apply": "Apply",
+      "chooseTag": "Choose a tag",
+      "customPlaceholder": "Custom tag…",
+      "customTag": "Custom tag",
+      "customValueActive": "Custom value is active",
+      "noMatches": "No matching tags",
+      "noProfileTags": "No profile tags",
+      "removeTag": "Remove tag",
+      "searchOrAdd": "Search or add",
+      "searchTags": "Search tags",
+      "selectedTags": "Selected tags",
+      "useSearchAsTag": "Use search text as a tag"
+    }
+  },
+  "disable": "Disable",
+  "donation": {
+    "starOnGitHub": "Star on GitHub"
+  },
+  "duplicate": "Duplicate",
+  "empty": "Empty",
+  "error": "Error",
+  "goal": {
+    "contribute": "Contribute",
+    "currentGoal": "Current goal",
+    "githubProgress": "GitHub progress",
+    "githubStarsUnit": "stars",
+    "of": "of",
+    "progress": "Progress",
+    "remaining": "Remaining"
+  },
+  "gridView": "Grid view",
+  "groups": "Groups",
+  "hostsDialog": {
+    "variables": {
+      "title": "Variables"
+    }
+  },
+  "itemsPerPage": "Items per page",
+  "language": {
+    "title": "Language"
+  },
+  "listView": "List view",
+  "next": "Next",
+  "pasarguard": "Pasarguard",
+  "platform": "Platform",
+  "previous": "Previous",
+  "select": "Select",
+  "setOwnerModal": {
+    "title": "Set owner"
+  },
+  "settings": {
+    "cores": {
+      "title": "Cores"
+    }
+  },
+  "sidebar": {
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar"
+  },
+  "support": "Support",
+  "supportUs": "Support us",
+  "templates": {
+    "nonSudoGroupsExistingWarning": "Some groups already exist and will be kept."
+  },
+  "tutorial": "Tutorial",
+  "view": "View",
+  "viewMode": "View mode",
+  "warning": "Warning",
+  "apply": "Apply"
 }

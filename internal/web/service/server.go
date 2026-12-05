@@ -1858,7 +1858,14 @@ var lazilyMintedSettingKeys = map[string]bool{
 
 func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) error {
 	if database.IsPostgres() {
-		return s.importPostgresDB(file, keepHostSettings)
+		err := s.importPostgresDB(file, keepHostSettings)
+		if err == nil {
+			// The imported registry may lack inbounds whose daemons
+			// are still running: stop the orphans (see the SQLite
+			// success tail below).
+			NewOpenVPNService().ReconcileOpenVPNDaemons()
+		}
+		return err
 	}
 	kind, err := sniffUploadKind(file)
 	if err != nil {
@@ -1984,6 +1991,13 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 			logger.Warningf("Warning: failed to remove fallback file: %v", rerr)
 		}
 	}
+
+	// The import swapped ONLY the database: daemons materialised after
+	// the backup was taken (and daemons of now-disabled inbounds) are
+	// still running for a registry that may not contain them. Reconcile
+	// before returning — the panel restart the caller schedules runs
+	// the same pass again at startup, harmlessly.
+	NewOpenVPNService().ReconcileOpenVPNDaemons()
 	return nil
 }
 

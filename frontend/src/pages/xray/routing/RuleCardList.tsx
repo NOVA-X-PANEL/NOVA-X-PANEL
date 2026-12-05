@@ -152,7 +152,7 @@ export default function RuleCardList({
               <div className="flow-side flow-side-target">
                 <span className="flow-label">
                   {rule.balancerTag
-                    ? t('pages.xray.balancer') || 'Balancer'
+                    ? t('pages.xray.balancerLabel')
                     : t('pages.xray.Outbounds')}
                 </span>
                 {rule.outboundTag ? (

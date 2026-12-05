@@ -29,6 +29,16 @@ interface SubPageData {
     name?: string;
     password?: string;
     downloadUrl?: string;
+    /** Per-inbound profiles (multi-inbound delivery). */
+    profiles?: {
+      name: string;
+      remark?: string;
+      inboundId?: number;
+      proto?: string;
+      port?: number;
+      downloadUrl: string;
+    }[];
+    allInOneUrl?: string;
   } | null;
   openconnect?: {
     enabled?: boolean;

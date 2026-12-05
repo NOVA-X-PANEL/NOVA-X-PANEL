@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 
-import { HostFormSchema } from '@/schemas/api/host';
+import { BulkAddHostSchema, HostFormSchema, HostRecordSchema } from '@/schemas/api/host';
 
 describe('HostFormSchema', () => {
   const valid = {
@@ -74,5 +74,33 @@ describe('HostFormSchema', () => {
     expect(parsed.security).toBe('same');
     expect(parsed.port).toBe(0);
     expect(parsed.tags).toEqual([]);
+  });
+
+  it('defaults inboundKind to "" (Xray target) and accepts VPN kinds', () => {
+    expect(HostFormSchema.parse({ inboundId: 1, remark: 'r' }).inboundKind).toBe('');
+    for (const kind of ['openvpn', 'openconnect', 'ikev2', 'l2tp'] as const) {
+      expect(HostFormSchema.parse({ ...valid, inboundKind: kind }).inboundKind).toBe(kind);
+    }
+    expect(() => HostFormSchema.parse({ ...valid, inboundKind: 'wireguard' })).toThrow();
+  });
+
+  it('carries inboundKind through the bulk payload and host records', () => {
+    const bulk = BulkAddHostSchema.parse({
+      inboundIds: [3],
+      inboundKind: 'openvpn',
+      remark: 'vpn-host',
+      hosts: ['cdn.example.com'],
+    });
+    expect(bulk.inboundKind).toBe('openvpn');
+
+    const legacy = HostRecordSchema.parse({ groupId: 'g1', inboundIds: [1], hosts: [] });
+    expect(legacy.inboundKind).toBe('');
+    const vpn = HostRecordSchema.parse({
+      groupId: 'g2',
+      inboundIds: [3],
+      inboundKind: 'ikev2',
+      hosts: ['ike.example.com'],
+    });
+    expect(vpn.inboundKind).toBe('ikev2');
   });
 });

@@ -18,6 +18,8 @@ import {
   BulkDetachResultSchema,
   DelDepletedResultSchema,
   type ClientHydrate,
+  type ClientVpnCredentials,
+  type ClientVpnInboundSelection,
   type ClientRecord,
   type ClientTraffic,
   type ClientsSummary,
@@ -44,7 +46,15 @@ export type ExternalLinkInput = {
   namePrefix: string;
 };
 
-export type { ClientRecord, ClientTraffic, ClientsSummary, InboundOption, ExternalLink };
+export type {
+  ClientRecord,
+  ClientTraffic,
+  ClientsSummary,
+  InboundOption,
+  ExternalLink,
+  ClientVpnCredentials,
+  ClientVpnInboundSelection,
+};
 
 const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } } as const;
 

@@ -497,12 +497,26 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 
 	var ovpnUser model.OpenVPNUser
 	db := database.GetDB()
-	// NOVA: Module-only identities (an OpenVPN user and NO Xray clients) keep
-	// the historical behaviour: the page shows the OpenVPN profile instead of
-	// links. Combined identities (Xray clients AND module users) fall through
-	// to the normal page — getSubs has already folded the module usage into
-	// the traffic aggregate, and the page renders per-protocol cards.
-	if db.Where("sub_id = ? OR name = ? OR email = ?", subId, subId, subId).First(&ovpnUser).Error == nil && ovpnUser.Id > 0 && len(subs) == 0 {
+	// NOVA: Module-only identities (a VPN-module user and NO Xray clients)
+	// keep the historical behaviour: the page shows the module profiles
+	// instead of links. Combined identities (Xray clients AND module
+	// users) fall through to the normal page — getSubs has already folded
+	// the module usage into the traffic aggregate, and the page renders
+	// per-protocol cards.
+	moduleOnly := false
+	// The OpenVPN module-only branch serves INBOUND-scope users only:
+	// a module-scope user belongs to the legacy module section and
+	// their id is unknown to the subscription surface (404 below),
+	// exactly like the identity folding in resolveModuleIdentity.
+	var ovpnCandidates []model.OpenVPNUser
+	_ = db.Where("sub_id = ? OR name = ? OR email = ?", subId, subId, subId).Find(&ovpnCandidates).Error
+	for i := range ovpnCandidates {
+		if ovpnCandidates[i].EffectiveScope() == model.VpnScopeInbound {
+			ovpnUser = ovpnCandidates[i]
+			break
+		}
+	}
+	if ovpnUser.Id > 0 && len(subs) == 0 {
 		// Fold sibling modules (OpenConnect / L2TP) into the module totals.
 		identity := resolveModuleIdentity(subId, []string{ovpnUser.Name, ovpnUser.Email})
 		totalByte := ovpnUser.TotalGB * 1024 * 1024 * 1024
@@ -536,21 +550,39 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 		emails = []string{ovpnUser.Name}
 		subs = []string{}
 		err = nil
-	} else if err != nil {
-		writeSubError(c, err)
-		return PageData{}, false
-	} else if len(subs) == 0 {
-		// A known client can legitimately have no active links when disabled or
-		// expired. Keep its info page available, but never infer or expose links
-		// from the underlying external-link records here.
-		var knownClients int64
-		if queryErr := db.Model(&model.ClientRecord{}).Where("sub_id = ?", subId).Count(&knownClients).Error; queryErr != nil {
-			writeSubError(c, queryErr)
+		moduleOnly = true
+	}
+	if !moduleOnly && len(subs) == 0 {
+		// H4: customers whose ONLY identity lives in the OpenConnect or
+		// L2TP/IPsec module never matched the OpenVPN-only branch above
+		// and fell through to a 404 despite having a complete page to
+		// show (subPageContext renders their protocol blocks). Resolve
+		// them the same way before treating the id as unknown.
+		if mTraffic, mEmails, ok := moduleOnlyTraffic(subId); ok {
+			traffic, emails = mTraffic, mEmails
+			subs = []string{}
+			err = nil
+			moduleOnly = true
+		}
+	}
+	if !moduleOnly {
+		if err != nil {
+			writeSubError(c, err)
 			return PageData{}, false
 		}
-		if knownClients == 0 {
-			writeSubError(c, nil)
-			return PageData{}, false
+		if len(subs) == 0 {
+			// A known client can legitimately have no active links when disabled or
+			// expired. Keep its info page available, but never infer or expose links
+			// from the underlying external-link records here.
+			var knownClients int64
+			if queryErr := db.Model(&model.ClientRecord{}).Where("sub_id = ?", subId).Count(&knownClients).Error; queryErr != nil {
+				writeSubError(c, queryErr)
+				return PageData{}, false
+			}
+			if knownClients == 0 {
+				writeSubError(c, nil)
+				return PageData{}, false
+			}
 		}
 	}
 	subURL, subJsonURL, subClashURL := subReq.BuildURLs(a.subPath, a.subJsonPath, a.subClashPath, subId)
@@ -569,6 +601,51 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
 	return page, true
+}
+
+// moduleOnlyTraffic reports whether subId belongs to a customer whose
+// only identity lives in the OpenConnect or L2TP/IPsec module — no
+// OpenVPN user (that branch is handled by the caller) and no Xray
+// client records — and if so builds the page traffic aggregate for
+// them, folding sibling module rows that share the primary row's
+// name/email. It returns ok=false for unknown ids and for combined
+// identities, so those keep their existing behaviour (404 / the
+// regular page) exactly.
+func moduleOnlyTraffic(subId string) (xray.ClientTraffic, []string, bool) {
+	identity := resolveModuleIdentity(subId, nil)
+	if identity.ovpn != nil || (identity.oc == nil && identity.l2tp == nil) {
+		return xray.ClientTraffic{}, nil, false
+	}
+	db := database.GetDB()
+	var xrayClients int64
+	if err := db.Model(&model.ClientRecord{}).Where("sub_id = ?", subId).Count(&xrayClients).Error; err != nil || xrayClients > 0 {
+		return xray.ClientTraffic{}, nil, false
+	}
+	primaryName, primaryEmail, enable := "", "", false
+	if identity.oc != nil {
+		primaryName, primaryEmail, enable = identity.oc.Name, identity.oc.Email, identity.oc.Enable
+	} else {
+		primaryName, primaryEmail, enable = identity.l2tp.Name, identity.l2tp.Email, identity.l2tp.Enable
+	}
+	// Re-resolve with the primary row's aliases so sibling module rows
+	// registered under the same name/email fold into the totals,
+	// mirroring the OpenVPN module-only branch.
+	full := resolveModuleIdentity(subId, []string{primaryName, primaryEmail})
+	up, down, totalBytes, expiry := full.usage()
+	if full.oc != nil && full.oc.Enable {
+		enable = true
+	}
+	if full.l2tp != nil && full.l2tp.Enable {
+		enable = true
+	}
+	return xray.ClientTraffic{
+		Email:      primaryName,
+		Up:         up,
+		Down:       down,
+		Total:      totalBytes,
+		ExpiryTime: expiry,
+		Enable:     enable,
+	}, []string{primaryName}, true
 }
 
 func dedupeEmails(emails []string) []string {
@@ -1018,6 +1095,13 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 			}
 		}
 	}
+	// The subscription page/info is a unified surface: only an
+	// INBOUND-scope OpenVPN user appears on it. A module-scope user
+	// keeps their own profile download endpoints but has no page here.
+	if hasOvpn && ovpnUser.EffectiveScope() != model.VpnScopeInbound {
+		hasOvpn = false
+		ovpnUser = model.OpenVPNUser{}
+	}
 	var ovpnMap map[string]any
 	var vpnMap map[string]any
 	if hasOvpn && ovpnUser.Enable {
@@ -1066,7 +1150,7 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		// The legacy single-endpoint fields above stay untouched and keep
 		// describing the DEFAULT inbound.
 		inboundSvc := service.NewVpnInboundService()
-		allInbounds, _ := inboundSvc.ListInbounds("")
+		allInbounds, _ := inboundSvc.ListInboundsScoped("", model.VpnScopeInbound)
 		if ovpnMap != nil && identity.ovpn != nil {
 			entitled := service.EntitledInboundIds(identity.ovpn.InboundIds, model.VpnInboundKindOpenVPN, allInbounds)
 			profiles := []map[string]any{}
@@ -1078,6 +1162,8 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 					"name":        ib.Name,
 					"remark":      ib.Remark,
 					"inboundId":   ib.Id,
+					"proto":       ib.Proto,
+					"port":        ib.PublicRemotePort(),
 					"downloadUrl": base + "/ovpn/" + ib.Name,
 				})
 			}
@@ -1179,11 +1265,21 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 				if server == "" {
 					server = l2tpHost
 				}
+				remoteId := server
+				// A Host attached to this inbound overrides the
+				// advertised server; its SNI becomes the remoteId.
+				if addr, _, sni, ok := service.VpnInboundHostOverride(&ib); ok {
+					server = addr
+					remoteId = addr
+					if sni != "" {
+						remoteId = sni
+					}
+				}
 				ikev2Servers = append(ikev2Servers, map[string]any{
 					"name":             ib.Name,
 					"remark":           ib.Remark,
 					"server":           server,
-					"remoteId":         server,
+					"remoteId":         remoteId,
 					"mobileconfigUrl":  base + "/ikev2.mobileconfig?inbound=" + ib.Name,
 					"sswanUrl":         base + "/ikev2.sswan?inbound=" + ib.Name,
 					"windowsScriptUrl": base + "/ikev2.ps1?inbound=" + ib.Name,

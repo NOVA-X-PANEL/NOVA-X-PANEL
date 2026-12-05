@@ -87,12 +87,19 @@ func (a *SUBController) resolveModuleIdentityForSub(c *gin.Context, subId string
 // the user's entitlement to it. ok=false means "answer 404" (unknown ref
 // and not-entitled are indistinguishable to the caller, by design).
 func entitledInbound(storedIds, kind, ref string) (*model.VpnInbound, bool) {
+	return entitledInboundScoped(storedIds, kind, ref, "")
+}
+
+// entitledInboundScoped is entitledInbound resolved within one OpenVPN
+// surface scope: an OpenVPN profile download only ever resolves
+// inbounds of the downloading user's own scope.
+func entitledInboundScoped(storedIds, kind, ref string, scope string) (*model.VpnInbound, bool) {
 	svc := service.NewVpnInboundService()
-	ib, err := svc.ResolveInboundByRef(kind, ref)
+	ib, err := svc.ResolveInboundByRefScoped(kind, ref, scope)
 	if err != nil || ib == nil {
 		return nil, false
 	}
-	all, err := svc.ListInbounds("")
+	all, err := svc.ListInboundsScoped("", scope)
 	if err != nil {
 		return nil, false
 	}
@@ -117,7 +124,7 @@ func (a *SUBController) subOpenVPNProfile(c *gin.Context) {
 		c.String(http.StatusForbidden, "OpenVPN account is disabled")
 		return
 	}
-	ib, ok := entitledInbound(user.InboundIds, model.VpnInboundKindOpenVPN, c.Param("inbound"))
+	ib, ok := entitledInboundScoped(user.InboundIds, model.VpnInboundKindOpenVPN, c.Param("inbound"), user.EffectiveScope())
 	if !ok || !ib.Enable {
 		c.String(http.StatusNotFound, "OpenVPN profile not found for this subscription")
 		return

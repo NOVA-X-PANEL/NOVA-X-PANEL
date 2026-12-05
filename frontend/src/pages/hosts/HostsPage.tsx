@@ -20,6 +20,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useHostsQuery, type HostRecord } from '@/api/queries/useHostsQuery';
 import { useHostMutations } from '@/api/queries/useHostMutations';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
+import { useUnifiedInbounds } from '@/api/queries/useUnifiedInbounds';
 import AppSidebar from '@/layouts/AppSidebar';
 import { setMessageInstance } from '@/utils/messageBus';
 import type { BulkAddHostValues } from '@/schemas/api/host';
@@ -40,6 +41,7 @@ export default function HostsPage() {
   const { bulkCreate, update, remove, setEnable, reorder, bulkSetEnable, bulkDel } =
     useHostMutations();
   const { data: inboundOptions = [] } = useInboundOptions();
+  const { vpnInbounds = [] } = useUnifiedInbounds();
 
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
@@ -238,6 +240,7 @@ export default function HostsPage() {
                     <HostList
                       hosts={visibleHosts}
                       inboundOptions={inboundOptions}
+                      vpnInbounds={vpnInbounds}
                       loading={loading}
                       isMobile={isMobile}
                       selectedGroupIds={selectedGroupIds}
@@ -264,6 +267,7 @@ export default function HostsPage() {
           mode={formMode}
           host={formHost}
           inboundOptions={inboundOptions}
+          vpnInbounds={vpnInbounds}
           existingHosts={hosts}
           save={onSave}
           onOpenChange={setFormOpen}

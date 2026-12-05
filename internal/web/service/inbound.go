@@ -1684,7 +1684,7 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 		if err := tx.Delete(model.Inbound{}, id).Error; err != nil {
 			return err
 		}
-		if _, err := database.DeleteHosts(tx, "inbound_id = ?", id); err != nil {
+		if _, err := database.DeleteHosts(tx, "inbound_id = ? AND "+model.HostXrayKindCondition, id); err != nil {
 			return err
 		}
 		// Drop the deleted inbound from any sub-balancer that selects it; a

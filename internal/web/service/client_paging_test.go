@@ -790,3 +790,100 @@ func TestCaseVariants(t *testing.T) {
 		t.Fatalf("ASCII variants = %v", got)
 	}
 }
+
+// TestListPagedIncludesModuleOnlyClients: a user created directly in
+// a VPN module (no Xray ClientRecord) must appear in the clients list
+// as a first-class row with its VPN badge, and the header counters
+// must count it.
+func TestListPagedIncludesModuleOnlyClients(t *testing.T) {
+	svc, inboundSvc, settingSvc := setupPagingServices(t)
+	db := database.GetDB()
+
+	ovpnDef, _, _, _ := unifiedDefaults(t)
+	if err := db.Create(&model.OpenVPNUser{
+		Name: "module_only", Password: "pw", Enable: true, TotalGB: 5,
+		SubId: "sub-module-only", InboundIds: model.FormatInboundIds([]int{ovpnDef.Id}),
+	}).Error; err != nil {
+		t.Fatalf("create module user: %v", err)
+	}
+
+	resp, err := svc.ListPaged(inboundSvc, settingSvc, ClientPageParams{Page: 1, PageSize: 25}, allClientScope())
+	if err != nil {
+		t.Fatalf("ListPaged: %v", err)
+	}
+	if resp.Summary.Total != 1 || resp.Total != 1 {
+		t.Fatalf("summary/total = %d/%d, want 1/1 (module-only client counted)", resp.Summary.Total, resp.Total)
+	}
+	if len(resp.Items) != 1 {
+		t.Fatalf("items = %d, want 1", len(resp.Items))
+	}
+	row := resp.Items[0]
+	if !row.ModuleOnly || row.Email != "module_only" {
+		t.Fatalf("row = %+v, want the module-only row keyed by its username", row)
+	}
+	if len(row.VpnAttachments) != 1 || row.VpnAttachments[0].Kind != model.VpnInboundKindOpenVPN || row.VpnAttachments[0].InboundId != ovpnDef.Id {
+		t.Fatalf("vpnAttachments = %+v, want the OpenVPN default inbound badge", row.VpnAttachments)
+	}
+	if row.TotalGB != 5*(1024*1024*1024) {
+		t.Fatalf("totalGB = %d, want 5 GiB in bytes", row.TotalGB)
+	}
+
+	// Search matches the module-only row by username.
+	resp2, err := svc.ListPaged(inboundSvc, settingSvc, ClientPageParams{Page: 1, PageSize: 25, Search: "module_on"}, allClientScope())
+	if err != nil {
+		t.Fatalf("ListPaged (search): %v", err)
+	}
+	if resp2.Filtered != 1 || len(resp2.Items) != 1 {
+		t.Fatalf("search filtered/items = %d/%d, want 1/1", resp2.Filtered, len(resp2.Items))
+	}
+}
+
+// TestListPagedFoldsModuleRowsIntoRecord: a module user sharing the
+// record's subscription identity appears exactly once — on the record
+// row, with the Xray inbound ids and the VPN badge together.
+func TestListPagedFoldsModuleRowsIntoRecord(t *testing.T) {
+	svc, inboundSvc, settingSvc := setupPagingServices(t)
+	db := database.GetDB()
+
+	seedPagingClients(t)
+	ovpnDef, _, _, _ := unifiedDefaults(t)
+	var rec model.ClientRecord
+	if err := db.Order("id ASC").First(&rec).Error; err != nil {
+		t.Fatalf("seeded record: %v", err)
+	}
+	if err := db.Create(&model.OpenVPNUser{
+		Name: "folded_ovpn", Password: "pw", Enable: true, TotalGB: 5,
+		SubId: rec.SubID, InboundIds: model.FormatInboundIds([]int{ovpnDef.Id}),
+	}).Error; err != nil {
+		t.Fatalf("create module user: %v", err)
+	}
+
+	resp, err := svc.ListPaged(inboundSvc, settingSvc, ClientPageParams{Page: 1, PageSize: 100}, allClientScope())
+	if err != nil {
+		t.Fatalf("ListPaged: %v", err)
+	}
+	found := 0
+	for _, item := range resp.Items {
+		if item.Email != rec.Email {
+			continue
+		}
+		found++
+		if item.ModuleOnly {
+			t.Fatalf("folded row marked moduleOnly: %+v", item)
+		}
+		if len(item.VpnAttachments) != 1 || item.VpnAttachments[0].Kind != model.VpnInboundKindOpenVPN {
+			t.Fatalf("folded row badges = %+v, want one OpenVPN badge", item.VpnAttachments)
+		}
+		if len(item.InboundIds) == 0 {
+			t.Fatalf("folded row lost its Xray inbound ids: %+v", item)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("record row occurrences = %d, want exactly 1 (no double listing)", found)
+	}
+	for _, item := range resp.Items {
+		if item.ModuleOnly {
+			t.Fatalf("unexpected module-only row in list: %+v", item)
+		}
+	}
+}

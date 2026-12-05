@@ -1,4 +1,5 @@
-import { memo } from 'react';
+import { Fragment, memo } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Popover, Tag, Tooltip } from 'antd';
 import {
@@ -11,7 +12,10 @@ import {
 } from '@ant-design/icons';
 
 import { formatInboundLabel } from '@/lib/inbounds/label';
+import { vpnKindLabelKey } from '@/lib/clients/vpn-picker';
+import type { VpnInboundKind } from '@/api/queries/useUnifiedInbounds';
 import type { InboundOption } from '@/hooks/useClients';
+import type { ClientVpnAttachment } from '@/schemas/client';
 
 interface ClientRowActionsProps {
   email: string;
@@ -122,6 +126,9 @@ interface ClientInboundChipsProps {
   inboundsById: Record<number, InboundOption>;
   protocolColors: Record<string, string>;
   chipLimit: number;
+  /** VPN module attachments folded onto the same identity; they share
+   * the chip budget and the +N overflow count with the Xray chips. */
+  vpnItems?: ClientVpnAttachment[];
 }
 
 // Attachments never change on a traffic push either, so the same memoisation
@@ -131,8 +138,11 @@ export const ClientInboundChips = memo(function ClientInboundChips({
   inboundsById,
   protocolColors,
   chipLimit,
+  vpnItems,
 }: ClientInboundChipsProps) {
-  if (ids.length === 0) return <span className="cell-empty">—</span>;
+  const { t } = useTranslation();
+  const vpn = vpnItems ?? [];
+  if (ids.length === 0 && vpn.length === 0) return <span className="cell-empty">—</span>;
 
   const label = (id: number) => {
     const ib = inboundsById[id];
@@ -141,24 +151,49 @@ export const ClientInboundChips = memo(function ClientInboundChips({
   const chip = (id: number) => {
     const proto = (inboundsById[id]?.protocol || '').toLowerCase();
     return (
-      <Tooltip key={id} title={label(id)}>
+      <Tooltip key={`xray-${id}`} title={label(id)}>
         <Tag color={protocolColors[proto] ?? 'default'} style={CHIP_STYLE}>
           {label(id)}
         </Tag>
       </Tooltip>
     );
   };
+  const vpnLabel = (item: ClientVpnAttachment) => {
+    const kind = t(vpnKindLabelKey(item.kind as VpnInboundKind));
+    return item.remark ? `${kind} · ${item.remark}` : kind;
+  };
+  const vpnChip = (item: ClientVpnAttachment) => (
+    <Tooltip key={`vpn-${item.kind}-${item.inboundId}`} title={vpnLabel(item)}>
+      <Tag color="purple" style={CHIP_STYLE}>
+        {vpnLabel(item)}
+      </Tag>
+    </Tooltip>
+  );
 
-  const visible = ids.slice(0, chipLimit);
-  const overflow = ids.slice(chipLimit);
+  // One shared budget: Xray chips first, then VPN badges; the +N
+  // overflow counts every attachment kind.
+  const renderers: Array<() => ReactNode> = [
+    ...ids.map((id) => () => chip(id)),
+    ...vpn.map((item) => () => vpnChip(item)),
+  ];
+  const visible = renderers.slice(0, chipLimit);
+  const overflow = renderers.slice(chipLimit);
   return (
     <>
-      {visible.map(chip)}
+      {visible.map((render, i) => (
+        <Fragment key={i}>{render()}</Fragment>
+      ))}
       {overflow.length > 0 && (
         <Popover
           trigger="click"
           placement="bottomRight"
-          content={<div style={OVERFLOW_LIST_STYLE}>{overflow.map(chip)}</div>}
+          content={
+            <div style={OVERFLOW_LIST_STYLE}>
+              {overflow.map((render, i) => (
+                <Fragment key={i}>{render()}</Fragment>
+              ))}
+            </div>
+          }
         >
           <Tag color="default" style={OVERFLOW_CHIP_STYLE}>
             +{overflow.length}

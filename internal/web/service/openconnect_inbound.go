@@ -294,9 +294,10 @@ func normalizeInboundIdsInput(s string) string {
 }
 
 // ConnectHostPort resolves the public endpoint of one inbound for the
-// subscription layer: the inbound's own remote host, else the module-level
-// remote host, else the server's detected public IP; the port is the
-// inbound's public remote port, else the module's remote port.
+// subscription layer: an attached Host override wins; otherwise the
+// inbound's own remote host, else the module-level remote host, else the
+// server's detected public IP; the port is the host's port when set,
+// else the inbound's public remote port, else the module's remote port.
 func (s *OpenConnectService) ConnectHostPort(ib *model.VpnInbound) (string, string) {
 	st := loadOpenConnectSettings()
 	host := ""
@@ -310,6 +311,12 @@ func (s *OpenConnectService) ConnectHostPort(ib *model.VpnInbound) (string, stri
 	}
 	if port <= 0 {
 		port = st.RemotePort
+	}
+	if addr, hostPort, _, ok := VpnInboundHostOverride(ib); ok {
+		host = addr
+		if hostPort > 0 {
+			port = hostPort
+		}
 	}
 	return host, strconv.Itoa(port)
 }
@@ -381,45 +388,59 @@ func ocPerUserConfigContent(limitIP int, speedLimit int) string {
 }
 
 // syncPerUserConfigFor writes (or removes) one user's config-per-user file
-// on one inbound.
-func (s *OpenConnectService) syncPerUserConfigFor(rt ocRuntime, name string, limitIP int, speedLimit int) {
+// on one inbound. A failed write is returned: the file carries the user's
+// session/speed limits, so dropping the error would leave ocserv running
+// without limits the panel believes are applied.
+func (s *OpenConnectService) syncPerUserConfigFor(rt ocRuntime, name string, limitIP int, speedLimit int) error {
 	if !validClientNameRegexp.MatchString(name) {
-		return
+		return nil
 	}
 	path := filepath.Join(rt.PerUserDir, name)
 	content := ocPerUserConfigContent(limitIP, speedLimit)
 	if content == "" {
 		_ = os.Remove(path)
-		return
+		return nil
 	}
 	if err := os.MkdirAll(rt.PerUserDir, 0755); err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(path, []byte(content), 0644)
+	return writeModuleConfigFile(path, []byte(content), 0644)
 }
 
 // syncClientEntitlement fans one user out across the inbounds: entitled
 // inbounds get the ocpasswd entry, lock state and per-user config;
-// non-entitled inbounds get any stale entry removed.
-func (s *OpenConnectService) syncClientEntitlement(user *model.OpenConnectUser) {
+// non-entitled inbounds get any stale entry removed. Failures on the
+// grant side (password, lock state, per-user config) are returned — the
+// first one wins — because the user otherwise cannot authenticate (or
+// stays unlocked) while the panel reports success. Removal-side failures
+// stay best-effort: deleting an entry that may not exist is idempotent
+// cleanup, and ocpasswd errors on absent users.
+func (s *OpenConnectService) syncClientEntitlement(user *model.OpenConnectUser) error {
 	entitled := map[string]bool{}
 	for _, rt := range s.entitledOcRuntimes(user) {
 		entitled[rt.PasswdPath] = true
 	}
 	blocked := !user.Enable || user.CombinedBlock
+	var firstErr error
+	note := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, rt := range s.allOcRuntimes() {
 		if entitled[rt.PasswdPath] {
 			if user.Password != "" {
-				_ = s.ocpasswdSetFor(rt, user.Name, user.Password)
+				note(s.ocpasswdSetFor(rt, user.Name, user.Password))
 			}
-			s.ocpasswdSetLockedFor(rt, user.Name, blocked)
-			s.syncPerUserConfigFor(rt, user.Name, user.LimitIP, user.SpeedLimit)
+			note(s.ocpasswdSetLockedFor(rt, user.Name, blocked))
+			note(s.syncPerUserConfigFor(rt, user.Name, user.LimitIP, user.SpeedLimit))
 		} else {
 			_ = s.ocpasswdDeleteFor(rt, user.Name)
 			s.ocpasswdForgetLockFor(rt, user.Name)
 			_ = os.Remove(filepath.Join(rt.PerUserDir, user.Name))
 		}
 	}
+	return firstErr
 }
 
 // syncOcpasswdFor rewrites one inbound's ocpasswd membership from the DB:
@@ -447,8 +468,12 @@ func (s *OpenConnectService) syncOcpasswdFor(rt ocRuntime) error {
 					firstErr = err
 				}
 			}
-			s.ocpasswdSetLockedFor(rt, u.Name, !u.Enable || u.CombinedBlock)
-			s.syncPerUserConfigFor(rt, u.Name, u.LimitIP, u.SpeedLimit)
+			if err := s.ocpasswdSetLockedFor(rt, u.Name, !u.Enable || u.CombinedBlock); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			if err := s.syncPerUserConfigFor(rt, u.Name, u.LimitIP, u.SpeedLimit); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		} else {
 			_ = s.ocpasswdDeleteFor(rt, u.Name)
 			_ = os.Remove(filepath.Join(rt.PerUserDir, u.Name))
@@ -599,6 +624,20 @@ func (s *OpenConnectService) SyncOpenConnectInbound(ib *model.VpnInbound) error 
 		ensureModuleNAT(ib.Subnet)
 	}
 	return nil
+}
+
+// TeardownOpenConnectDefault stops and disables the shared main ocserv
+// unit. It is the delete completion for the DEFAULT inbound when no
+// successor exists to assume the main layout: with no OpenConnect
+// inbound left in the registry, the daemon must not keep serving the
+// deleted inbound's rendered config and ocpasswd. The layout files are
+// left in place — creating a new default inbound re-renders every one
+// of them via SyncOpenConnectInbound.
+func (s *OpenConnectService) TeardownOpenConnectDefault() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, err := execModulePrivileged(ctx, "systemctl", "disable", "--now", ocservUnitName)
+	return err
 }
 
 // RemoveOpenConnectInbound tears down one non-default inbound's runtime:

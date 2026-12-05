@@ -98,6 +98,7 @@ func allModels() []any {
 		&model.L2TPUser{},
 		&model.L2TPSession{},
 		&model.VpnInbound{},
+		&model.VpnInboundTrafficBaseline{},
 	}
 }
 
@@ -565,7 +566,7 @@ func CreateHostFromMtprotoCustomShareAddr(tx *gorm.DB, inboundId int, rawAddress
 		return nil
 	}
 	var sameAddress []model.Host
-	if err := tx.Where("inbound_id = ? AND address = ? AND is_disabled = ?", inboundId, address, false).
+	if err := tx.Where("inbound_id = ? AND address = ? AND is_disabled = ? AND "+model.HostXrayKindCondition, inboundId, address, false).
 		Find(&sameAddress).Error; err != nil {
 		return err
 	}
@@ -971,9 +972,23 @@ func anyToNonEmptyStrings(v any) []string {
 func pruneOrphanedHosts() error {
 	var pruned int64
 	err := db.Transaction(func(tx *gorm.DB) error {
-		var err error
-		pruned, err = DeleteHosts(tx, "inbound_id NOT IN (SELECT id FROM inbounds)")
-		return err
+		// Xray-target hosts keep the tombstone semantics of DeleteHosts.
+		n, err := DeleteHosts(tx, model.HostXrayKindCondition+" AND inbound_id NOT IN (SELECT id FROM inbounds)")
+		if err != nil {
+			return err
+		}
+		pruned += n
+		// VPN-target hosts point at the vpn_inbounds table instead. They
+		// are deleted WITHOUT tombstones: VPN hosts are never bound by
+		// client host rules, and a tombstone carrying a VPN inbound id
+		// could falsely fail-close an Xray inbound with the same id.
+		res := tx.Where("inbound_kind NOT IN ('', 'xray') AND inbound_id NOT IN (SELECT id FROM vpn_inbounds)").
+			Delete(&model.Host{})
+		if res.Error != nil {
+			return res.Error
+		}
+		pruned += res.RowsAffected
+		return nil
 	})
 	if err != nil {
 		log.Printf("Error pruning orphaned hosts rows: %v", err)

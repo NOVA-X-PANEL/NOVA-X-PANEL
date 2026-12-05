@@ -16,6 +16,35 @@ const (
 	VpnInboundKindL2TP        = "l2tp"
 )
 
+// Ownership scopes for OpenVPN registry rows and user rows. The panel has
+// two OpenVPN surfaces that must stay fully separate: the legacy OpenVPN
+// module section (the sidebar "OpenVPN" page and its token API) and the
+// unified Inbounds/Clients surfaces. Every OpenVPN VpnInbound and
+// OpenVPNUser belongs to exactly one scope; each surface reads and writes
+// only its own scope's rows. The scopes exist ONLY for OpenVPN — the
+// other kinds predate the split, never populate the column, and are never
+// scope-filtered.
+const (
+	// VpnScopeInbound marks rows owned by the unified Inbounds/Clients
+	// surfaces (and the subscription layer built on them).
+	VpnScopeInbound = "inbound"
+	// VpnScopeModule marks rows owned by the legacy OpenVPN module
+	// section (module page + module/token API).
+	VpnScopeModule = "module"
+)
+
+// EffectiveVpnScope resolves a stored scope value: anything that is not
+// explicitly the module scope is the inbound scope. Rows written before
+// the split carry "" and belong to the inbound side (the migration
+// backfills them to VpnScopeInbound explicitly; this rule keeps direct
+// row construction in tests and older binaries consistent with that).
+func EffectiveVpnScope(stored string) string {
+	if stored == VpnScopeModule {
+		return VpnScopeModule
+	}
+	return VpnScopeInbound
+}
+
 // VpnInbound is one daemon endpoint of a standalone VPN module (OpenVPN,
 // OpenConnect, IKEv2, L2TP) — the multi-inbound generalisation of what used
 // to be a single hard-coded server per module (Ovira's "inbound" concept,
@@ -42,9 +71,20 @@ type VpnInbound struct {
 	RemotePort int    `json:"remotePort" gorm:"column:remote_port;default:0"`  // public port shown to users; 0 = Port
 	Settings   string `json:"settings" gorm:"type:text;default:''"`            // module-owned JSON object
 	Enable     bool   `json:"enable" gorm:"default:true"`
-	IsDefault  bool   `json:"isDefault" gorm:"column:is_default;default:false;index"`
-	CreatedAt  int64  `json:"createdAt" gorm:"autoCreateTime"`
-	UpdatedAt  int64  `json:"updatedAt" gorm:"autoUpdateTime"`
+	// Scope is the owning surface for OpenVPN rows (see VpnScopeInbound /
+	// VpnScopeModule). Other kinds never populate it. Exactly one default
+	// exists per (kind, scope) for OpenVPN; other kinds keep the single
+	// kind-wide default they always had.
+	Scope     string `json:"scope" gorm:"default:'';index"`
+	IsDefault bool   `json:"isDefault" gorm:"column:is_default;default:false;index"`
+	CreatedAt int64  `json:"createdAt" gorm:"autoCreateTime"`
+	UpdatedAt int64  `json:"updatedAt" gorm:"autoUpdateTime"`
+}
+
+// EffectiveScope resolves the row's owning surface (OpenVPN only; other
+// kinds return whatever was stored, normally "").
+func (in *VpnInbound) EffectiveScope() string {
+	return EffectiveVpnScope(in.Scope)
 }
 
 // PublicRemotePort is the port end users connect to (RemotePort override or

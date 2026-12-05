@@ -43,12 +43,14 @@ type ClientController struct {
 	xrayService    service.XrayService
 	settingService service.SettingService
 	openvpnService *service.OpenVPNService
+	unifiedService *service.UnifiedClientService
 	happGenerator  service.HappLinkGenerator
 }
 
 func NewClientController(g *gin.RouterGroup) *ClientController {
 	a := &ClientController{}
 	a.openvpnService = service.NewOpenVPNService()
+	a.unifiedService = service.NewUnifiedClientService()
 	a.happGenerator = service.NewHappService(&a.clientService, &a.settingService)
 	a.initRouter(g)
 	return a
@@ -314,25 +316,88 @@ func (a *ClientController) buildClientPayload(host string, rec *model.ClientReco
 	if err != nil {
 		return nil, err
 	}
+	// Additive: the client's VPN module attachments, so the edit form
+	// can pre-select them in the same picker as the Xray inbounds.
+	vpnInboundIds, err := a.unifiedService.GetClientVpnAttachments(rec.SubID, rec.Email)
+	if err != nil {
+		return nil, err
+	}
 	subUrl := a.settingService.BuildFullSubURL(host, rec.SubID)
-	return gin.H{
+	payload := gin.H{
 		"client":           rec,
 		"inboundIds":       inboundIds,
 		"externalLinks":    externalLinks,
 		"usedTraffic":      usedTraffic,
 		"tunnelAllowedIPs": tunnelAllowedIPs,
+		"vpnInboundIds":    vpnInboundIds,
 		"subUrl":           subUrl,
-	}, nil
+	}
+	// Additive: the OpenVPN row's current credentials, so the edit form
+	// can show the username (fixed) and prefill the password field.
+	if creds, ok := a.unifiedService.GetClientOpenVPNCredentials(rec.SubID, rec.Email); ok {
+		payload["vpnCredentials"] = gin.H{"openvpn": creds}
+	}
+	return payload, nil
+}
+
+// moduleOnlyScopeGate resolves the module-only fallback for the
+// record-addressed handlers: it reports whether the identity has VPN
+// module rows, writing the standard not-found response when it has
+// none or the caller's scope cannot see them. Handlers call it only
+// after the Xray record lookup missed.
+func (a *ClientController) moduleOnlyScopeGate(c *gin.Context, email string, permission string) bool {
+	exists, inScope := service.ModuleIdentityInScope(a.clientScope(c, permission), email)
+	if !exists || !inScope {
+		jsonMsg(c, I18nWeb(c, "get"), errors.New("client not found or not permitted"))
+		return false
+	}
+	return true
 }
 
 func (a *ClientController) get(c *gin.Context) {
 	email := c.Param("email")
-	if _, ok := a.requireClientInScope(c, email, "view"); !ok {
-		return
-	}
 	rec, err := a.clientService.GetRecordByEmail(nil, email)
 	if err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		// No Xray record: the identity may still exist as VPN module
+		// rows only (created from a module page). Serve the same
+		// payload shape synthesized from those rows.
+		if !a.moduleOnlyScopeGate(c, email, "view") {
+			return
+		}
+		view, ok := service.GetModuleClientView(email)
+		if !ok {
+			jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+			return
+		}
+		vpnInboundIds, attErr := a.unifiedService.GetClientVpnAttachments(view.SubId, email)
+		if attErr != nil {
+			jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), attErr)
+			return
+		}
+		payload := gin.H{
+			"client": gin.H{
+				"email":      view.Key,
+				"subId":      view.SubId,
+				"enable":     view.Enable,
+				"totalGB":    view.TotalGB,
+				"expiryTime": view.ExpiryTime,
+				"limitIp":    view.LimitIP,
+			},
+			"inboundIds":       []int{},
+			"externalLinks":    []any{},
+			"usedTraffic":      view.UsedBytes,
+			"tunnelAllowedIPs": gin.H{},
+			"vpnInboundIds":    vpnInboundIds,
+			"subUrl":           a.settingService.BuildFullSubURL(resolveHost(c), view.SubId),
+			"moduleOnly":       true,
+		}
+		if creds, ok := a.unifiedService.GetClientOpenVPNCredentials(view.SubId, email); ok {
+			payload["vpnCredentials"] = gin.H{"openvpn": creds}
+		}
+		jsonObj(c, payload, nil)
+		return
+	}
+	if _, ok := a.requireClientInScope(c, email, "view"); !ok {
 		return
 	}
 	payload, err := a.buildClientPayload(resolveHost(c), rec)
@@ -413,11 +478,92 @@ func (a *ClientController) requireInboundsInScope(c *gin.Context, permission str
 	return false
 }
 
+// vpnKindSection maps a VPN inbound kind to the panel permission
+// section that governs its module (IKEv2 and L2TP share the l2tp
+// section, mirroring the module controllers).
+func vpnKindSection(kind string) string {
+	switch kind {
+	case model.VpnInboundKindOpenVPN:
+		return "openvpn"
+	case model.VpnInboundKindOpenConnect:
+		return "openconnect"
+	default:
+		return "l2tp"
+	}
+}
+
+func sameIdSet(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[int]bool, len(a))
+	for _, id := range a {
+		seen[id] = true
+	}
+	for _, id := range b {
+		if !seen[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// requireVpnKindsInScope rejects a Clients-form VPN selection the
+// acting account has no module grant for. Creating module rows rides
+// on the module's "create" grant; an edit sync rides on "update", and
+// only for kinds whose attachment actually changes, so an admin
+// without module grants can still save an unrelated edit.
+func (a *ClientController) requireVpnKindsInScope(c *gin.Context, sel, current *service.ClientVpnInboundSelection, permission string) bool {
+	for _, kind := range []string{
+		model.VpnInboundKindOpenVPN,
+		model.VpnInboundKindOpenConnect,
+		model.VpnInboundKindIKEv2,
+		model.VpnInboundKindL2TP,
+	} {
+		if !sel.Present(kind) {
+			continue
+		}
+		changed := len(sel.Ids(kind)) > 0
+		if current != nil {
+			changed = !sameIdSet(sel.Ids(kind), current.Ids(kind))
+		}
+		if !changed {
+			continue
+		}
+		if panelModuleScope(c, vpnKindSection(kind), permission).Mode == 0 {
+			pureJsonMsg(c, http.StatusForbidden, false, "no permission to manage "+kind+" clients")
+			return false
+		}
+	}
+	return true
+}
+
 func (a *ClientController) create(c *gin.Context) {
 	var payload service.ClientCreatePayload
 	if err := c.ShouldBindJSON(&payload); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+
+	// A VPN module selection makes this a unified create: the Xray
+	// client may then legitimately have zero Xray inbounds (a VPN-only
+	// client), and the module rows are provisioned after it.
+	wantVpn := payload.VpnInboundIds != nil && payload.VpnInboundIds.Any()
+	if wantVpn {
+		payload.AllowNoInbounds = true
+		if !a.requireVpnKindsInScope(c, payload.VpnInboundIds, nil, "create") {
+			return
+		}
+		// Explicit OpenVPN credentials are a pair: a username without
+		// a password (or the reverse) would silently fall back to a
+		// derived/generated half, which is exactly what the explicit
+		// fields exist to prevent.
+		if oc := payload.VpnCredentials.OpenVPNOrNil(); oc != nil {
+			if (oc.Username == "") != (oc.Password == "") {
+				jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("OpenVPN username and password must be provided together"))
+				return
+			}
+		}
 	}
 
 	user := a.loginUser(c)
@@ -497,6 +643,24 @@ func (a *ClientController) create(c *gin.Context) {
 		}
 	}
 
+	if wantVpn {
+		ownerId := 0
+		if user != nil {
+			ownerId = user.Id
+		}
+		if _, vpnErr := a.unifiedService.AttachModulesToClient(
+			payload.Client.Email, subId, payload.VpnPassword,
+			payload.Client.TotalGB, payload.Client.ExpiryTime, payload.Client.LimitIP,
+			payload.VpnInboundIds, payload.VpnCredentials, ownerId,
+		); vpnErr != nil {
+			// The Xray client is the primary record and stays; the
+			// module rows the unified flow created were rolled back by
+			// that flow itself. Name the partial success plainly.
+			jsonMsg(c, "client created, but attaching the VPN inbounds failed", vpnErr)
+			return
+		}
+	}
+
 	respObj := gin.H{
 		"email":  payload.Client.Email,
 		"subId":  subId,
@@ -511,6 +675,12 @@ func (a *ClientController) create(c *gin.Context) {
 
 func (a *ClientController) update(c *gin.Context) {
 	email := c.Param("email")
+	if _, recErr := a.clientService.GetRecordByEmail(nil, email); recErr != nil {
+		// No Xray record: a module-only identity is edited through its
+		// module rows (plan, enable, attachments, OpenVPN password).
+		a.updateModuleOnly(c, email)
+		return
+	}
 	existing, ok := a.requireClientInScope(c, email, "update")
 	if !ok {
 		return
@@ -518,6 +688,16 @@ func (a *ClientController) update(c *gin.Context) {
 	var req struct {
 		model.Client
 		LimitHwid int `json:"limitHwid"`
+		// VpnInboundIds, when present, syncs the client's VPN module
+		// rows to the submitted per-kind selection after the Xray-side
+		// update. Absent (every non-form caller) leaves module rows
+		// untouched.
+		VpnInboundIds *service.ClientVpnInboundSelection `json:"vpnInboundIds"`
+		// VpnCredentials, when present alongside VpnInboundIds, carries
+		// the explicit OpenVPN credentials: on an existing row only the
+		// password is applied (the username is the row's identity); on
+		// a row the sync creates, both are honoured.
+		VpnCredentials *service.ClientVpnCredentials `json:"vpnCredentials"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -551,6 +731,38 @@ func (a *ClientController) update(c *gin.Context) {
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if req.VpnInboundIds != nil {
+		emailKey := email
+		if strings.TrimSpace(req.Client.Email) != "" {
+			emailKey = req.Client.Email
+		}
+		rec, recErr := a.clientService.GetRecordByEmail(nil, emailKey)
+		if recErr != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), recErr)
+			return
+		}
+		current, curErr := a.unifiedService.GetClientVpnAttachments(rec.SubID, rec.Email)
+		if curErr != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), curErr)
+			return
+		}
+		if !a.requireVpnKindsInScope(c, req.VpnInboundIds, current, "update") {
+			return
+		}
+		ownerId := 0
+		if user != nil {
+			ownerId = user.Id
+		}
+		if syncErr := a.unifiedService.SyncClientVpnAttachments(
+			rec.SubID, rec.Email, req.VpnInboundIds, req.VpnCredentials,
+			req.Client.TotalGB, req.Client.ExpiryTime, req.Client.LimitIP, ownerId,
+		); syncErr != nil {
+			// The Xray-side update stands (it is the primary record);
+			// name the partial success plainly.
+			jsonMsg(c, "client updated, but syncing the VPN inbounds failed", syncErr)
+			return
+		}
 	}
 	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientUpdateSuccess"), pendingNodeObj(a.clientService.HasPendingNode(&a.inboundService, email)), nil)
 }
@@ -654,9 +866,70 @@ func (a *ClientController) transferToAdmin(c *gin.Context) {
 	}, nil)
 }
 
+// updateModuleOnly applies an edit-form submission to a module-only
+// identity. The module rows are the client: the submitted plan and
+// enable flag land on them, the attachment selection syncs, and an
+// explicit OpenVPN password is applied (the username stays fixed —
+// it is the row's identity).
+func (a *ClientController) updateModuleOnly(c *gin.Context, email string) {
+	if !a.moduleOnlyScopeGate(c, email, "update") {
+		return
+	}
+	view, ok := service.GetModuleClientView(email)
+	if !ok {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("client not found or not permitted"))
+		return
+	}
+	var req struct {
+		model.Client
+		LimitHwid      int                                `json:"limitHwid"`
+		VpnInboundIds  *service.ClientVpnInboundSelection `json:"vpnInboundIds"`
+		VpnCredentials *service.ClientVpnCredentials      `json:"vpnCredentials"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if user := a.loginUser(c); user != nil {
+		if err := a.clientService.ValidateClientTrafficForAdmin(user, req.Client.TotalGB); err != nil {
+			jsonMsg(c, err.Error(), err)
+			return
+		}
+	}
+	if err := a.unifiedService.UpdateModuleOnlyClient(
+		email, req.Client.TotalGB, req.Client.ExpiryTime, req.Client.LimitIP, req.Client.Enable,
+		req.VpnInboundIds, req.VpnCredentials, view.OwnerId,
+	); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	notifyClientsChanged()
+	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientUpdateSuccess"), pendingNodeObj(a.clientService.HasPendingNode(&a.inboundService, email)), nil)
+}
+
 func (a *ClientController) delete(c *gin.Context) {
 	email := c.Param("email")
-	if _, ok := a.requireClientInScope(c, email, "delete"); !ok {
+	if _, recErr := a.clientService.GetRecordByEmail(nil, email); recErr != nil {
+		// No Xray record: deleting a module-only identity removes its
+		// module rows through the cascade path.
+		if !a.moduleOnlyScopeGate(c, email, "delete") {
+			return
+		}
+		deleted, delErr := a.unifiedService.DeleteModuleIdentity(email)
+		if delErr != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), delErr)
+			return
+		}
+		if !deleted {
+			jsonMsg(c, I18nWeb(c, "get"), errors.New("client not found or not permitted"))
+			return
+		}
+		notifyClientsChanged()
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), nil)
+		return
+	}
+	rec, ok := a.requireClientInScope(c, email, "delete")
+	if !ok {
 		return
 	}
 	keepTraffic := c.Query("keepTraffic") == "1"
@@ -666,16 +939,32 @@ func (a *ClientController) delete(c *gin.Context) {
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
 	}
-	// A partly-applied call committed real removals; a rejected one touched
-	// nothing, and broadcasting those would refetch every panel for nothing.
-	if needRestart || err == nil {
-		notifyClientsChanged()
-		if a.openvpnService != nil {
-			_ = a.openvpnService.DeleteClientBySubOrEmail("", email)
-		}
-	}
 	if err != nil {
+		// A partly-applied call committed real removals; a rejected one
+		// touched nothing, and broadcasting those would refetch every
+		// panel for nothing. The record survives a failed delete, so its
+		// VPN module rows stay attached to it — no cascade here.
+		if needRestart {
+			notifyClientsChanged()
+		}
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	notifyClientsChanged()
+	// Cascade: the client's VPN module rows share its subscription
+	// identity and must not outlive the record — they keep entitlements
+	// and daemon credentials and would fold back into a subscription if
+	// the identity were reused. This replaces the old OpenVPN-only
+	// cleanup hook, which matched by email alone, deleted the row
+	// directly (no daemon-side cleanup) and discarded its result. The
+	// record is already gone, so a cascade failure is a partial success
+	// and is reported the way the create / edit VPN syncs report theirs.
+	subId := ""
+	if rec != nil {
+		subId = rec.SubID
+	}
+	if vpnErr := a.unifiedService.DeleteClientVpnAttachments(subId, email); vpnErr != nil {
+		jsonMsg(c, "client deleted, but removing the VPN attachments failed", vpnErr)
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), nil)
@@ -874,6 +1163,22 @@ func (a *ClientController) bulkDelete(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
+	// Module-only identities have no record for BulkDelete to find;
+	// their "client not found" skips are real clients — delete their
+	// module rows through the cascade path instead.
+	if len(result.Skipped) > 0 {
+		kept := result.Skipped[:0]
+		for _, skip := range result.Skipped {
+			if skip.Reason == "client not found" {
+				if deleted, delErr := a.unifiedService.DeleteModuleIdentity(skip.Email); delErr == nil && deleted {
+					result.Deleted++
+					continue
+				}
+			}
+			kept = append(kept, skip)
+		}
+		result.Skipped = kept
+	}
 	jsonObj(c, result, nil)
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
@@ -904,6 +1209,20 @@ func (a *ClientController) bulkSetEnable(c *gin.Context, enable bool) {
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	// Module-only identities: flip their module rows (see bulkDelete).
+	if len(result.Skipped) > 0 {
+		kept := result.Skipped[:0]
+		for _, skip := range result.Skipped {
+			if skip.Reason == "client not found" {
+				if changed, setErr := a.unifiedService.SetModuleIdentityEnable(skip.Email, enable); setErr == nil && changed > 0 {
+					result.Changed++
+					continue
+				}
+			}
+			kept = append(kept, skip)
+		}
+		result.Skipped = kept
 	}
 	jsonObj(c, result, nil)
 	if needRestart {
@@ -1055,6 +1374,24 @@ func (a *ClientController) delOrphans(c *gin.Context) {
 
 func (a *ClientController) resetTrafficByEmail(c *gin.Context) {
 	email := c.Param("email")
+	if _, recErr := a.clientService.GetRecordByEmail(nil, email); recErr != nil {
+		// Module-only identity: zero the module rows' counters.
+		if !a.moduleOnlyScopeGate(c, email, "reset_usage") {
+			return
+		}
+		reset, resetErr := a.unifiedService.ResetModuleIdentityTraffic(email)
+		if resetErr != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), resetErr)
+			return
+		}
+		if !reset {
+			jsonMsg(c, I18nWeb(c, "get"), errors.New("client not found or not permitted"))
+			return
+		}
+		notifyClientsChanged()
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.resetInboundClientTrafficSuccess"), nil)
+		return
+	}
 	if _, ok := a.requireClientInScope(c, email, "reset_usage"); !ok {
 		return
 	}

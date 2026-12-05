@@ -43,6 +43,17 @@ type UnifiedClientRequest struct {
 	// IKEv2 inbounds and/or L2TP creates ONE L2TPUser row whose entitlement
 	// is the union of both.
 	L2TP bool
+	// L2TPInboundIds names the L2TP inbound explicitly (the clients form
+	// picks it like every other kind). When non-empty it takes precedence
+	// over the L2TP bool's default-inbound resolution.
+	L2TPInboundIds []int
+
+	// OpenVPNName / OpenVPNPassword override the OpenVPN row's own
+	// credentials when set (the clients form collects them explicitly
+	// for username+password OpenVPN inbounds). Empty keeps the shared
+	// identity: the row uses Name and the shared Password.
+	OpenVPNName     string
+	OpenVPNPassword string
 }
 
 // UnifiedClientResult reports what a successful creation produced.
@@ -70,6 +81,17 @@ type unifiedModuleOps struct {
 
 	createIPSec func(name, password string, totalGB, expiryTime int64, limitIP int, subId string, inboundIds []int, ownerAdminId int) error
 	deleteIPSec func(name string) error
+
+	// Entitlement replacement for an existing row, used by the clients
+	// form's edit sync (SyncClientVpnAttachments).
+	setOpenVPNInbounds     func(name string, inboundIds []int) error
+	setOpenConnectInbounds func(name string, inboundIds []int) error
+	setIPSecInbounds       func(name string, inboundIds []int) error
+
+	// setOpenVPNPassword replaces an existing OpenVPN row's password
+	// (the edit form's explicit-credential path; the username is the
+	// row's identity and never changes).
+	setOpenVPNPassword func(name string, password string) error
 
 	buildSubUrl func(subId string) string
 }
@@ -118,6 +140,37 @@ func realUnifiedModuleOps() unifiedModuleOps {
 		deleteIPSec: func(name string) error {
 			return NewL2TPService().DeleteClient(name)
 		},
+		setOpenVPNInbounds: func(name string, inboundIds []int) error {
+			return NewOpenVPNService().UpdateClientEntitlement(name, model.FormatInboundIds(inboundIds), "", true, false)
+		},
+		setOpenConnectInbounds: func(name string, inboundIds []int) error {
+			// The module's full-row update is the entitlement path; feed it
+			// the row's own current plan/enable values so only the
+			// entitlement changes (empty password keeps the stored one).
+			db := database.GetDB()
+			if db == nil {
+				return errors.New("db not initialized")
+			}
+			var user model.OpenConnectUser
+			if err := db.Where("name = ?", name).First(&user).Error; err != nil {
+				return fmt.Errorf("client '%s' not found", name)
+			}
+			return NewOpenConnectService().UpdateClientWithInbounds(name, "", user.TotalGB, user.ExpiryTime, user.LimitIP, user.Enable, model.FormatInboundIds(inboundIds), user.SpeedLimit)
+		},
+		setIPSecInbounds: func(name string, inboundIds []int) error {
+			return NewL2TPService().SetClientInbounds(name, inboundIds)
+		},
+		setOpenVPNPassword: func(name string, password string) error {
+			db := database.GetDB()
+			if db == nil {
+				return errors.New("db not initialized")
+			}
+			var user model.OpenVPNUser
+			if err := db.Where("name = ?", name).First(&user).Error; err != nil {
+				return fmt.Errorf("client '%s' not found", name)
+			}
+			return NewOpenVPNService().UpdateClient(name, password, user.TotalGB, user.ExpiryTime, user.LimitIP, user.Enable)
+		},
 		buildSubUrl: func(subId string) string {
 			return NewOpenVPNService().BuildClientSubUrl(subId)
 		},
@@ -126,7 +179,7 @@ func realUnifiedModuleOps() unifiedModuleOps {
 
 // wantsIPSec reports whether the request includes the L2TP/IPsec stack.
 func (r *UnifiedClientRequest) wantsIPSec() bool {
-	return len(r.IKEv2InboundIds) > 0 || r.L2TP
+	return len(r.IKEv2InboundIds) > 0 || r.L2TP || len(r.L2TPInboundIds) > 0
 }
 
 // validateUnifiedInboundIds checks that every id exists, is enabled and
@@ -147,7 +200,15 @@ func validateUnifiedInboundIds(ids []int, kind, label string) ([]int, error) {
 			continue
 		}
 		seen[id] = true
-		ib, err := svc.GetInbound(id)
+		// Unified creates attach INBOUND-scope inbounds only: an
+		// OpenVPN id owned by the module scope is "not found" here.
+		var ib *model.VpnInbound
+		var err error
+		if kind == model.VpnInboundKindOpenVPN {
+			ib, err = svc.GetInboundScoped(id, model.VpnScopeInbound)
+		} else {
+			ib, err = svc.GetInbound(id)
+		}
 		if err != nil || ib == nil {
 			return nil, fmt.Errorf("%s inbound %d not found", label, id)
 		}
@@ -222,9 +283,16 @@ func (s *UnifiedClientService) CreateUnifiedClient(req UnifiedClientRequest, own
 		return nil, err
 	}
 	// The IPsec credential row's entitlement is the IKEv2 ids plus, when
-	// L2TP is selected, the single L2TP inbound's id.
+	// L2TP is selected, the L2TP inbound's id: the explicitly named one
+	// when the caller picked it, otherwise the kind's default inbound.
 	ipsecIds := append([]int{}, ikev2Ids...)
-	if req.L2TP {
+	if len(req.L2TPInboundIds) > 0 {
+		l2tpIds, err := validateUnifiedInboundIds(req.L2TPInboundIds, model.VpnInboundKindL2TP, "L2TP")
+		if err != nil {
+			return nil, err
+		}
+		ipsecIds = append(ipsecIds, l2tpIds...)
+	} else if req.L2TP {
 		l2tpInbound, err := NewVpnInboundService().DefaultInbound(model.VpnInboundKindL2TP)
 		if err != nil || l2tpInbound == nil {
 			return nil, errors.New("no L2TP inbound is configured")
@@ -235,12 +303,30 @@ func (s *UnifiedClientService) CreateUnifiedClient(req UnifiedClientRequest, own
 		ipsecIds = append(ipsecIds, l2tpInbound.Id)
 	}
 
+	// The OpenVPN row's own credentials: the explicit override when the
+	// caller collected them (userpass inbounds), otherwise the shared
+	// identity. The override name is validated like any module name.
+	ovpnName := req.Name
+	ovpnPassword := password
+	if strings.TrimSpace(req.OpenVPNName) != "" {
+		ovpnName = strings.TrimSpace(req.OpenVPNName)
+		if !validClientNameRegexp.MatchString(ovpnName) {
+			return nil, fmt.Errorf("invalid OpenVPN username '%s' (only letters, numbers, dash and underscore allowed, max 32 chars)", ovpnName)
+		}
+		if ovpnName == "server" {
+			return nil, errors.New("OpenVPN username 'server' is reserved")
+		}
+	}
+	if req.OpenVPNPassword != "" {
+		ovpnPassword = req.OpenVPNPassword
+	}
+
 	// --- fail-fast conflict checks (nothing is created before this point) -
 	var count int64
 	if wantOVPN {
-		db.Model(&model.OpenVPNUser{}).Where("name = ?", req.Name).Count(&count)
+		db.Model(&model.OpenVPNUser{}).Where("name = ?", ovpnName).Count(&count)
 		if count > 0 {
-			return nil, fmt.Errorf("client '%s' already exists in OpenVPN", req.Name)
+			return nil, fmt.Errorf("client '%s' already exists in OpenVPN", ovpnName)
 		}
 	}
 	if wantOC {
@@ -279,6 +365,7 @@ func (s *UnifiedClientService) CreateUnifiedClient(req UnifiedClientRequest, own
 	// --- create, with rollback --------------------------------------------
 	type createdModule struct {
 		label string
+		name  string
 		del   func(string) error
 	}
 	var created []createdModule
@@ -287,18 +374,18 @@ func (s *UnifiedClientService) CreateUnifiedClient(req UnifiedClientRequest, own
 			// Best effort: the original creation error is what the caller
 			// needs; a failed rollback delete leaves a module row the
 			// admin can remove from that module's own page.
-			_ = created[i].del(req.Name)
+			_ = created[i].del(created[i].name)
 		}
 	}
 
 	result := &UnifiedClientResult{Name: req.Name, Password: password, SubId: subId}
 
 	if wantOVPN {
-		if err := s.ops.createOpenVPN(req.Name, password, req.TotalGB, req.ExpiryTime, req.LimitIP, subId, ovpnIds, ownerAdminId); err != nil {
+		if err := s.ops.createOpenVPN(ovpnName, ovpnPassword, req.TotalGB, req.ExpiryTime, req.LimitIP, subId, ovpnIds, ownerAdminId); err != nil {
 			rollback()
 			return nil, fmt.Errorf("OpenVPN: %w", err)
 		}
-		created = append(created, createdModule{"OpenVPN", s.ops.deleteOpenVPN})
+		created = append(created, createdModule{"OpenVPN", ovpnName, s.ops.deleteOpenVPN})
 		result.OpenVPN = true
 	}
 	if wantOC {
@@ -306,7 +393,7 @@ func (s *UnifiedClientService) CreateUnifiedClient(req UnifiedClientRequest, own
 			rollback()
 			return nil, fmt.Errorf("OpenConnect: %w", err)
 		}
-		created = append(created, createdModule{"OpenConnect", s.ops.deleteOpenConnect})
+		created = append(created, createdModule{"OpenConnect", req.Name, s.ops.deleteOpenConnect})
 		result.OpenConnect = true
 	}
 	if wantIPSec {
@@ -314,7 +401,7 @@ func (s *UnifiedClientService) CreateUnifiedClient(req UnifiedClientRequest, own
 			rollback()
 			return nil, fmt.Errorf("L2TP/IPsec: %w", err)
 		}
-		created = append(created, createdModule{"L2TP/IPsec", s.ops.deleteIPSec})
+		created = append(created, createdModule{"L2TP/IPsec", req.Name, s.ops.deleteIPSec})
 		result.IPSec = true
 	}
 

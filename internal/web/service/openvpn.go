@@ -25,6 +25,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 const (
@@ -76,14 +77,25 @@ func setClientBlocked(name string, blocked bool) error {
 		return fmt.Errorf("invalid client name")
 	}
 	// Multi-inbound path: update the CCD entry of every inbound the user
-	// is entitled to (and clear stale entries elsewhere).
+	// is entitled to (and clear stale entries elsewhere). The two
+	// OpenVPN scopes may hold DIFFERENT users under the same name: each
+	// row is synced against its own scope's inbounds only.
 	if db := database.GetDB(); db != nil {
-		var user model.OpenVPNUser
+		var users []model.OpenVPNUser
 		svc := &OpenVPNService{}
-		if err := db.Where("name = ?", name).First(&user).Error; err == nil {
-			if inbounds := svc.listOpenVPNInbounds(); len(inbounds) > 0 {
-				svc.syncCCDForUser(&user, inbounds, blocked)
-				return nil
+		if err := db.Where("name = ?", name).Find(&users).Error; err == nil && len(users) > 0 {
+			handled := false
+			var firstErr error
+			for i := range users {
+				if inbounds := svc.listOpenVPNInboundsScoped(users[i].EffectiveScope()); len(inbounds) > 0 {
+					handled = true
+					if err := svc.syncCCDForUser(&users[i], inbounds, blocked); err != nil && firstErr == nil {
+						firstErr = err
+					}
+				}
+			}
+			if handled {
+				return firstErr
 			}
 		}
 	}
@@ -96,6 +108,22 @@ func setClientBlocked(name string, blocked bool) error {
 	}
 	_ = os.Remove(ccdPath)
 	return nil
+}
+
+// setClientBlockedForUser is setClientBlocked for a caller that holds
+// the exact user row (the unified cascade paths): only that row's scope
+// is synced, so a same-named user on the other surface is untouched.
+func setClientBlockedForUser(user *model.OpenVPNUser, blocked bool) error {
+	if user == nil {
+		return fmt.Errorf("invalid client name")
+	}
+	if db := database.GetDB(); db != nil {
+		svc := &OpenVPNService{}
+		if inbounds := svc.listOpenVPNInboundsScoped(user.EffectiveScope()); len(inbounds) > 0 {
+			return svc.syncCCDForUser(user, inbounds, blocked)
+		}
+	}
+	return setClientBlocked(user.Name, blocked)
 }
 
 // OpenVPNLiveSession represents an active session parsed from OpenVPN management socket.
@@ -378,7 +406,26 @@ func (s *OpenVPNService) queryManagementSessionsAt(mgmtAddr string) ([]OpenVPNLi
 
 // ApplyLiveSessionDeltas computes byte deltas from active sessions, persists cumulative
 // traffic to open_vpn_users, and synchronizes open_vpn_sessions state.
+// The passed list is treated as the COMPLETE live set: stored sessions
+// missing from it are ended and pruned. Callers whose snapshot may not
+// cover every inbound must use ApplyLiveSessionDeltasPartial instead.
 func (s *OpenVPNService) ApplyLiveSessionDeltas(liveSessions []OpenVPNLiveSession) error {
+	return s.applyLiveSessionDeltas(liveSessions, true)
+}
+
+// ApplyLiveSessionDeltasPartial is ApplyLiveSessionDeltas for a
+// snapshot that covers only some inbounds (a scoped status view, or an
+// aggregate poll where a daemon failed to answer). Deltas for the
+// sessions present are credited exactly as in the full variant, but
+// stored sessions are NEVER pruned: the snapshot says nothing about
+// inbounds it does not cover, and deleting their rows would re-credit
+// their full counters on the next complete poll (double counting).
+// Pruning happens on the next full-coverage pass.
+func (s *OpenVPNService) ApplyLiveSessionDeltasPartial(liveSessions []OpenVPNLiveSession) error {
+	return s.applyLiveSessionDeltas(liveSessions, false)
+}
+
+func (s *OpenVPNService) applyLiveSessionDeltas(liveSessions []OpenVPNLiveSession, prune bool) error {
 	openvpnTrafficMu.Lock()
 	defer openvpnTrafficMu.Unlock()
 
@@ -470,9 +517,11 @@ func (s *OpenVPNService) ApplyLiveSessionDeltas(liveSessions []OpenVPNLiveSessio
 		}
 	}
 
-	for key, existing := range sessionMap {
-		if !activeKeys[key] {
-			_ = db.Delete(existing).Error
+	if prune {
+		for key, existing := range sessionMap {
+			if !activeKeys[key] {
+				_ = db.Delete(existing).Error
+			}
 		}
 	}
 
@@ -493,9 +542,16 @@ func (s *OpenVPNService) ApplyLiveSessionDeltas(liveSessions []OpenVPNLiveSessio
 // SyncTraffic scrapes live sessions from every inbound's management
 // socket and records the combined traffic deltas in DB. Sessions are
 // aggregated first and applied in one pass so the delta bookkeeping
-// never mistakes a session on another inbound for a disconnect.
+// never mistakes a session on another inbound for a disconnect. When
+// a daemon fails to answer, the snapshot is partial: deltas are still
+// credited, but nothing is pruned — the down inbound's sessions are
+// credited by delta (not in full) once it answers again.
 func (s *OpenVPNService) SyncTraffic() error {
-	return s.ApplyLiveSessionDeltas(s.aggregateSessions())
+	sessions, complete := s.aggregateSessionsWithCoverage()
+	if complete {
+		return s.ApplyLiveSessionDeltas(sessions)
+	}
+	return s.ApplyLiveSessionDeltasPartial(sessions)
 }
 
 // SyncAllCCD synchronizes all client CCD files against current database quotas and expiration state.
@@ -529,14 +585,27 @@ func (s *OpenVPNService) SyncAllCCD() error {
 		}
 	}
 
-	inbounds := s.listOpenVPNInbounds()
+	// CCD entries are keyed by client NAME inside each inbound's CCD
+	// dir, and the two OpenVPN scopes may hold different users with the
+	// same name: each user is therefore synced against THEIR OWN
+	// scope's inbounds only, so one surface's sync can never write or
+	// remove the other surface's entries.
+	inboundsByScope := map[string][]model.VpnInbound{
+		model.VpnScopeInbound: s.listOpenVPNInboundsScoped(model.VpnScopeInbound),
+		model.VpnScopeModule:  s.listOpenVPNInboundsScoped(model.VpnScopeModule),
+	}
+	var firstErr error
 	for i := range users {
 		u := &users[i]
 		shouldBlock := openVPNUserBlocked(u, adminLimitMap, nowMs)
-		if len(inbounds) > 0 {
-			s.syncCCDForUser(u, inbounds, shouldBlock)
+		if inbounds := inboundsByScope[u.EffectiveScope()]; len(inbounds) > 0 {
+			if err := s.syncCCDForUser(u, inbounds, shouldBlock); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		} else {
-			_ = setClientBlocked(u.Name, shouldBlock)
+			if err := setClientBlocked(u.Name, shouldBlock); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
 
 		if shouldBlock && onlineMap[strings.ToLower(u.Name)] {
@@ -544,6 +613,9 @@ func (s *OpenVPNService) SyncAllCCD() error {
 		}
 	}
 
+	if firstErr != nil {
+		return fmt.Errorf("CCD sync failed: %w", firstErr)
+	}
 	return nil
 }
 
@@ -623,8 +695,14 @@ func (s *OpenVPNService) EnforceDeviceLimits() {
 
 // SyncTrafficAndEnforceLimits performs both delta traffic sync, CCD quota enforcement, and device limit enforcement.
 func (s *OpenVPNService) SyncTrafficAndEnforceLimits() {
-	_ = s.SyncTraffic()
-	_ = s.SyncAllCCD()
+	if err := s.SyncTraffic(); err != nil {
+		logger.Errorf("openvpn: traffic sync failed: %v", err)
+	}
+	if err := s.SyncAllCCD(); err != nil {
+		// Job context: the log is the surface — a failed CCD sync means
+		// blocked/expired clients keep connecting on stale entries.
+		logger.Errorf("openvpn: %v", err)
+	}
 	s.EnforceDeviceLimits()
 }
 
@@ -702,7 +780,7 @@ class DB:
             except Exception as e:
                 log_debug(f"psycopg2 connect failed: {e}")
 
-        db_path = "/etc/x-ui/x-ui.db"
+        db_path = os.environ.get("XUI_DB_PATH", "").strip() or "/etc/x-ui/x-ui.db"
         if os.path.exists(db_path):
             try:
                 import sqlite3
@@ -729,6 +807,32 @@ class DB:
             self.conn.close()
         except Exception:
             pass
+
+def daemon_requires_password():
+    """Whether the invoking daemon authenticates by password alone.
+
+    OpenVPN exports the daemon's own config path to hooks in the
+    "config" environment variable. A userpass config renders
+    "verify-client-cert none" — the client certificate is not a
+    credential there, so the password is the ONLY factor. certpass and
+    cert configs verify the certificate and never render that
+    directive, so an empty stored password stays tolerable on them:
+    the certificate is the first factor and the password an optional
+    second one. An unreadable or missing config fails closed: the
+    daemon is treated as password-based.
+    """
+    conf = os.environ.get("config", "").strip()
+    if not conf:
+        return True
+    try:
+        with open(conf, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0].lower() == "verify-client-cert" and parts[1].lower() == "none":
+                    return True
+        return False
+    except Exception:
+        return True
 
 def main():
     if len(sys.argv) < 2:
@@ -796,6 +900,14 @@ def main():
             if password != str(db_password).strip():
                 log_debug(f"REJECT: User '{username}' password mismatch! Provided wrong password from {remote_ip}")
                 sys.exit(1)
+        elif daemon_requires_password():
+            # Empty stored password on a password-based (userpass)
+            # daemon: there is no certificate factor to fall back on,
+            # so skipping the check would let ANY password in. Reject.
+            # (On cert-verifying daemons the certificate remains the
+            # credential and an empty password stays tolerated.)
+            log_debug(f"REJECT: User '{username}' has an empty password on a password-based daemon")
+            sys.exit(1)
 
         # 3. Expiry check
         now_ms = int(time.time() * 1000)
@@ -1131,16 +1243,25 @@ if __name__ == "__main__":
     main()
 `
 
-func (s *OpenVPNService) deployAuthHooks() {
+// deployAuthHooks (re)writes the connect/auth hook scripts the rendered
+// server configs reference. A failed write is returned: in the certpass
+// and userpass modes OpenVPN cannot authenticate anyone without these
+// scripts, so deploying them is part of the config sync, not a nicety.
+func (s *OpenVPNService) deployAuthHooks() error {
 	binDir := "/usr/local/x-ui/bin"
 	if err := os.MkdirAll(binDir, 0755); err != nil {
-		return
+		return err
 	}
 	verifyPath := filepath.Join(binDir, "openvpn-verify.py")
 	authPath := filepath.Join(binDir, "openvpn-auth.py")
 
-	_ = os.WriteFile(verifyPath, []byte(openvpnVerifyPyScript), 0755)
-	_ = os.WriteFile(authPath, []byte(openvpnAuthPyScript), 0755)
+	if err := writeModuleConfigFile(verifyPath, []byte(openvpnVerifyPyScript), 0755); err != nil {
+		return fmt.Errorf("write openvpn verify hook: %w", err)
+	}
+	if err := writeModuleConfigFile(authPath, []byte(openvpnAuthPyScript), 0755); err != nil {
+		return fmt.Errorf("write openvpn auth hook: %w", err)
+	}
+	return nil
 }
 
 // EnsureNAT enables IPv4 forwarding and adds iptables MASQUERADE for the VPN subnet,
@@ -1149,7 +1270,11 @@ func (s *OpenVPNService) EnsureNAT() {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
-	s.deployAuthHooks()
+	if err := s.deployAuthHooks(); err != nil {
+		// EnsureNAT has no error return; the log is the surface. The
+		// inbound sync path returns the same failure to its caller.
+		logger.Errorf("openvpn: deploy auth hooks: %v", err)
+	}
 
 	script := `
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
@@ -1237,7 +1362,9 @@ done
 netfilter-persistent save >/dev/null 2>&1 || true
 `
 	_, _ = s.execPrivilegedBash(ctx, script)
-	_ = s.SyncAllCCD()
+	if err := s.SyncAllCCD(); err != nil {
+		logger.Errorf("openvpn: %v", err)
+	}
 }
 
 // GetStatus checks server state, active connections, database records, and issued client certs.
@@ -1332,6 +1459,55 @@ func (s *OpenVPNService) GetStatusForInbound(ref string, scopes ...OpenVPNAccess
 	return s.getStatus(ref, scopes...)
 }
 
+// adoptIssuedCertUsers creates module-scope user rows for easy-rsa
+// client certificates that have no row in ANY scope (knownNames holds
+// every existing name), so certs minted outside the panel — or left
+// behind when a DB restore rolled the registry back past their
+// creation — surface in the module client list instead of staying
+// invisible.
+//
+// Adopted rows are created DISABLED. A leftover cert must never
+// resurrect a working account: least of all with the empty password
+// this adoption has always written, which a password-based (userpass)
+// daemon would otherwise let straight in. An admin who actually wants
+// the account re-enables it and sets a password explicitly.
+func adoptIssuedCertUsers(db *gorm.DB, easyRsaDir string, knownNames map[string]bool) []*model.OpenVPNUser {
+	issuedPattern := filepath.Join(easyRsaDir, "pki", "issued", "*.crt")
+	certs, _ := filepath.Glob(issuedPattern)
+	var adopted []*model.OpenVPNUser
+	for _, crt := range certs {
+		name := strings.TrimSuffix(filepath.Base(crt), ".crt")
+		if name == "server" {
+			continue
+		}
+		if knownNames[name] {
+			continue
+		}
+		newUser := &model.OpenVPNUser{
+			Name:       name,
+			Enable:     false,
+			TotalGB:    0,
+			ExpiryTime: 0,
+			LimitIP:    0,
+			Scope:      model.VpnScopeModule,
+		}
+		if err := db.Create(newUser).Error; err != nil {
+			continue
+		}
+		// The model's enable column defaults to true and GORM treats
+		// a false field as "unset" on Create, so the insert above
+		// lands ENABLED — force the row disabled explicitly; the
+		// persisted state is the whole point of this helper.
+		if err := db.Model(newUser).Update("enable", false).Error; err != nil {
+			continue
+		}
+		newUser.Enable = false
+		knownNames[name] = true
+		adopted = append(adopted, newUser)
+	}
+	return adopted
+}
+
 func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessScope) (*OpenVPNStatus, error) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
@@ -1341,15 +1517,25 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 		scope = scopes[0]
 	}
 
-	// Resolve the optional inbound scope ("" keeps the legacy
-	// whole-module view, aggregated across inbounds).
+	// This status serves the legacy MODULE surface: everything in it —
+	// the inbound list, the resolved ?inbound= view, the client list,
+	// the session poll — is restricted to the module scope. The unified
+	// surfaces have their own endpoints and never read this payload's
+	// OpenVPN data. Make sure the module side owns a default inbound
+	// before describing it.
+	if database.GetDB() != nil {
+		_, _ = s.ensureModuleDefaultInbound()
+	}
+
+	// Resolve the optional inbound scope ("" keeps the whole-module
+	// view, aggregated across the module scope's inbounds).
 	var scopedIB *model.VpnInbound
 	if inboundRef != "" && database.GetDB() != nil {
-		if ib, err := NewVpnInboundService().ResolveInboundByRef(model.VpnInboundKindOpenVPN, inboundRef); err == nil {
+		if ib, err := NewVpnInboundService().ResolveInboundByRefScoped(model.VpnInboundKindOpenVPN, inboundRef, model.VpnScopeModule); err == nil {
 			scopedIB = ib
 		}
 	}
-	allInbounds := s.listOpenVPNInbounds()
+	allInbounds := s.listOpenVPNInboundsScoped(model.VpnScopeModule)
 	if allInbounds == nil {
 		allInbounds = []model.VpnInbound{}
 	}
@@ -1397,16 +1583,18 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	unitName := openvpnUnitName
-	if scopedIB != nil && !scopedIB.IsDefault {
-		unitName = ovpnInboundRuntime(scopedIB).Unit + ".service"
+	// Running describes the MODULE scope's daemon: the scoped inbound's
+	// unit, or the module default's unit for the aggregate view. The
+	// legacy unit belongs to the inbound scope and is never consulted
+	// here.
+	unitIB := scopedIB
+	if unitIB == nil {
+		unitIB = s.defaultOpenVPNInboundForScope(model.VpnScopeModule)
 	}
-	out, err := exec.CommandContext(ctx, "systemctl", "is-active", unitName).Output()
-	if err == nil && strings.TrimSpace(string(out)) == "active" {
-		status.Running = true
-	} else if scopedIB == nil || scopedIB.IsDefault {
-		outAlt, errAlt := exec.CommandContext(ctx, "systemctl", "is-active", "openvpn@server.service").Output()
-		if errAlt == nil && strings.TrimSpace(string(outAlt)) == "active" {
+	if unitIB != nil {
+		unitName := ovpnInboundRuntime(unitIB).Unit + ".service"
+		out, err := exec.CommandContext(ctx, "systemctl", "is-active", unitName).Output()
+		if err == nil && strings.TrimSpace(string(out)) == "active" {
 			status.Running = true
 		}
 	}
@@ -1483,14 +1671,24 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 
 	// Read live sessions via the management socket(s) and sync deltas
 	// to DB: only the scoped inbound's socket when scoped, otherwise
-	// every inbound aggregated in a single delta pass.
+	// every inbound aggregated in a single delta pass. A scoped view
+	// is always a partial snapshot, and so is an aggregate poll where
+	// a daemon failed to answer: both are applied WITHOUT pruning, so
+	// viewing one inbound's status (or a daemon being briefly down)
+	// can never wipe the other inbounds' session rows — wiping them
+	// re-credited their full counters on the next poll.
 	var liveSessions []OpenVPNLiveSession
 	if scopedIB != nil {
 		liveSessions, _ = s.QueryManagementSessionsFor(ovpnInboundRuntime(scopedIB).MgmtAddr)
+		_ = s.ApplyLiveSessionDeltasPartial(liveSessions)
 	} else {
-		liveSessions = s.aggregateSessions()
+		// Module-scope sockets only, and always applied WITHOUT
+		// pruning: this surface's snapshot covers only its own scope,
+		// so it must never wipe the inbound scope's session rows (the
+		// periodic traffic job prunes, with whole-deployment coverage).
+		liveSessions, _ = pollInboundSessions(s.mgmtAddrsForScope(model.VpnScopeModule), s.QueryManagementSessionsFor)
+		_ = s.ApplyLiveSessionDeltasPartial(liveSessions)
 	}
-	_ = s.ApplyLiveSessionDeltas(liveSessions)
 
 	var sessionsByCN = make(map[string][]OpenVPNLiveSession)
 	for _, sess := range liveSessions {
@@ -1508,35 +1706,30 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 	}
 	status.OnlineClients = len(sessionsByCN)
 
-	// Fetch DB records
+	// Fetch DB records — module scope only. The user map keeps the
+	// module rows; name-existence for cert adoption is checked across
+	// ALL scopes below, so the module surface never adopts (or
+	// duplicates) a user the inbound surface already owns.
 	db := database.GetDB()
+	var allUsers []*model.OpenVPNUser
+	_ = db.Find(&allUsers).Error
 	var dbUsers []*model.OpenVPNUser
-	_ = db.Find(&dbUsers).Error
 	var userMap = make(map[string]*model.OpenVPNUser)
-	for _, u := range dbUsers {
-		userMap[u.Name] = u
-	}
-
-	// Also discover any physical certs created via easyrsa that are not yet in DB
-	issuedPattern := filepath.Join(defaultEasyRsaDir, "pki", "issued", "*.crt")
-	certs, _ := filepath.Glob(issuedPattern)
-	for _, crt := range certs {
-		name := strings.TrimSuffix(filepath.Base(crt), ".crt")
-		if name == "server" {
+	anyScopeNames := make(map[string]bool)
+	for _, u := range allUsers {
+		anyScopeNames[u.Name] = true
+		if u.EffectiveScope() != model.VpnScopeModule {
 			continue
 		}
-		if _, exists := userMap[name]; !exists {
-			newUser := &model.OpenVPNUser{
-				Name:       name,
-				Enable:     true,
-				TotalGB:    0,
-				ExpiryTime: 0,
-				LimitIP:    0,
-			}
-			_ = db.Create(newUser).Error
-			userMap[name] = newUser
-			dbUsers = append(dbUsers, newUser)
-		}
+		userMap[u.Name] = u
+		dbUsers = append(dbUsers, u)
+	}
+
+	// Also discover any physical certs created via easyrsa that are
+	// not yet in DB (adopted DISABLED — see adoptIssuedCertUsers).
+	for _, adoptedUser := range adoptIssuedCertUsers(db, defaultEasyRsaDir, anyScopeNames) {
+		userMap[adoptedUser.Name] = adoptedUser
+		dbUsers = append(dbUsers, adoptedUser)
 	}
 
 	nowMs := time.Now().UnixMilli()
@@ -1738,6 +1931,11 @@ func (s *OpenVPNService) CanManageClient(scope OpenVPNAccessScope, name string) 
 	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
 		return fmt.Errorf("کلاینت '%s' یافت نشد", name)
 	}
+	// The module surface manages MODULE-scope clients only; an
+	// inbound-scope client of the same name is not theirs to touch.
+	if user.EffectiveScope() != model.VpnScopeModule {
+		return fmt.Errorf("کلاینت '%s' یافت نشد", name)
+	}
 	if user.OwnerAdminId != scope.AdminID {
 		return errors.New("شما فقط مجاز به مدیریت کلاینت‌های اختصاصی خود هستید")
 	}
@@ -1795,6 +1993,14 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		return fmt.Errorf("certificate was not generated: %v", err)
 	}
 
+	// Module-surface create: the row belongs to the MODULE scope and
+	// the module side's default inbound must exist for its entitlement
+	// to resolve against. (Name uniqueness above stays global on
+	// purpose: client certificates live in the one shared PKI, keyed
+	// by name, so a name can only ever have one row.)
+	if _, err := s.ensureModuleDefaultInbound(); err != nil {
+		return err
+	}
 	user := &model.OpenVPNUser{
 		Name:         name,
 		Password:     password,
@@ -1804,10 +2010,14 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		LimitIP:      limitIP,
 		OwnerAdminId: uOwner,
 		SubId:        RandomOpenVPNSubId(),
+		Scope:        model.VpnScopeModule,
 	}
 	if err := db.Create(user).Error; err != nil {
 		return fmt.Errorf("client cert created but failed to save to database: %w", err)
 	}
+	// Fresh user: baseline the entitled set at zero so the inbounds
+	// count everything this user does from now on.
+	initVpnUserBaselines(vpnBaselineUserOpenVPN, model.VpnScopeModule, user.Name, user.InboundIds)
 
 	return nil
 }
@@ -1850,14 +2060,27 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 	password = strings.TrimSpace(password)
 	db := database.GetDB()
 
-	// Check if user already exists in DB by sub_id, email, or name
+	// Check if user already exists in DB by sub_id, email, or name.
+	// This is the UNIFIED surface's create: only an INBOUND-scope row
+	// may be refreshed here — a module-scope row with the same identity
+	// belongs to the legacy module section and is never adopted or
+	// mutated from this side.
 	var existing model.OpenVPNUser
 	found := false
-	if subId != "" && db.Where("sub_id = ?", subId).First(&existing).Error == nil && existing.Id > 0 {
+	lookupInbound := func(query string, arg string) bool {
+		var candidate model.OpenVPNUser
+		if db.Where(query, arg).First(&candidate).Error == nil && candidate.Id > 0 &&
+			candidate.EffectiveScope() == model.VpnScopeInbound {
+			existing = candidate
+			return true
+		}
+		return false
+	}
+	if subId != "" && lookupInbound("sub_id = ?", subId) {
 		found = true
-	} else if email != "" && db.Where("email = ?", email).First(&existing).Error == nil && existing.Id > 0 {
+	} else if email != "" && lookupInbound("email = ?", email) {
 		found = true
-	} else if name != "" && db.Where("name = ?", name).First(&existing).Error == nil && existing.Id > 0 {
+	} else if name != "" && lookupInbound("name = ?", name) {
 		found = true
 	}
 
@@ -1874,7 +2097,7 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 		if email != "" {
 			existing.Email = email
 		}
-		_ = setClientBlocked(existing.Name, false)
+		_ = setClientBlockedForUser(&existing, false)
 		return db.Save(&existing).Error
 	}
 
@@ -1952,12 +2175,15 @@ rm -f /tmp/%s.csr /tmp/%s.ext
 		OwnerAdminId: uOwner,
 		SubId:        finalSubId,
 		Email:        email,
+		Scope:        model.VpnScopeInbound,
 	}
 	if err := db.Create(user).Error; err != nil {
 		return fmt.Errorf("failed to save openvpn user to database: %w", err)
 	}
+	// Fresh user: baseline the entitled set at zero.
+	initVpnUserBaselines(vpnBaselineUserOpenVPN, model.VpnScopeInbound, user.Name, user.InboundIds)
 
-	_ = setClientBlocked(name, false)
+	_ = setClientBlockedForUser(user, false)
 	return nil
 }
 
@@ -1975,6 +2201,11 @@ func (s *OpenVPNService) DeleteClientBySubOrEmail(subId string, email string) er
 	}
 
 	for _, user := range users {
+		// Identity-addressed deletes belong to the unified surface:
+		// module-scope rows are never deleted through this path.
+		if user.EffectiveScope() != model.VpnScopeInbound {
+			continue
+		}
 		db.Delete(&user)
 		ccdPath := filepath.Join("/etc/openvpn/ccd", user.Name)
 		_ = os.Remove(ccdPath)
@@ -2169,15 +2400,31 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 	var user model.OpenVPNUser
 	_ = db.Where("name = ?", name).First(&user)
 
+	// A Host attached to the default inbound of the user's own scope
+	// overrides the module-level endpoint for this legacy profile too —
+	// the unified subscription's headline download URL points here.
+	hostOverridePort := 0
+	if user.Id > 0 {
+		if def := s.defaultOpenVPNInboundForScope(user.EffectiveScope()); def != nil {
+			if addr, hostPort, _, ok := VpnInboundHostOverride(def); ok && remoteIP == "" {
+				remoteIP = addr
+				hostOverridePort = hostPort
+			}
+		}
+	}
 	if remoteIP == "" {
 		remoteIP = getOpenVPNSetting("openvpn_remote_host", detectServerIP())
 	}
 	if remotePort <= 0 {
-		savedPort, _ := strconv.Atoi(getOpenVPNSetting("openvpn_remote_port", "1194"))
-		if savedPort <= 0 {
-			savedPort = 1194
+		if hostOverridePort > 0 {
+			remotePort = hostOverridePort
+		} else {
+			savedPort, _ := strconv.Atoi(getOpenVPNSetting("openvpn_remote_port", "1194"))
+			if savedPort <= 0 {
+				savedPort = 1194
+			}
+			remotePort = savedPort
 		}
-		remotePort = savedPort
 	}
 
 	caData, cleanCert, keyData, err := readClientCertMaterial(name)
@@ -2291,33 +2538,40 @@ func (s *OpenVPNService) FindUserBySubIdOrEmail(id string) (*model.OpenVPNUser, 
 	return nil, errors.New("openvpn user not found")
 }
 
-// RestartService restarts OpenVPN and ensures firewall rules.
+// RestartService restarts the MODULE scope's OpenVPN daemons (the
+// module page's restart action). The inbound scope's daemons — the
+// legacy openvpn-server@server unit included — belong to the unified
+// surface and are never started, stopped or restarted from here.
 func (s *OpenVPNService) RestartService() error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
-	// Ensure certificates and server.conf exist BEFORE attempting restart
+	// Ensure the shared PKI exists BEFORE attempting restart.
 	if err := s.ensureEasyRSALocked(); err != nil {
 		return fmt.Errorf("failed to prepare OpenVPN configuration: %w", err)
 	}
+	if _, err := s.ensureModuleDefaultInbound(); err != nil {
+		return err
+	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	s.EnsureNAT()
-
-	_, _ = s.execPrivileged(ctx, "systemctl", "stop", "openvpn@server.service")
-	_, _ = s.execPrivileged(ctx, "systemctl", "disable", "openvpn@server.service")
-	_, err := s.execPrivileged(ctx, "systemctl", "restart", openvpnUnitName)
-	if err != nil {
-		_, errAlt := s.execPrivileged(ctx, "systemctl", "restart", "openvpn@server.service")
-		if errAlt != nil {
-			diagCmd := "cat /var/log/openvpn/openvpn.log 2>&1 | tail -n 12 || journalctl -u openvpn-server@server -u openvpn@server -n 12 --no-pager 2>&1"
-			diagOut, _ := s.execPrivilegedBash(ctx, diagCmd)
-			return fmt.Errorf("restart failed: %v\nDiagnostic logs:\n%s", errAlt, strings.TrimSpace(string(diagOut)))
+	var firstErr error
+	for _, ib := range s.listOpenVPNInboundsScoped(model.VpnScopeModule) {
+		if !ib.Enable {
+			continue
+		}
+		ib := ib
+		if ib.Subnet != "" {
+			ensureModuleNAT(ib.Subnet)
+		}
+		unit := ovpnInboundRuntime(&ib).Unit + ".service"
+		if _, err := s.execPrivileged(ctx, "systemctl", "restart", unit); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("failed to restart %s: %w", unit, err)
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // SaveSettings permanently stores endpoint and core port settings in DB and updates server.conf if port changed.
@@ -2345,27 +2599,25 @@ func (s *OpenVPNService) SaveSettings(remoteHost string, remotePort int, serverP
 	}
 
 	if serverPort > 0 && serverPort <= 65535 {
-		_ = setOpenVPNSetting("openvpn_server_port", strconv.Itoa(serverPort))
-		for _, confPath := range []string{"/etc/openvpn/server/server.conf", "/etc/openvpn/server.conf"} {
-			if data, err := os.ReadFile(confPath); err == nil {
-				content := string(data)
-				re := regexp.MustCompile(`(?m)^port\s+\d+`)
-				if re.MatchString(content) {
-					newContent := re.ReplaceAllString(content, fmt.Sprintf("port %d", serverPort))
-					_ = os.WriteFile(confPath, []byte(newContent), 0644)
+		if err := setOpenVPNSetting("openvpn_server_port", strconv.Itoa(serverPort)); err != nil {
+			return fmt.Errorf("failed to save server port: %w", err)
+		}
+		// The port belongs to the MODULE scope's default inbound now:
+		// move that row and re-render ITS daemon config. The legacy
+		// server.conf belongs to the inbound scope and is never
+		// rewritten from the module surface.
+		if def, err := s.ensureModuleDefaultInbound(); err == nil && def != nil && def.Port != serverPort {
+			def.Port = serverPort
+			if err := NewVpnInboundService().UpdateInbound(def); err != nil {
+				return fmt.Errorf("failed to move the module default inbound to port %d: %w", serverPort, err)
+			}
+			if def.Enable {
+				if err := s.SyncOpenVPNInbound(def); err != nil {
+					return fmt.Errorf("failed to re-sync the module default inbound: %w", err)
 				}
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		s.EnsureNAT()
-		_, _ = s.execPrivileged(ctx, "systemctl", "stop", "openvpn@server.service")
-		_, _ = s.execPrivileged(ctx, "systemctl", "disable", "openvpn@server.service")
-		_, _ = s.execPrivileged(ctx, "systemctl", "restart", openvpnUnitName)
 	}
-
-	// Always refresh NAT & purge legacy redirects whenever settings are saved
-	s.EnsureNAT()
 
 	return nil
 }
@@ -2487,6 +2739,16 @@ cp -f /etc/openvpn/server/ca.key /etc/openvpn/easy-rsa/pki/private/ca.key 2>/dev
 cp -f /etc/openvpn/server/server.crt /etc/openvpn/easy-rsa/pki/issued/server.crt 2>/dev/null || true
 cp -f /etc/openvpn/server/server.key /etc/openvpn/easy-rsa/pki/private/server.key 2>/dev/null || true
 
+# 4b. Publish an initially empty CRL: server.conf verifies client certs
+# against it (crl-verify), and the daemon refuses to start when the
+# file is missing. The panel regenerates it after every revocation.
+[ -f /etc/openvpn/easy-rsa/pki/index.txt ] || touch /etc/openvpn/easy-rsa/pki/index.txt
+[ -f /etc/openvpn/easy-rsa/pki/crlnumber ] || printf '01\n' > /etc/openvpn/easy-rsa/pki/crlnumber
+if [ -f /etc/openvpn/easy-rsa/easyrsa ]; then
+    (cd /etc/openvpn/easy-rsa && ./easyrsa --batch gen-crl >/dev/null 2>&1 || true)
+fi
+[ -f /etc/openvpn/easy-rsa/pki/crl.pem ] && cp -f /etc/openvpn/easy-rsa/pki/crl.pem /etc/openvpn/server/crl.pem || true
+
 # 5. Write server.conf
 cat << 'EOF_CONF' > /etc/openvpn/server/server.conf
 port %d
@@ -2529,6 +2791,7 @@ verb 3
 management 127.0.0.1 7505
 duplicate-cn
 client-config-dir /etc/openvpn/ccd
+crl-verify /etc/openvpn/server/crl.pem
 script-security 2
 auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file
 client-connect /usr/local/x-ui/bin/openvpn-auth.py

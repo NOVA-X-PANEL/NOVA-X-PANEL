@@ -12,7 +12,7 @@ import (
 // TestVpnInboundCRUD exercises the registry: creation rules (first inbound
 // of a kind becomes default, name uniqueness, the single-L2TP rule),
 // updates that cannot move identity fields, default resolution for legacy
-// callers, and the delete guard on defaults.
+// callers, and inbound deletion (any row, defaults included).
 func TestVpnInboundCRUD(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	db := database.GetDB()
@@ -87,20 +87,24 @@ func TestVpnInboundCRUD(t *testing.T) {
 		t.Fatalf("inbound name must be immutable, got %q", reloaded.Name)
 	}
 
-	// The default cannot be deleted; the second inbound can.
-	if err := svc.DeleteInbound(def.Id); err == nil {
-		t.Fatal("deleting the default inbound must be refused")
-	}
+	// The second (non-default) inbound can be deleted; once it is gone
+	// the default is the sole inbound of its kind/scope, and deleting
+	// it succeeds too, leaving the kind empty. (Deleting a default WITH
+	// a successor present promotes the successor instead — see
+	// vpn_inbound_delete_test.go.)
 	if err := svc.DeleteInbound(second.Id); err != nil {
 		t.Fatalf("DeleteInbound(second): %v", err)
 	}
+	if err := svc.DeleteInbound(def.Id); err != nil {
+		t.Fatalf("DeleteInbound(sole default): %v", err)
+	}
 	var count int64
 	if err := db.Model(&model.VpnInbound{}).
-		Where("kind = ? AND name = ?", model.VpnInboundKindOpenVPN, "eu-west").Count(&count).Error; err != nil {
+		Where("kind = ?", model.VpnInboundKindOpenVPN).Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
 	if count != 0 {
-		t.Fatal("deleted inbound still present")
+		t.Fatal("deleted inbounds still present")
 	}
 }
 

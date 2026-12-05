@@ -21,6 +21,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 // OpenConnect (Cisco AnyConnect) module — a sibling of the OpenVPN module
@@ -161,11 +162,22 @@ func (st OpenConnectSettings) remoteHost() string {
 }
 
 // OpenConnectSubEndpoint returns the public endpoint + certificate pin the
-// subscription page shows for the AnyConnect block.
+// subscription page shows for the AnyConnect block. A Host attached to
+// the default OpenConnect inbound overrides the module-level endpoint,
+// exactly as it does for the per-server profile (ConnectHostPort).
 func OpenConnectSubEndpoint() (host string, port int, certPin string) {
 	st := loadOpenConnectSettings()
 	svc := NewOpenConnectService()
-	return st.remoteHost(), st.RemotePort, svc.CertPin()
+	host, port = st.remoteHost(), st.RemotePort
+	if def, err := NewVpnInboundService().DefaultInbound(model.VpnInboundKindOpenConnect); err == nil && def != nil {
+		if addr, hostPort, _, ok := VpnInboundHostOverride(def); ok {
+			host = addr
+			if hostPort > 0 {
+				port = hostPort
+			}
+		}
+	}
+	return host, port, svc.CertPin()
 }
 
 // OpenConnectLiveSession is one session parsed from `occtl --json show users`.
@@ -414,6 +426,13 @@ func (s *OpenConnectService) occtlRun(args ...string) error {
 // ocpasswdSetFor creates or updates one user's entry in one inbound's
 // ocpasswd file (hashed by the ocpasswd tool itself; the panel never writes
 // the file directly).
+//
+// Rewriting an entry resets its on-disk lock marker (the ocpasswd tool
+// stores a fresh hash without the lock prefix), so a successful rewrite
+// invalidates the cached lock state for the entry: the next
+// ocpasswdSetLockedFor must re-apply the DB's desired state instead of
+// trusting the cache. Without this, any entitlement resync or settings
+// save silently unlocked users the panel believed were locked.
 func (s *OpenConnectService) ocpasswdSetFor(rt ocRuntime, name, password string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -422,6 +441,7 @@ func (s *OpenConnectService) ocpasswdSetFor(rt ocRuntime, name, password string)
 	if err != nil {
 		return fmt.Errorf("ocpasswd set %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
 	}
+	s.ocpasswdForgetLockFor(rt, name)
 	return nil
 }
 
@@ -437,6 +457,9 @@ func (s *OpenConnectService) ocpasswdDeleteFor(rt ocRuntime, name string) error 
 	if err != nil {
 		return fmt.Errorf("ocpasswd delete %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
 	}
+	// A deleted entry has no lock state; drop the cached value so a
+	// later re-creation is locked/unlocked from the DB truth.
+	s.ocpasswdForgetLockFor(rt, name)
 	return nil
 }
 
@@ -447,12 +470,19 @@ func (s *OpenConnectService) ocpasswdDelete(name string) error {
 // ocpasswdSetLockedFor locks or unlocks a user in one inbound's ocpasswd,
 // skipping the shell-out when the cached desired state already matches.
 // The cache is keyed by passwd file so inbounds do not mask each other.
-func (s *OpenConnectService) ocpasswdSetLockedFor(rt ocRuntime, name string, locked bool) {
+// The cache only ever describes the file's current state because
+// ocpasswdSetFor and ocpasswdDeleteFor invalidate the entry whenever
+// they rewrite or remove it (a rewrite clears the on-disk lock marker).
+// A failed lock/unlock is returned to the caller: the cache is only
+// updated on success, so the next sync retries — but the failure itself
+// must not be hidden, because a user who should be locked out would
+// otherwise keep authenticating.
+func (s *OpenConnectService) ocpasswdSetLockedFor(rt ocRuntime, name string, locked bool) error {
 	key := rt.PasswdPath + "|" + name
 	ocLockMu.Lock()
 	if cur, ok := ocLockState[key]; ok && cur == locked {
 		ocLockMu.Unlock()
-		return
+		return nil
 	}
 	ocLockMu.Unlock()
 
@@ -462,16 +492,18 @@ func (s *OpenConnectService) ocpasswdSetLockedFor(rt ocRuntime, name string, loc
 	if locked {
 		flag = "-l"
 	}
-	_, err := execModulePrivileged(ctx, "ocpasswd", "-c", rt.PasswdPath, flag, name)
-	if err == nil {
-		ocLockMu.Lock()
-		ocLockState[key] = locked
-		ocLockMu.Unlock()
+	out, err := execModulePrivileged(ctx, "ocpasswd", "-c", rt.PasswdPath, flag, name)
+	if err != nil {
+		return fmt.Errorf("ocpasswd lock state %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
 	}
+	ocLockMu.Lock()
+	ocLockState[key] = locked
+	ocLockMu.Unlock()
+	return nil
 }
 
-func (s *OpenConnectService) ocpasswdSetLocked(name string, locked bool) {
-	s.ocpasswdSetLockedFor(ocDefaultRuntime(), name, locked)
+func (s *OpenConnectService) ocpasswdSetLocked(name string, locked bool) error {
+	return s.ocpasswdSetLockedFor(ocDefaultRuntime(), name, locked)
 }
 
 func (s *OpenConnectService) ocpasswdForgetLockFor(rt ocRuntime, name string) {
@@ -694,8 +726,7 @@ func (s *OpenConnectService) AddClientWithSub(name string, password string, tota
 		if err := db.Save(&existing).Error; err != nil {
 			return err
 		}
-		s.syncClientEntitlement(&existing)
-		return nil
+		return s.syncClientEntitlement(&existing)
 	}
 	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, subId, email, "", 0, ownerAdminId...)
 }
@@ -769,8 +800,9 @@ func (s *OpenConnectService) addClientInternal(name string, password string, tot
 	if err := db.Create(user).Error; err != nil {
 		return fmt.Errorf("ocpasswd entry created but failed to save to database: %w", err)
 	}
-	s.syncClientEntitlement(user)
-	return nil
+	// Fresh user: baseline the entitled set at zero.
+	initVpnUserBaselines(vpnBaselineUserOpenConnect, "", user.Name, user.InboundIds)
+	return s.syncClientEntitlement(user)
 }
 
 // UpdateClient updates limits/password/enable state and re-syncs ocserv.
@@ -804,6 +836,7 @@ func (s *OpenConnectService) updateClientInternal(name string, password string, 
 	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
 		return fmt.Errorf("client '%s' not found", name)
 	}
+	oldStored := user.InboundIds
 
 	if password != "" && password != user.Password {
 		user.Password = password
@@ -821,14 +854,20 @@ func (s *OpenConnectService) updateClientInternal(name string, password string, 
 	if err := db.Save(&user).Error; err != nil {
 		return err
 	}
+	if inboundIds != nil {
+		// Keep the row-traffic baselines in step with the entitlement
+		// change (gains baseline at current counters, losses drop).
+		syncVpnUserBaselines(vpnBaselineUserOpenConnect, "", user.Name,
+			oldStored, user.InboundIds, user.Up, user.Down)
+	}
 
 	// Full entitlement re-sync: password + lock state + per-user config on
 	// the entitled inbounds, stale entries removed everywhere else.
-	s.syncClientEntitlement(&user)
+	syncErr := s.syncClientEntitlement(&user)
 	if !enable {
 		_ = s.KillClient(name)
 	}
-	return nil
+	return syncErr
 }
 
 // ResetClientTraffic zeroes the user's counters and session bookkeeping.
@@ -1125,7 +1164,9 @@ func (s *OpenConnectService) SyncTraffic() error {
 // SyncTrafficAndEnforceLimits is the module job body: accounting + quota /
 // expiry / disabled / combined-block enforcement + per-user session caps.
 func (s *OpenConnectService) SyncTrafficAndEnforceLimits() {
-	_ = s.SyncTraffic()
+	if err := s.SyncTraffic(); err != nil {
+		logger.Errorf("openconnect: traffic sync failed: %v", err)
+	}
 
 	db := database.GetDB()
 	if db == nil {
@@ -1155,7 +1196,11 @@ func (s *OpenConnectService) SyncTrafficAndEnforceLimits() {
 		isExceeded := u.TotalGB > 0 && totalUsed >= u.TotalGB*1024*1024*1024
 		blocked := !u.Enable || isExpired || isExceeded || u.CombinedBlock
 		for _, rt := range s.entitledOcRuntimes(&u) {
-			s.ocpasswdSetLockedFor(rt, u.Name, blocked)
+			if err := s.ocpasswdSetLockedFor(rt, u.Name, blocked); err != nil {
+				// Job context: the log is the surface. The lock cache
+				// only updates on success, so the next cycle retries.
+				logger.Errorf("openconnect: enforce lock state for %s: %v", u.Name, err)
+			}
 		}
 		sessions := liveByName[strings.ToLower(u.Name)]
 		if blocked {
@@ -1235,19 +1280,31 @@ func (s *OpenConnectService) SaveSettings(remoteHost string, remotePort int, tcp
 		if inUse, reason := isPortInUseByInbounds(tcpPort); inUse {
 			return errors.New(reason)
 		}
-		_ = moduleSettingSet("openconnect_tcp_port", strconv.Itoa(tcpPort))
+		if err := moduleSettingSet("openconnect_tcp_port", strconv.Itoa(tcpPort)); err != nil {
+			return fmt.Errorf("save TCP port: %w", err)
+		}
 	}
 	if udpPort > 0 && udpPort <= 65535 {
-		_ = moduleSettingSet("openconnect_udp_port", strconv.Itoa(udpPort))
+		if err := moduleSettingSet("openconnect_udp_port", strconv.Itoa(udpPort)); err != nil {
+			return fmt.Errorf("save UDP port: %w", err)
+		}
 	}
 	if remotePort > 0 && remotePort <= 65535 {
-		_ = moduleSettingSet("openconnect_remote_port", strconv.Itoa(remotePort))
+		if err := moduleSettingSet("openconnect_remote_port", strconv.Itoa(remotePort)); err != nil {
+			return fmt.Errorf("save remote port: %w", err)
+		}
 	}
-	_ = moduleSettingSet("openconnect_remote_host", strings.TrimSpace(remoteHost))
+	if err := moduleSettingSet("openconnect_remote_host", strings.TrimSpace(remoteHost)); err != nil {
+		return fmt.Errorf("save remote host: %w", err)
+	}
 	if subnet = strings.TrimSpace(subnet); subnet != "" {
-		_ = moduleSettingSet("openconnect_subnet", subnet)
+		if err := moduleSettingSet("openconnect_subnet", subnet); err != nil {
+			return fmt.Errorf("save subnet: %w", err)
+		}
 	}
-	_ = moduleSettingSet("openconnect_camouflage_secret", strings.TrimSpace(camouflageSecret))
+	if err := moduleSettingSet("openconnect_camouflage_secret", strings.TrimSpace(camouflageSecret)); err != nil {
+		return fmt.Errorf("save camouflage secret: %w", err)
+	}
 
 	if s.isInstalled() {
 		if err := s.writeConfigAndScripts(); err != nil {
@@ -1289,8 +1346,12 @@ func (s *OpenConnectService) AutoInstallOpenConnect(port int) error {
 		if inUse, reason := isPortInUseByInbounds(port); inUse {
 			return errors.New(reason)
 		}
-		_ = moduleSettingSet("openconnect_tcp_port", strconv.Itoa(port))
-		_ = moduleSettingSet("openconnect_udp_port", strconv.Itoa(port))
+		if err := moduleSettingSet("openconnect_tcp_port", strconv.Itoa(port)); err != nil {
+			return fmt.Errorf("save TCP port: %w", err)
+		}
+		if err := moduleSettingSet("openconnect_udp_port", strconv.Itoa(port)); err != nil {
+			return fmt.Errorf("save UDP port: %w", err)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -1325,12 +1386,15 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 	}
 
 	// Sync every existing DB user into ocpasswd (self-healing after reinstall).
+	var syncErr error
 	db := database.GetDB()
 	if db != nil {
 		var users []model.OpenConnectUser
 		_ = db.Find(&users).Error
 		for i := range users {
-			s.syncClientEntitlement(&users[i])
+			if err := s.syncClientEntitlement(&users[i]); err != nil && syncErr == nil {
+				syncErr = err
+			}
 		}
 	}
 
@@ -1342,6 +1406,9 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 	if _, err := execModulePrivileged(ctx2, "systemctl", "restart", ocservUnitName); err != nil {
 		diagOut, _ := execModuleBash(ctx2, "journalctl -u ocserv -n 12 --no-pager 2>&1")
 		return fmt.Errorf("ocserv start failed: %v\nDiagnostic logs:\n%s", err, strings.TrimSpace(string(diagOut)))
+	}
+	if syncErr != nil {
+		return fmt.Errorf("installed, but syncing existing users into ocpasswd failed: %w", syncErr)
 	}
 	return nil
 }

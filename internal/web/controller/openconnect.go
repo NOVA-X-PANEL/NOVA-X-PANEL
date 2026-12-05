@@ -40,6 +40,11 @@ func (a *OpenConnectController) initRouter(g *gin.RouterGroup) {
 	g.POST("/inbounds/add", requireOwnerRole(), a.addInbound)
 	g.POST("/inbounds/update", requireOwnerRole(), a.updateInbound)
 	g.POST("/inbounds/del", requireOwnerRole(), a.delInbound)
+	g.GET("/inbounds/exportData", requireOwnerRole(), a.inboundExportData)
+	g.GET("/inbounds/attachCandidates", requireOwnerRole(), a.inboundAttachCandidates)
+	g.POST("/inbounds/attach", requireOwnerRole(), a.inboundAttach)
+	g.POST("/inbounds/resetTraffic", requireOwnerRole(), a.resetInboundTraffic)
+	g.POST("/inbounds/clone", requireOwnerRole(), a.cloneInbound)
 	g.POST("/settings", requireOwnerRole(), a.saveSettings)
 	g.POST("/install", requireOwnerRole(), a.install)
 	g.POST("/client/add", requirePanelPermission("openconnect", "create"), a.addClient)
@@ -366,10 +371,67 @@ func (a *OpenConnectController) delInbound(c *gin.Context) {
 		jsonMsg(c, "OpenConnect inbound not found", err)
 		return
 	}
-	if err := a.openconnectService.RemoveOpenConnectInbound(ib); err != nil {
-		jsonMsg(c, "Failed to remove OpenConnect inbound runtime", err)
+	wasDefault := ib.IsDefault
+	// Registry first: DeleteInbound promotes the oldest successor when
+	// the row was the kind's default, and deletes a sole default too —
+	// either way the runtime handling below runs against the final
+	// registry state. (Previously the teardown ran first, so a refused
+	// registry delete could still leave a torn-down runtime behind.)
+	if err := svc.DeleteInbound(form.Id); err != nil {
+		jsonMsg(c, "Failed to delete OpenConnect inbound", err)
 		return
 	}
-	err = svc.DeleteInbound(form.Id)
+	if wasDefault {
+		// The default's runtime is a ROLE — the shared main ocserv
+		// layout — which the promoted successor has just assumed.
+		// Tearing anything down here would kill the successor's
+		// daemon; re-sync the successor into the main layout instead.
+		// With NO successor the kind is gone entirely: stop the shared
+		// daemon so the deleted inbound's profile stops being served.
+		successor, err := svc.DefaultInbound(model.VpnInboundKindOpenConnect)
+		if err == nil && successor != nil {
+			err = a.openconnectService.SyncOpenConnectInbound(successor)
+		} else if err == nil {
+			err = a.openconnectService.TeardownOpenConnectDefault()
+		}
+		jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' deleted", ib.Name), err)
+		return
+	}
+	err = a.openconnectService.RemoveOpenConnectInbound(ib)
 	jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' deleted", ib.Name), err)
+}
+
+// --- unified row-menu actions (export / attach / reset / clone) ----------
+
+func (a *OpenConnectController) inboundExportData(c *gin.Context) {
+	vpnInboundExportData(c, model.VpnInboundKindOpenConnect, "", vpnInboundIdFromRequest(c, 0))
+}
+
+func (a *OpenConnectController) inboundAttachCandidates(c *gin.Context) {
+	vpnInboundAttachCandidates(c, model.VpnInboundKindOpenConnect, "", vpnInboundIdFromRequest(c, 0))
+}
+
+func (a *OpenConnectController) inboundAttach(c *gin.Context) {
+	var form vpnInboundAttachForm
+	_ = c.ShouldBind(&form)
+	vpnInboundAttach(c, model.VpnInboundKindOpenConnect, "", form)
+}
+
+func (a *OpenConnectController) resetInboundTraffic(c *gin.Context) {
+	var form vpnInboundIdForm
+	_ = c.ShouldBind(&form)
+	vpnInboundResetTraffic(c, model.VpnInboundKindOpenConnect, "", vpnInboundIdFromRequest(c, form.Id))
+}
+
+func (a *OpenConnectController) cloneInbound(c *gin.Context) {
+	var form vpnInboundCloneForm
+	_ = c.ShouldBind(&form)
+	clone, err := service.NewVpnInboundActionService().CloneInbound(
+		model.VpnInboundKindOpenConnect, "", form.Name, vpnInboundIdFromRequest(c, form.Id), form.Port)
+	if err != nil {
+		jsonMsg(c, "Failed to clone inbound", err)
+		return
+	}
+	err = a.openconnectService.SyncOpenConnectInbound(clone)
+	jsonMsgObj(c, fmt.Sprintf("OpenConnect inbound '%s' cloned successfully", clone.Name), clone, err)
 }

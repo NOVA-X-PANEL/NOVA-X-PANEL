@@ -32,6 +32,7 @@ func newHostGroup(h *model.Host, groupId string) *entity.HostGroup {
 	return &entity.HostGroup{
 		GroupId:                groupId,
 		InboundIds:             []int{},
+		InboundKind:            model.NormalizeHostInboundKind(h.InboundKind),
 		Hosts:                  []string{},
 		SortOrder:              h.SortOrder,
 		Remark:                 h.Remark,
@@ -136,6 +137,7 @@ func buildHostRows(groupId string, req *entity.HostGroup) []*model.Host {
 	if len(hostsToProcess) == 0 {
 		hostsToProcess = []string{""}
 	}
+	targetKind := model.NormalizeHostInboundKind(req.InboundKind)
 	var rows []*model.Host
 	for _, hostStr := range hostsToProcess {
 		addr, port := parseHostAndPort(hostStr, req.Port)
@@ -143,6 +145,7 @@ func buildHostRows(groupId string, req *entity.HostGroup) []*model.Host {
 			rows = append(rows, &model.Host{
 				GroupId:                groupId,
 				InboundId:              inboundId,
+				InboundKind:            targetKind,
 				SortOrder:              req.SortOrder,
 				Remark:                 req.Remark,
 				ServerDescription:      req.ServerDescription,
@@ -210,6 +213,31 @@ func validateInboundsExist(tx *gorm.DB, inboundIds []int) error {
 	return nil
 }
 
+// validateHostTargetsExist validates a host group's inbound ids against
+// the table its InboundKind names: Xray inbounds for "", the VPN registry
+// (kind-matched) for a VPN kind. OpenVPN targets must be inbound-scope:
+// hosts are honored by the unified subscription surface, which never
+// serves module-scope inbounds, so attaching one there would be a no-op.
+func validateHostTargetsExist(tx *gorm.DB, kind string, inboundIds []int) error {
+	vpnKind := model.NormalizeHostInboundKind(kind)
+	if vpnKind == "" {
+		return validateInboundsExist(tx, inboundIds)
+	}
+	for _, inboundId := range inboundIds {
+		var ib model.VpnInbound
+		if err := tx.Where("id = ? AND kind = ?", inboundId, vpnKind).First(&ib).Error; err != nil {
+			if err == gorm.ErrRecordNotFound {
+				return common.NewError("inbound not found")
+			}
+			return err
+		}
+		if vpnKind == model.VpnInboundKindOpenVPN && ib.EffectiveScope() != model.VpnScopeInbound {
+			return common.NewError("inbound not found")
+		}
+	}
+	return nil
+}
+
 func (s *HostService) GetHosts() ([]*entity.HostGroup, error) {
 	var hosts []*model.Host
 	err := database.GetDB().Order("inbound_id asc, sort_order asc, id asc").Find(&hosts).Error
@@ -219,11 +247,13 @@ func (s *HostService) GetHosts() ([]*entity.HostGroup, error) {
 	return groupHosts(hosts), nil
 }
 
-// GetRawHosts returns every host row with its numeric id, so callers that
-// bind by host id (per-client host rule overrides) can list candidates.
+// GetRawHosts returns every Xray-target host row with its numeric id, so
+// callers that bind by host id (per-client host rule overrides) can list
+// candidates. VPN-target hosts are excluded: client host rules are an
+// Xray-client feature and must never resolve to a VPN inbound's host.
 func (s *HostService) GetRawHosts() ([]*model.Host, error) {
 	var hosts []*model.Host
-	err := database.GetDB().Order("sort_order asc, id asc").Find(&hosts).Error
+	err := database.GetDB().Where(model.HostXrayKindCondition).Order("sort_order asc, id asc").Find(&hosts).Error
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +262,7 @@ func (s *HostService) GetRawHosts() ([]*model.Host, error) {
 
 func (s *HostService) GetHostsByInbound(inboundId int) ([]*entity.HostGroup, error) {
 	var groupIds []string
-	if err := database.GetDB().Model(&model.Host{}).Where("inbound_id = ?", inboundId).Distinct().Pluck("group_id", &groupIds).Error; err != nil {
+	if err := database.GetDB().Model(&model.Host{}).Where("inbound_id = ? AND "+model.HostXrayKindCondition, inboundId).Distinct().Pluck("group_id", &groupIds).Error; err != nil {
 		return nil, err
 	}
 	if len(groupIds) == 0 {
@@ -272,7 +302,7 @@ func (s *HostService) AddHostGroup(req *entity.HostGroup) ([]*model.Host, error)
 	created := buildHostRows(groupId, req)
 
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
-		if err := validateInboundsExist(tx, req.InboundIds); err != nil {
+		if err := validateHostTargetsExist(tx, req.InboundKind, req.InboundIds); err != nil {
 			return err
 		}
 		if len(created) > 0 {
@@ -300,26 +330,32 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 		if len(existing) == 0 {
 			return common.NewError("host not found")
 		}
-		if err := validateInboundsExist(tx, req.InboundIds); err != nil {
+		if err := validateHostTargetsExist(tx, req.InboundKind, req.InboundIds); err != nil {
 			return err
 		}
-		// Exact (inbound, address, port) matches reuse ids so edits keep bindings; a second pass pairs
-		// same-inbound leftovers with edits, and rows still unclaimed are deleted.
+		// Exact (kind, inbound, address, port) matches reuse ids so edits keep bindings; a second pass pairs
+		// same-target leftovers with edits, and rows still unclaimed are deleted. The target kind is part of
+		// the key: re-targeting a group between Xray and VPN inbounds (or between VPN kinds) must not let a
+		// desired row inherit the id of a row that pointed at a different table's inbound with the same id.
 		type hostKey struct {
+			kind    string
 			inbound int
 			addr    string
 			port    int
 		}
+		keyOf := func(h *model.Host) hostKey {
+			return hostKey{model.NormalizeHostInboundKind(h.InboundKind), h.InboundId, h.Address, h.Port}
+		}
 		byKey := make(map[hostKey][]*model.Host)
 		for _, h := range existing {
-			k := hostKey{h.InboundId, h.Address, h.Port}
+			k := keyOf(h)
 			byKey[k] = append(byKey[k], h)
 		}
 		var toInsert, toUpdate []*model.Host
 		var unmatched []*model.Host
 		matched := make(map[int]struct{}, len(desired))
 		for _, d := range desired {
-			k := hostKey{d.InboundId, d.Address, d.Port}
+			k := keyOf(d)
 			if q := byKey[k]; len(q) > 0 {
 				d.Id = q[0].Id
 				d.CreatedAt = q[0].CreatedAt
@@ -330,17 +366,23 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 				unmatched = append(unmatched, d)
 			}
 		}
-		leftovers := make(map[int][]*model.Host)
+		type targetKey struct {
+			kind    string
+			inbound int
+		}
+		leftovers := make(map[targetKey][]*model.Host)
 		for _, h := range existing {
 			if _, ok := matched[h.Id]; !ok {
-				leftovers[h.InboundId] = append(leftovers[h.InboundId], h)
+				tk := targetKey{model.NormalizeHostInboundKind(h.InboundKind), h.InboundId}
+				leftovers[tk] = append(leftovers[tk], h)
 			}
 		}
 		for _, d := range unmatched {
-			if q := leftovers[d.InboundId]; len(q) > 0 {
+			tk := targetKey{model.NormalizeHostInboundKind(d.InboundKind), d.InboundId}
+			if q := leftovers[tk]; len(q) > 0 {
 				d.Id = q[0].Id
 				d.CreatedAt = q[0].CreatedAt
-				leftovers[d.InboundId] = q[1:]
+				leftovers[tk] = q[1:]
 				toUpdate = append(toUpdate, d)
 				matched[d.Id] = struct{}{}
 			} else {

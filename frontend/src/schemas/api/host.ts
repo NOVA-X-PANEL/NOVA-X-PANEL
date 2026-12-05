@@ -13,9 +13,18 @@ const HostTagSchema = z
   .regex(/^[A-Z0-9_:]+$/, 'pages.hosts.toasts.badTag')
   .max(36);
 
+/**
+ * The target family of a host group: '' targets Xray inbounds; a VPN
+ * kind targets VPN inbounds of that kind (whose ids live in a different
+ * table). The backend stores it on every host row as inboundKind.
+ */
+export const HostInboundKindSchema = z.enum(['', 'openvpn', 'openconnect', 'ikev2', 'l2tp']);
+export type HostInboundKind = z.infer<typeof HostInboundKindSchema>;
+
 export const HostFormSchema = z.object({
   id: z.number().optional(),
   inboundId: z.number().int().positive(),
+  inboundKind: HostInboundKindSchema.default(''),
   sortOrder: z.number().int().default(0),
   remark: z.string().trim().min(1).max(256),
   serverDescription: z.string().max(64).default(''),
@@ -77,6 +86,7 @@ export const HostRecordSchema = z
   .object({
     groupId: z.string(),
     inboundIds: z.array(z.number()),
+    inboundKind: HostInboundKindSchema.default(''),
     hosts: z.array(z.string()),
     sortOrder: z.number().optional(),
     remark: z.string().optional(),

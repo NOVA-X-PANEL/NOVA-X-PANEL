@@ -25,8 +25,14 @@ import {
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import type { HostRecord } from '@/api/queries/useHostsQuery';
-import { BulkAddHostSchema, type BulkAddHostValues } from '@/schemas/api/host';
+import type { UnifiedVpnInbound } from '@/api/queries/useUnifiedInbounds';
+import {
+  BulkAddHostSchema,
+  type BulkAddHostValues,
+  type HostInboundKind,
+} from '@/schemas/api/host';
 import type { InboundOption } from '@/schemas/client';
+import { kindLabelKey } from '@/pages/inbounds/vpn/VpnInboundModals';
 import { ALPN_OPTION, UTLS_FINGERPRINT } from '@/schemas/primitives';
 import { CipherSuitesSelect } from '@/components/form';
 import DynamicEchHelper from '@/components/form/DynamicEchHelper';
@@ -45,6 +51,8 @@ interface HostFormModalProps {
   mode: 'add' | 'edit';
   host: HostRecord | null;
   inboundOptions: InboundOption[];
+  /** VPN inbounds a host group can target instead of an Xray inbound. */
+  vpnInbounds: UnifiedVpnInbound[];
   existingHosts: HostRecord[];
   save: (payload: BulkAddHostValues) => Promise<{ success?: boolean; msg?: string } | undefined>;
   onOpenChange: (open: boolean) => void;
@@ -62,6 +70,7 @@ function defaultsFor(host: HostRecord | null): FormShape {
 
   return {
     inboundIds: host?.inboundIds ?? [],
+    inboundKind: (host?.inboundKind ?? '') as HostInboundKind,
     hosts: (host?.hosts || []).filter((h) => h && h.trim() !== ''),
     sortOrder: host?.sortOrder ?? 0,
     remark: host?.remark ?? '',
@@ -104,6 +113,7 @@ export default function HostFormModal({
   mode,
   host,
   inboundOptions,
+  vpnInbounds,
   existingHosts,
   save,
   onOpenChange,
@@ -144,14 +154,37 @@ export default function HostFormModal({
 
   const { nodes } = useNodesQuery();
 
-  const inboundSelectOptions = useMemo(
-    () =>
-      inboundOptions.map((ib) => ({
-        value: ib.id,
-        label: ib.remark || ib.tag || `#${ib.id}`,
-      })),
-    [inboundOptions],
+  const targetKind = (useWatch({ control: methods.control, name: 'inboundKind' }) ??
+    '') as HostInboundKind;
+
+  const targetKindOptions = useMemo(
+    () => [
+      { value: '' as HostInboundKind, label: t('pages.hosts.targetXray') },
+      { value: 'openvpn' as HostInboundKind, label: t('pages.inbounds.unified.kindOpenvpn') },
+      { value: 'openconnect' as HostInboundKind, label: t('pages.inbounds.unified.kindOpenconnect') },
+      { value: 'ikev2' as HostInboundKind, label: t('pages.inbounds.unified.kindIkev2') },
+      { value: 'l2tp' as HostInboundKind, label: t('pages.inbounds.unified.kindL2tp') },
+    ],
+    [t],
   );
+
+  // The inbound picker follows the target kind: Xray inbounds for the
+  // Xray target, VPN inbounds of the chosen kind (labeled with the kind)
+  // for a VPN target — the two id spaces are different tables.
+  const inboundSelectOptions = useMemo(() => {
+    if (targetKind) {
+      return vpnInbounds
+        .filter((ib) => ib.kind === targetKind)
+        .map((ib) => ({
+          value: ib.id,
+          label: `${ib.remark || ib.name} · ${t(kindLabelKey(ib.kind))}`,
+        }));
+    }
+    return inboundOptions.map((ib) => ({
+      value: ib.id,
+      label: ib.remark || ib.tag || `#${ib.id}`,
+    }));
+  }, [targetKind, vpnInbounds, inboundOptions, t]);
 
   const nodeSelectOptions = useMemo(
     () =>
@@ -283,6 +316,13 @@ export default function HostFormModal({
                       tooltip={t('pages.hosts.hints.serverDescription')}
                     >
                       <Input maxLength={64} />
+                    </FormField>
+                    <FormField
+                      name="inboundKind"
+                      label={t('pages.hosts.fields.targetKind')}
+                      onAfterChange={() => methods.setValue('inboundIds', [])}
+                    >
+                      <Select options={targetKindOptions} />
                     </FormField>
                     <FormField
                       name="inboundIds"

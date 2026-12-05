@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -38,6 +37,14 @@ func ValidVpnInboundName(name string) bool {
 // ListInbounds returns the inbounds of one kind (or all kinds when kind is
 // empty), defaults first.
 func (s *VpnInboundService) ListInbounds(kind string) ([]model.VpnInbound, error) {
+	return s.ListInboundsScoped(kind, "")
+}
+
+// ListInboundsScoped is ListInbounds restricted to one OpenVPN surface
+// scope: OpenVPN rows are kept only when their effective scope matches;
+// rows of every other kind pass through untouched (scopes exist only for
+// OpenVPN). An empty scope disables filtering, exactly like ListInbounds.
+func (s *VpnInboundService) ListInboundsScoped(kind string, scope string) ([]model.VpnInbound, error) {
 	db := database.GetDB()
 	q := db.Model(&model.VpnInbound{})
 	if kind != "" {
@@ -47,7 +54,29 @@ func (s *VpnInboundService) ListInbounds(kind string) ([]model.VpnInbound, error
 	if err := q.Order("kind ASC, is_default DESC, id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return rows, nil
+	if scope == "" {
+		return rows, nil
+	}
+	out := rows[:0]
+	for _, row := range rows {
+		if row.Kind == model.VpnInboundKindOpenVPN && row.EffectiveScope() != scope {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// rowInScope reports whether a registry row is visible to a surface
+// scope. Only OpenVPN rows are ever filtered.
+func rowInScope(ib *model.VpnInbound, scope string) bool {
+	if ib == nil || scope == "" {
+		return true
+	}
+	if ib.Kind != model.VpnInboundKindOpenVPN {
+		return true
+	}
+	return ib.EffectiveScope() == scope
 }
 
 // GetInbound loads one inbound by id.
@@ -70,19 +99,55 @@ func (s *VpnInboundService) GetInboundByName(kind, name string) (*model.VpnInbou
 	return &ib, nil
 }
 
+// GetInboundScoped is GetInbound with a surface-scope check: an OpenVPN
+// row owned by the other scope is reported as not found, so a surface
+// can never address the other side's inbounds by id.
+func (s *VpnInboundService) GetInboundScoped(id int, scope string) (*model.VpnInbound, error) {
+	ib, err := s.GetInbound(id)
+	if err != nil {
+		return nil, err
+	}
+	if !rowInScope(ib, scope) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return ib, nil
+}
+
+// GetInboundByNameScoped is GetInboundByName with the same scope check.
+func (s *VpnInboundService) GetInboundByNameScoped(kind, name, scope string) (*model.VpnInbound, error) {
+	ib, err := s.GetInboundByName(kind, name)
+	if err != nil {
+		return nil, err
+	}
+	if !rowInScope(ib, scope) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return ib, nil
+}
+
 // DefaultInbound returns the kind's default inbound, or (nil, nil) when the
 // module has none yet (fresh install before the migration ran).
 func (s *VpnInboundService) DefaultInbound(kind string) (*model.VpnInbound, error) {
+	return s.DefaultInboundScoped(kind, "")
+}
+
+// DefaultInboundScoped is DefaultInbound within one OpenVPN surface
+// scope: OpenVPN has one default PER SCOPE, and a surface must only ever
+// resolve its own. Other kinds ignore the scope (their single default
+// is kind-wide, as before).
+func (s *VpnInboundService) DefaultInboundScoped(kind string, scope string) (*model.VpnInbound, error) {
 	db := database.GetDB()
-	var ib model.VpnInbound
-	err := db.Where("kind = ? AND is_default = ?", kind, true).First(&ib).Error
+	var rows []model.VpnInbound
+	err := db.Where("kind = ? AND is_default = ?", kind, true).Find(&rows).Error
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	return &ib, nil
+	for i := range rows {
+		if rowInScope(&rows[i], scope) {
+			return &rows[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // ResolveInbound implements the legacy-compat lookup: id <= 0 (or an id
@@ -100,17 +165,35 @@ func (s *VpnInboundService) ResolveInbound(kind string, id int) (*model.VpnInbou
 // ResolveInboundByRef accepts the reference forms the HTTP layer uses: an
 // empty string (default), a numeric id, or an inbound name.
 func (s *VpnInboundService) ResolveInboundByRef(kind, ref string) (*model.VpnInbound, error) {
+	return s.ResolveInboundByRefScoped(kind, ref, "")
+}
+
+// ResolveInboundScoped is ResolveInbound within one surface scope: ids
+// and the fallback default are resolved against that scope's rows only.
+func (s *VpnInboundService) ResolveInboundScoped(kind string, id int, scope string) (*model.VpnInbound, error) {
+	if id > 0 {
+		ib, err := s.GetInboundScoped(id, scope)
+		if err == nil && ib.Kind == kind {
+			return ib, nil
+		}
+	}
+	return s.DefaultInboundScoped(kind, scope)
+}
+
+// ResolveInboundByRefScoped is ResolveInboundByRef within one surface
+// scope.
+func (s *VpnInboundService) ResolveInboundByRefScoped(kind, ref string, scope string) (*model.VpnInbound, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return s.DefaultInbound(kind)
+		return s.DefaultInboundScoped(kind, scope)
 	}
 	if id, err := atoiPositive(ref); err == nil {
-		return s.ResolveInbound(kind, id)
+		return s.ResolveInboundScoped(kind, id, scope)
 	}
-	if ib, err := s.GetInboundByName(kind, ref); err == nil {
+	if ib, err := s.GetInboundByNameScoped(kind, ref, scope); err == nil {
 		return ib, nil
 	}
-	return s.DefaultInbound(kind)
+	return s.DefaultInboundScoped(kind, scope)
 }
 
 // CreateInbound validates and inserts a new inbound. The first inbound of a
@@ -131,6 +214,32 @@ func (s *VpnInboundService) CreateInbound(in *model.VpnInbound) error {
 	if in.Port < 0 || in.Port > 65535 || in.RemotePort < 0 || in.RemotePort > 65535 {
 		return fmt.Errorf("invalid port")
 	}
+	// The listen address (RemoteHost) is the custom share address clients
+	// receive; "" means automatic (the panel resolves the server's public
+	// address at delivery). Validate + normalise it with the same rules
+	// the Xray share address uses: a bare host or IP, no scheme or port.
+	remoteHost, err := normalizeInboundShareHost(in.RemoteHost)
+	if err != nil {
+		return fmt.Errorf("invalid listen address: %w", err)
+	}
+	in.RemoteHost = remoteHost
+	// Scope normalisation: OpenVPN rows always carry an explicit scope
+	// (anything not explicitly the module scope is the inbound scope);
+	// other kinds never populate the column. Inbound-scope names may
+	// not start with the module runtime prefix ("mod-"): module-scope
+	// inbounds own the "mod-<name>" on-disk namespace (see
+	// ovpnRuntimeName), and an inbound-scope row named "mod-x" would
+	// collide with the module scope's row "x".
+	if in.Kind == model.VpnInboundKindOpenVPN {
+		if in.Scope != model.VpnScopeModule {
+			in.Scope = model.VpnScopeInbound
+		}
+		if in.Scope == model.VpnScopeInbound && strings.HasPrefix(in.Name, openVPNModuleRuntimePrefix) {
+			return fmt.Errorf("inbound name %q is reserved", in.Name)
+		}
+	} else {
+		in.Scope = ""
+	}
 	db := database.GetDB()
 	var count int64
 	if err := db.Model(&model.VpnInbound{}).Where("kind = ?", in.Kind).Count(&count).Error; err != nil {
@@ -146,10 +255,33 @@ func (s *VpnInboundService) CreateInbound(in *model.VpnInbound) error {
 	if nameCount > 0 {
 		return fmt.Errorf("an inbound named %q already exists for %s", in.Name, in.Kind)
 	}
-	if count == 0 {
+	if in.Kind == model.VpnInboundKindOpenVPN {
+		// OpenVPN defaults are per scope: the first inbound OF A SCOPE
+		// becomes that scope's default.
+		var siblings []model.VpnInbound
+		if err := db.Where("kind = ?", in.Kind).Find(&siblings).Error; err != nil {
+			return err
+		}
+		scopeCount := 0
+		for _, sib := range siblings {
+			if sib.EffectiveScope() == in.Scope {
+				scopeCount++
+			}
+		}
+		if scopeCount == 0 {
+			in.IsDefault = true
+		}
+	} else if count == 0 {
 		in.IsDefault = true
 	}
-	return db.Create(in).Error
+	if err := db.Create(in).Error; err != nil {
+		return err
+	}
+	// A fresh inbound starts its traffic accounting at zero: every
+	// user entitled to it right now (for a new default, the fallback
+	// riders included) is baselined at their current counters.
+	baselineNewInboundUsers(in)
+	return nil
 }
 
 // UpdateInbound saves editable fields of an inbound. Kind and Name are
@@ -164,12 +296,16 @@ func (s *VpnInboundService) UpdateInbound(in *model.VpnInbound) error {
 	if in.Port < 0 || in.Port > 65535 || in.RemotePort < 0 || in.RemotePort > 65535 {
 		return fmt.Errorf("invalid port")
 	}
+	remoteHost, err := normalizeInboundShareHost(in.RemoteHost)
+	if err != nil {
+		return fmt.Errorf("invalid listen address: %w", err)
+	}
 	updates := map[string]any{
 		"remark":      in.Remark,
 		"port":        in.Port,
 		"proto":       in.Proto,
 		"subnet":      in.Subnet,
-		"remote_host": in.RemoteHost,
+		"remote_host": remoteHost,
 		"remote_port": in.RemotePort,
 		"settings":    in.Settings,
 		"enable":      in.Enable,
@@ -177,7 +313,9 @@ func (s *VpnInboundService) UpdateInbound(in *model.VpnInbound) error {
 	return db.Model(&model.VpnInbound{}).Where("id = ?", in.Id).Updates(updates).Error
 }
 
-// SetDefaultInbound moves the default flag within a kind.
+// SetDefaultInbound moves the default flag within a kind. For OpenVPN
+// the flag moves only within the target's own scope — the other scope
+// keeps its own default.
 func (s *VpnInboundService) SetDefaultInbound(id int) error {
 	db := database.GetDB()
 	var target model.VpnInbound
@@ -185,9 +323,11 @@ func (s *VpnInboundService) SetDefaultInbound(id int) error {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.VpnInbound{}).
-			Where("kind = ?", target.Kind).
-			Update("is_default", false).Error; err != nil {
+		clear := tx.Model(&model.VpnInbound{}).Where("kind = ?", target.Kind)
+		if target.Kind == model.VpnInboundKindOpenVPN {
+			clear = clear.Where("scope = ?", target.EffectiveScope())
+		}
+		if err := clear.Update("is_default", false).Error; err != nil {
 			return err
 		}
 		return tx.Model(&model.VpnInbound{}).
@@ -196,20 +336,112 @@ func (s *VpnInboundService) SetDefaultInbound(id int) error {
 	})
 }
 
-// DeleteInbound removes an inbound row. The default inbound of a kind can
-// never be deleted (legacy API calls resolve to it). Entitlement references
-// on user rows are left in place: they simply stop matching, and an empty
-// effective entitlement falls back to the default inbound.
+// DeleteInbound removes an inbound row. Any inbound may be deleted,
+// including a kind's default: when a successor exists — the oldest
+// remaining inbound of the same kind, and for OpenVPN of the same
+// surface scope, since the two scopes are separate worlds that never
+// inherit each other's default — it inherits the flag inside the same
+// transaction, so legacy lookups keep resolving. When no successor
+// exists the kind/scope is simply left with no inbound at all (and no
+// default): the protocol stops being served, which is exactly what an
+// admin deleting its last inbound asked for. Entitlement references on
+// user rows are left in place either way — users are NEVER deleted or
+// mutated by an inbound delete: their stored ids simply stop matching,
+// and an empty effective entitlement falls back to the (new) default
+// inbound when one exists.
 func (s *VpnInboundService) DeleteInbound(id int) error {
 	db := database.GetDB()
-	var ib model.VpnInbound
-	if err := db.First(&ib, id).Error; err != nil {
+	deletedModuleRow := false
+	deletedKind := ""
+	deletedScope := ""
+	promotedId := 0
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var ib model.VpnInbound
+		if err := tx.First(&ib, id).Error; err != nil {
+			return err
+		}
+		deletedKind = ib.Kind
+		deletedScope = ib.EffectiveScope()
+		// Hosts attached to this inbound die with it — the VPN mirror
+		// of the Xray cascade. Plain delete, no tombstones: VPN hosts
+		// are never bound by client host rules. The kind in the
+		// predicate keeps an Xray host sharing the numeric id safe.
+		if err := tx.Where("inbound_id = ? AND inbound_kind = ?", id, ib.Kind).
+			Delete(&model.Host{}).Error; err != nil {
+			return err
+		}
+		deletedModuleRow = ib.Kind == model.VpnInboundKindOpenVPN &&
+			ib.EffectiveScope() == model.VpnScopeModule
+		if !ib.IsDefault {
+			return tx.Delete(&model.VpnInbound{}, id).Error
+		}
+		var siblings []model.VpnInbound
+		if err := tx.Where("kind = ? AND id <> ?", ib.Kind, ib.Id).
+			Order("id ASC").Find(&siblings).Error; err != nil {
+			return err
+		}
+		var successor *model.VpnInbound
+		var scopeIds []int
+		for i := range siblings {
+			if ib.Kind == model.VpnInboundKindOpenVPN &&
+				siblings[i].EffectiveScope() != ib.EffectiveScope() {
+				continue
+			}
+			scopeIds = append(scopeIds, siblings[i].Id)
+			if successor == nil {
+				successor = &siblings[i]
+			}
+		}
+		if successor == nil {
+			// The last inbound of its kind/scope: delete it and leave
+			// the kind/scope empty. There is nothing to promote.
+			return tx.Delete(&model.VpnInbound{}, id).Error
+		}
+		promotedId = successor.Id
+		// Promote the successor SetDefault-style (clear the flag within
+		// the kind/scope, then set it on the successor) and delete the
+		// target, atomically.
+		if err := tx.Model(&model.VpnInbound{}).
+			Where("id IN ?", scopeIds).
+			Update("is_default", false).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.VpnInbound{}).
+			Where("id = ?", successor.Id).
+			Update("is_default", true).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.VpnInbound{}, id).Error
+	})
+	if err != nil {
 		return err
 	}
-	if ib.IsDefault {
-		return fmt.Errorf("the default %s inbound cannot be deleted", ib.Kind)
+	// The deleted inbound's traffic baselines are orphans now; the
+	// promoted successor (if any) baselines its fallback riders so it
+	// does not inherit their history.
+	deleteVpnBaselinesForInbound(id)
+	if promotedId > 0 {
+		scope := ""
+		if deletedKind == model.VpnInboundKindOpenVPN {
+			scope = deletedScope
+		}
+		baselinePromotedUsers(deletedKind, scope, promotedId)
 	}
-	return db.Delete(&model.VpnInbound{}, id).Error
+	if deletedModuleRow {
+		// A module-scope row existed and an admin removed it: the
+		// module surface has been initialised, so its lazy default
+		// bootstrap must never resurrect a row behind the admin's
+		// back (see ensureModuleDefaultInbound).
+		markModuleBootstrapped()
+	} else if deletedKind != "" {
+		// Same principle for the startup migration's per-kind
+		// bootstrap: a kind an admin has deleted inbounds from is
+		// initialised, so a restart must not resurrect its default
+		// when the delete emptied the kind (see
+		// database.VpnBootstrappedSettingKey).
+		_ = setOpenVPNSetting(database.VpnBootstrappedSettingKey(deletedKind), "1")
+	}
+	return err
 }
 
 // --- entitlement semantics -------------------------------------------------

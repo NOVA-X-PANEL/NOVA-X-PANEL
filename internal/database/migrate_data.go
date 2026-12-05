@@ -71,6 +71,7 @@ func migrationModels() []any {
 		&model.L2TPUser{},
 		&model.L2TPSession{},
 		&model.VpnInbound{},
+		&model.VpnInboundTrafficBaseline{},
 	}
 }
 

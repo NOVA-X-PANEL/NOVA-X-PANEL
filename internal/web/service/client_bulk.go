@@ -885,6 +885,11 @@ func (s *ClientService) bulkAdjustInboundClients(
 type BulkDeleteResult struct {
 	Deleted int                `json:"deleted"`
 	Skipped []BulkDeleteReport `json:"skipped,omitempty"`
+	// VpnCleanupErrors lists clients whose record WAS deleted but whose
+	// VPN module rows could not be removed (the module delete path
+	// failed). The deletion stands; the entry exists so the orphaned
+	// rows are visible instead of silent.
+	VpnCleanupErrors []BulkDeleteReport `json:"vpnCleanupErrors,omitempty"`
 }
 
 type BulkDeleteReport struct {
@@ -1031,6 +1036,22 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 		}); err != nil {
 			withdrawClientTombstones(successEmails...)
 			return result, needRestart, err
+		}
+	}
+
+	// Cascade: a deleted client's VPN module rows must not outlive the
+	// record — they keep entitlements and daemon credentials and would
+	// fold back into a subscription if the identity were reused. The
+	// record deletion has already committed, so a cascade failure
+	// cannot fail the delete; it is logged and reported per client.
+	for _, email := range successEmails {
+		rec := recordsByEmail[email]
+		if rec == nil {
+			continue
+		}
+		if err := s.cascadeDeleteVpnAttachments(rec.SubID, email); err != nil {
+			logger.Errorf("bulk delete: removing the VPN attachments of client %q failed: %v", email, err)
+			result.VpnCleanupErrors = append(result.VpnCleanupErrors, BulkDeleteReport{Email: email, Reason: err.Error()})
 		}
 	}
 

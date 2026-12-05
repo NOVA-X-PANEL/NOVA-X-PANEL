@@ -11,13 +11,23 @@ import {
 
 import SubQrButton from './SubQrButton';
 
+export interface OpenVPNSubProfile {
+  name: string;
+  remark?: string;
+  /** Transport of the inbound, e.g. "tcp" / "udp" (may be absent). */
+  proto?: string;
+  /** Public port of the inbound (may be absent). */
+  port?: number;
+  downloadUrl: string;
+}
+
 export interface OpenVPNSubData {
   enabled?: boolean;
   name?: string;
   password?: string;
   downloadUrl?: string;
   /** Per-inbound profiles (multi-inbound delivery). */
-  profiles?: { name: string; remark?: string; downloadUrl: string }[];
+  profiles?: OpenVPNSubProfile[];
   allInOneUrl?: string;
 }
 
@@ -96,6 +106,269 @@ export default function SubLinksTab({
   onCopy,
 }: SubLinksTabProps) {
   const { t } = useTranslation();
+
+  // Multi-inbound OpenVPN delivery: with more than one entitled profile,
+  // each profile is presented as its OWN separate card (its own file: title
+  // with transport, download button, copy-link + QR), the shared credentials
+  // render once in a single block above the profile cards, and the merged
+  // all-in-one download stands alone below them. The legacy single
+  // downloadUrl (which always points at the default inbound) is not used in
+  // this mode. One or zero profiles keep the exact legacy single-card
+  // rendering.
+  const ovpnProfiles = openvpn?.profiles ?? [];
+  const multiProfile = ovpnProfiles.length > 1;
+
+  const profileTitle = (p: OpenVPNSubProfile): string => {
+    const base = p.remark || p.name;
+    const proto = p.proto?.trim().toUpperCase();
+    const transport = proto ? (p.port ? `${proto} ${p.port}` : proto) : '';
+    return transport ? `${base} · ${transport}` : base;
+  };
+
+  const ovpnCardStyle = {
+    background:
+      'linear-gradient(145deg, rgba(8, 145, 178, 0.06) 0%, rgba(8, 145, 178, 0.12) 100%)',
+    border: '1px solid rgba(8, 145, 178, 0.4)',
+    borderRadius: '16px',
+    padding: '28px',
+    marginTop: '16px',
+    boxShadow: '0 0 25px rgba(8, 145, 178, 0.12), inset 0 1px 0 rgba(8, 145, 178, 0.1)',
+    position: 'relative',
+    overflow: 'hidden',
+  } as const;
+
+  const ovpnScanline = (
+    <div
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        height: '2px',
+        background:
+          'linear-gradient(90deg, transparent, #0891b2, #00e5ff, #0891b2, transparent)',
+        animation: 'sub-openvpn-scanline 3s linear infinite',
+      }}
+    />
+  );
+
+  const ovpnHeaderTitle = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+      <div
+        style={{
+          width: '44px',
+          height: '44px',
+          borderRadius: '12px',
+          background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          boxShadow: '0 0 20px rgba(8, 145, 178, 0.4)',
+        }}
+      >
+        <LockOutlined style={{ color: '#000', fontSize: '20px', fontWeight: 900 }} />
+      </div>
+      <div>
+        <h3
+          style={{
+            margin: 0,
+            color: '#0891b2',
+            fontSize: '20px',
+            fontWeight: 700,
+            letterSpacing: '0.5px',
+          }}
+        >
+          OpenVPN Subscription Center
+        </h3>
+        <p
+          style={{
+            margin: '4px 0 0',
+            color: 'rgba(8, 145, 178, 0.7)',
+            fontSize: '13px',
+            fontFamily: 'monospace',
+          }}
+        >
+          PROTOCOL: TLSv1.3 | CIPHER: AES-256-GCM | AUTH: SHA256
+        </p>
+      </div>
+    </div>
+  );
+
+  const ovpnCredentialBlock = (icon: ReactNode, label: string, value?: string) =>
+    value ? (
+      <div
+        className="sub-openvpn-detail"
+        style={{
+          ...neonStyle,
+          borderRadius: '12px',
+          padding: '16px 20px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            color: 'rgba(8, 145, 178, 0.8)',
+            fontSize: '12px',
+            textTransform: 'uppercase',
+            letterSpacing: '1px',
+          }}
+        >
+          {icon}
+          {label}
+        </div>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+          }}
+        >
+          <code
+            className="sub-openvpn-credential"
+            style={{
+              fontSize: '16px',
+              fontWeight: 700,
+              fontFamily: 'monospace',
+              background: 'rgba(0, 229, 255, 0.1)',
+              padding: '8px 12px',
+              borderRadius: '8px',
+              border: '1px solid rgba(8, 145, 178, 0.3)',
+            }}
+          >
+            {value}
+          </code>
+          <Button
+            size="small"
+            type="text"
+            icon={<CopyOutlined />}
+            onClick={() => onCopy(value)}
+            style={{ color: '#0891b2' }}
+          />
+        </div>
+      </div>
+    ) : null;
+
+  const ovpnCredentialsGrid = (
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+        gap: '16px',
+        marginBottom: '16px',
+      }}
+    >
+      {ovpnCredentialBlock(
+        <UserOutlined style={{ fontSize: '14px' }} />,
+        'نام کاربری (Username)',
+        openvpn?.name,
+      )}
+      {ovpnCredentialBlock(
+        <LockOutlined style={{ fontSize: '14px' }} />,
+        'رمز عبور (Password)',
+        openvpn?.password,
+      )}
+    </div>
+  );
+
+  // The link panel mirrors the legacy single card: the URL in a code block
+  // with copy + QR actions. The legacy card additionally carries its own
+  // download anchor in the panel; profile cards omit it because their header
+  // already holds the profile's one download button.
+  const ovpnLinkPanel = (url: string, withDownloadAction: boolean) => (
+    <div
+      className="sub-openvpn-link-panel"
+      style={{
+        ...neonStyle,
+        borderRadius: '12px',
+        padding: '16px 20px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '12px',
+        marginBottom: '16px',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          color: 'rgba(8, 145, 178, 0.8)',
+          fontSize: '12px',
+          textTransform: 'uppercase',
+          letterSpacing: '1px',
+        }}
+      >
+        <WifiOutlined style={{ fontSize: '14px' }} />
+        لینک اشتراک OpenVPN (برای کلاینت‌های پشتیبانی‌کننده)
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+        <div style={{ flex: 1, minWidth: 200 }}>
+          <code
+            className="sub-openvpn-url"
+            style={{
+              fontSize: '13px',
+              fontFamily: 'monospace',
+              padding: '10px 12px',
+              borderRadius: '8px',
+              border: '1px solid rgba(8, 145, 178, 0.2)',
+              display: 'block',
+              wordBreak: 'break-all',
+            }}
+          >
+            {url}
+          </code>
+        </div>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <Button
+            icon={<CopyOutlined />}
+            onClick={() => onCopy(url)}
+            style={{ color: '#0891b2' }}
+          />
+          {withDownloadAction && (
+            <Button
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              icon={<DownloadOutlined />}
+              style={{
+                color: '#00e5ff',
+                background: 'rgba(8, 145, 178, 0.1)',
+                borderColor: 'rgba(8, 145, 178, 0.3)',
+              }}
+            />
+          )}
+          <SubQrButton value={url} label="OpenVPN Subscription" onCopy={onCopy} />
+        </div>
+      </div>
+    </div>
+  );
+
+  const ovpnFooter = (
+    <div
+      className="sub-openvpn-footer"
+      style={{
+        paddingTop: '16px',
+        borderTop: '1px solid rgba(8, 145, 178, 0.15)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: '12px',
+        fontSize: '12px',
+        fontFamily: 'monospace',
+      }}
+    >
+      <span>💡 برای روترها: از نام کاربری و رمز بالا در تنظیمات OpenVPN Client استفاده کنید</span>
+      <span>برای موبایل/PC: فایل .ovpn را دانلود و در OpenVPN Connect ایمپورت کنید</span>
+    </div>
+  );
 
   const credentialRow = (label: string, value?: string) =>
     value ? (
@@ -256,392 +529,184 @@ export default function SubLinksTab({
         </>
       )}
 
-      {openvpn?.enabled && (
-        <div
-          className="sub-openvpn-cyber-card"
-          style={{
-            background:
-              'linear-gradient(145deg, rgba(8, 145, 178, 0.06) 0%, rgba(8, 145, 178, 0.12) 100%)',
-            border: '1px solid rgba(8, 145, 178, 0.4)',
-            borderRadius: '16px',
-            padding: '28px',
-            marginTop: '16px',
-            boxShadow: '0 0 25px rgba(8, 145, 178, 0.12), inset 0 1px 0 rgba(8, 145, 178, 0.1)',
-            position: 'relative',
-            overflow: 'hidden',
-          }}
-        >
-          <div
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              right: 0,
-              height: '2px',
-              background:
-                'linear-gradient(90deg, transparent, #0891b2, #00e5ff, #0891b2, transparent)',
-              animation: 'sub-openvpn-scanline 3s linear infinite',
-            }}
-          />
-
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginBottom: '20px',
-              flexWrap: 'wrap',
-              gap: '12px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+      {openvpn?.enabled &&
+        (multiProfile ? (
+          <>
+            {/* Shared credentials: a single block for the client, above the
+                per-profile file cards — credentials belong to the client,
+                not to any one file. */}
+            <div
+              className="sub-openvpn-cyber-card sub-openvpn-credentials-card"
+              style={ovpnCardStyle}
+            >
+              {ovpnScanline}
               <div
                 style={{
-                  width: '44px',
-                  height: '44px',
-                  borderRadius: '12px',
-                  background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
                   display: 'flex',
                   alignItems: 'center',
-                  justifyContent: 'center',
-                  boxShadow: '0 0 20px rgba(8, 145, 178, 0.4)',
+                  justifyContent: 'space-between',
+                  marginBottom: '20px',
+                  flexWrap: 'wrap',
+                  gap: '12px',
                 }}
               >
-                <LockOutlined style={{ color: '#000', fontSize: '20px', fontWeight: 900 }} />
+                {ovpnHeaderTitle}
               </div>
-              <div>
-                <h3
-                  style={{
-                    margin: 0,
-                    color: '#0891b2',
-                    fontSize: '20px',
-                    fontWeight: 700,
-                    letterSpacing: '0.5px',
-                  }}
-                >
-                  OpenVPN Subscription Center
-                </h3>
-                <p
-                  style={{
-                    margin: '4px 0 0',
-                    color: 'rgba(8, 145, 178, 0.7)',
-                    fontSize: '13px',
-                    fontFamily: 'monospace',
-                  }}
-                >
-                  PROTOCOL: TLSv1.3 | CIPHER: AES-256-GCM | AUTH: SHA256
-                </p>
-              </div>
+              {ovpnCredentialsGrid}
+              {ovpnFooter}
             </div>
 
-            {openvpn.downloadUrl && (
-              <Button
-                type="primary"
-                icon={<DownloadOutlined />}
-                href={openvpn.downloadUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                size="large"
-                style={{
-                  background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
-                  border: 'none',
-                  borderRadius: '10px',
-                  fontWeight: 600,
-                  padding: '10px 20px',
-                  boxShadow: '0 0 20px rgba(8, 145, 178, 0.4)',
-                  transition: 'all 0.3s ease',
-                }}
-              >
-                دانلود مستقیم .ovpn
-              </Button>
-            )}
-          </div>
-
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-              gap: '16px',
-              marginBottom: '16px',
-            }}
-          >
-            {openvpn.name && (
+            {/* One separate card per OpenVPN file, visually apart from its
+                siblings and from the credentials block. */}
+            {ovpnProfiles.map((p) => (
               <div
-                className="sub-openvpn-detail"
-                style={{
-                  ...neonStyle,
-                  borderRadius: '12px',
-                  padding: '16px 20px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px',
-                }}
+                key={p.name}
+                data-profile={p.name}
+                className="sub-openvpn-cyber-card sub-openvpn-profile-card"
+                style={ovpnCardStyle}
               >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    color: 'rgba(8, 145, 178, 0.8)',
-                    fontSize: '12px',
-                    textTransform: 'uppercase',
-                    letterSpacing: '1px',
-                  }}
-                >
-                  <UserOutlined style={{ fontSize: '14px' }} />
-                  نام کاربری (Username)
-                </div>
+                {ovpnScanline}
                 <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
+                    marginBottom: '20px',
                     flexWrap: 'wrap',
-                    gap: '8px',
+                    gap: '12px',
                   }}
                 >
-                  <code
-                    className="sub-openvpn-credential"
-                    style={{
-                      fontSize: '16px',
-                      fontWeight: 700,
-                      fontFamily: 'monospace',
-                      background: 'rgba(0, 229, 255, 0.1)',
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid rgba(8, 145, 178, 0.3)',
-                    }}
-                  >
-                    {openvpn.name}
-                  </code>
+                  <div>
+                    <h3
+                      style={{
+                        margin: 0,
+                        color: '#0891b2',
+                        fontSize: '20px',
+                        fontWeight: 700,
+                        letterSpacing: '0.5px',
+                      }}
+                    >
+                      {profileTitle(p)}
+                    </h3>
+                    <p
+                      style={{
+                        margin: '4px 0 0',
+                        color: 'rgba(8, 145, 178, 0.7)',
+                        fontSize: '13px',
+                        fontFamily: 'monospace',
+                      }}
+                    >
+                      PROFILE: {p.name}
+                    </p>
+                  </div>
                   <Button
-                    size="small"
-                    type="text"
-                    icon={<CopyOutlined />}
-                    onClick={() => onCopy(openvpn.name || '')}
-                    style={{ color: '#0891b2' }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {openvpn.password && (
-              <div
-                className="sub-openvpn-detail"
-                style={{
-                  ...neonStyle,
-                  borderRadius: '12px',
-                  padding: '16px 20px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    color: 'rgba(8, 145, 178, 0.8)',
-                    fontSize: '12px',
-                    textTransform: 'uppercase',
-                    letterSpacing: '1px',
-                  }}
-                >
-                  <LockOutlined style={{ fontSize: '14px' }} />
-                  رمز عبور (Password)
-                </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '8px',
-                  }}
-                >
-                  <code
-                    className="sub-openvpn-credential"
-                    style={{
-                      fontSize: '16px',
-                      fontWeight: 700,
-                      fontFamily: 'monospace',
-                      background: 'rgba(0, 229, 255, 0.1)',
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid rgba(8, 145, 178, 0.3)',
-                    }}
-                  >
-                    {openvpn.password}
-                  </code>
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={<CopyOutlined />}
-                    onClick={() => onCopy(openvpn.password || '')}
-                    style={{ color: '#0891b2' }}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {openvpn.downloadUrl && (
-            <div
-              className="sub-openvpn-link-panel"
-              style={{
-                ...neonStyle,
-                borderRadius: '12px',
-                padding: '16px 20px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '12px',
-                marginBottom: '16px',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  color: 'rgba(8, 145, 178, 0.8)',
-                  fontSize: '12px',
-                  textTransform: 'uppercase',
-                  letterSpacing: '1px',
-                }}
-              >
-                <WifiOutlined style={{ fontSize: '14px' }} />
-                لینک اشتراک OpenVPN (برای کلاینت‌های پشتیبانی‌کننده)
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                <div style={{ flex: 1, minWidth: 200 }}>
-                  <code
-                    className="sub-openvpn-url"
-                    style={{
-                      fontSize: '13px',
-                      fontFamily: 'monospace',
-                      padding: '10px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid rgba(8, 145, 178, 0.2)',
-                      display: 'block',
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    {openvpn.downloadUrl}
-                  </code>
-                </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <Button
-                    icon={<CopyOutlined />}
-                    onClick={() => onCopy(openvpn.downloadUrl ?? '')}
-                    style={{ color: '#0891b2' }}
-                  />
-                  <Button
-                    href={openvpn.downloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    type="primary"
                     icon={<DownloadOutlined />}
-                    style={{
-                      color: '#00e5ff',
-                      background: 'rgba(8, 145, 178, 0.1)',
-                      borderColor: 'rgba(8, 145, 178, 0.3)',
-                    }}
-                  />
-                  <SubQrButton
-                    value={openvpn.downloadUrl}
-                    label="OpenVPN Subscription"
-                    onCopy={onCopy}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {openvpn.profiles && openvpn.profiles.length > 1 && (
-            <div
-              className="sub-openvpn-link-panel"
-              style={{
-                ...neonStyle,
-                borderRadius: '12px',
-                padding: '16px 20px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '12px',
-                marginBottom: '16px',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  color: 'rgba(8, 145, 178, 0.8)',
-                  fontSize: '12px',
-                  textTransform: 'uppercase',
-                  letterSpacing: '1px',
-                }}
-              >
-                <WifiOutlined style={{ fontSize: '14px' }} />
-                {t('subscription.profilesByServer')}
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                {openvpn.profiles.map((p) => (
-                  <Button
-                    key={p.name}
                     href={p.downloadUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    icon={<DownloadOutlined />}
+                    size="large"
                     style={{
-                      color: '#00e5ff',
-                      background: 'rgba(8, 145, 178, 0.1)',
-                      borderColor: 'rgba(8, 145, 178, 0.3)',
+                      background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
+                      border: 'none',
+                      borderRadius: '10px',
+                      fontWeight: 600,
+                      padding: '10px 20px',
+                      boxShadow: '0 0 20px rgba(8, 145, 178, 0.4)',
+                      transition: 'all 0.3s ease',
                     }}
                   >
                     {p.remark || p.name}
                   </Button>
-                ))}
-                {openvpn.allInOneUrl && (
-                  <Button
-                    type="primary"
-                    href={openvpn.allInOneUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    icon={<DownloadOutlined />}
-                    style={{
-                      background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
-                      border: 'none',
-                      fontWeight: 600,
-                    }}
-                  >
-                    {t('subscription.allInOneProfile')}
-                  </Button>
-                )}
+                </div>
+                {ovpnLinkPanel(p.downloadUrl, false)}
               </div>
-            </div>
-          )}
+            ))}
 
-          <div
-            className="sub-openvpn-footer"
-            style={{
-              paddingTop: '16px',
-              borderTop: '1px solid rgba(8, 145, 178, 0.15)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: '12px',
-              fontSize: '12px',
-              fontFamily: 'monospace',
-            }}
-          >
-            <span>
-              💡 برای روترها: از نام کاربری و رمز بالا در تنظیمات OpenVPN Client استفاده کنید
-            </span>
-            <span>برای موبایل/PC: فایل .ovpn را دانلود و در OpenVPN Connect ایمپورت کنید</span>
+            {/* The merged all-in-one file stands alone below the profile
+                cards, never inside one of them. */}
+            {openvpn.allInOneUrl && (
+              <div
+                className="sub-openvpn-cyber-card sub-openvpn-allinone-card"
+                style={{
+                  border: '1px solid rgba(8, 145, 178, 0.4)',
+                  borderRadius: '16px',
+                  padding: '16px 20px',
+                  marginTop: '16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '12px',
+                }}
+              >
+                <span style={{ fontWeight: 700, fontSize: '15px', color: '#0891b2' }}>
+                  {t('subscription.allInOneProfile')}
+                </span>
+                <Button
+                  icon={<DownloadOutlined />}
+                  href={openvpn.allInOneUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    color: '#00e5ff',
+                    background: 'rgba(8, 145, 178, 0.1)',
+                    borderColor: 'rgba(8, 145, 178, 0.3)',
+                    borderRadius: '10px',
+                    fontWeight: 600,
+                  }}
+                >
+                  {t('download')}
+                </Button>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="sub-openvpn-cyber-card" style={ovpnCardStyle}>
+            {ovpnScanline}
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: '20px',
+                flexWrap: 'wrap',
+                gap: '12px',
+              }}
+            >
+              {ovpnHeaderTitle}
+
+              {openvpn.downloadUrl && (
+                <Button
+                  type="primary"
+                  icon={<DownloadOutlined />}
+                  href={openvpn.downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  size="large"
+                  style={{
+                    background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
+                    border: 'none',
+                    borderRadius: '10px',
+                    fontWeight: 600,
+                    padding: '10px 20px',
+                    boxShadow: '0 0 20px rgba(8, 145, 178, 0.4)',
+                    transition: 'all 0.3s ease',
+                  }}
+                >
+                  دانلود مستقیم .ovpn
+                </Button>
+              )}
+            </div>
+
+            {ovpnCredentialsGrid}
+
+            {openvpn.downloadUrl && ovpnLinkPanel(openvpn.downloadUrl, true)}
+
+            {ovpnFooter}
           </div>
-        </div>
-      )}
+        ))}
 
       {openconnect?.enabled &&
         (openconnect.servers && openconnect.servers.length > 0

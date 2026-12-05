@@ -17,6 +17,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 // This file generalises the OpenVPN module from a single hard-coded server
@@ -41,12 +42,46 @@ type ovpnRuntime struct {
 	LogPath    string
 }
 
+// openVPNModuleRuntimePrefix namespaces every on-disk / systemd name of
+// a module-scope inbound ("mod-" + registry name). The legacy OpenVPN
+// module section and the unified Inbounds surface run fully separate
+// OpenVPN worlds: the module side's daemons, configs, CCD dirs, status
+// and log files all carry this prefix, so the two sides can never
+// collide or clobber each other — even with identical registry names,
+// ports or subnets — and a future removal of the module section can
+// find every file it owns by the prefix alone.
+const openVPNModuleRuntimePrefix = "mod-"
+
+// ovpnRuntimeName is the on-disk / systemd namespace of one inbound: the
+// registry name for inbound-scope rows, the prefixed name for
+// module-scope rows.
+func ovpnRuntimeName(ib *model.VpnInbound) string {
+	if ib == nil {
+		return "server"
+	}
+	if ib.EffectiveScope() == model.VpnScopeModule {
+		return openVPNModuleRuntimePrefix + ib.Name
+	}
+	return ib.Name
+}
+
+// openVPNInboundUsesLegacyLayout reports whether the inbound owns the
+// historical layout (server.conf, openvpn-server@server, the shared CCD
+// dir, management port 7505). Exactly one inbound can: the inbound
+// scope's row named "server" — the layout every pre-split install (and
+// the startup migration's default) already runs. Module-scope inbounds
+// NEVER use it, not even the module scope's own default: they render
+// their own prefixed config instead of patching the legacy file.
+func openVPNInboundUsesLegacyLayout(ib *model.VpnInbound) bool {
+	return ovpnRuntimeName(ib) == "server"
+}
+
 // ovpnInboundRuntime maps an inbound to its daemon runtime layout. The
-// default inbound maps onto the exact legacy layout; any other inbound
-// named X gets its own conf, CCD dir, management port (7600+id) and
-// template-unit instance.
+// legacy-layout inbound maps onto the exact historical paths; any other
+// inbound gets its own conf, CCD dir, management port (7600+id) and
+// template-unit instance, all keyed by its runtime name.
 func ovpnInboundRuntime(ib *model.VpnInbound) ovpnRuntime {
-	if ib == nil || ib.IsDefault {
+	if openVPNInboundUsesLegacyLayout(ib) {
 		return ovpnRuntime{
 			ConfPath:   defaultServerConf,
 			CcdDir:     getCcdDir(),
@@ -57,15 +92,16 @@ func ovpnInboundRuntime(ib *model.VpnInbound) ovpnRuntime {
 			LogPath:    "/var/log/openvpn/openvpn.log",
 		}
 	}
+	rn := ovpnRuntimeName(ib)
 	mgmtPort := 7600 + ib.Id
 	return ovpnRuntime{
-		ConfPath:   filepath.Join(defaultServerDir, ib.Name+".conf"),
-		CcdDir:     "/etc/openvpn/ccd-" + ib.Name,
+		ConfPath:   filepath.Join(defaultServerDir, rn+".conf"),
+		CcdDir:     "/etc/openvpn/ccd-" + rn,
 		MgmtAddr:   fmt.Sprintf("127.0.0.1:%d", mgmtPort),
 		MgmtPort:   mgmtPort,
-		Unit:       "openvpn-server@" + ib.Name,
-		StatusPath: "/var/log/openvpn/openvpn-status-" + ib.Name + ".log",
-		LogPath:    "/var/log/openvpn/openvpn-" + ib.Name + ".log",
+		Unit:       "openvpn-server@" + rn,
+		StatusPath: "/var/log/openvpn/openvpn-status-" + rn + ".log",
+		LogPath:    "/var/log/openvpn/openvpn-" + rn + ".log",
 	}
 }
 
@@ -131,9 +167,10 @@ var openVPNBlockedDirectives = map[string]bool{
 	"ifconfig": true, "ifconfig-pool": true, "ifconfig-push": true,
 	"route": true, "route-up": true, "push": true, "tls-crypt": true,
 	"tls-auth": true, "ca": true, "cert": true, "key": true, "dh": true,
-	"crl-verify": true, "user": true, "group": true, "dev": true,
+	"user": true, "group": true, "dev": true,
 	"port": true, "proto": true, "server": true, "server-ipv6": true,
 	"verify-client-cert": true, "username-as-common-name": true,
+	"local": true,
 }
 
 // FilterOpenVPNExtraDirectives line-filters admin extra directives for a
@@ -190,9 +227,59 @@ func subnetNetmask(cidr string) string {
 //   - certpass: script-security + auth-user-pass-verify + connect hooks.
 //   - userpass: certpass directives + verify-client-cert none +
 //     username-as-common-name (the legacy behaviour).
+//
+// The cert-verifying modes (cert, certpass) also emit crl-verify: the
+// daemon checks every presented certificate against the CA's published
+// revocation list (openVPNCrlPath), which is what makes client deletion
+// and certificate replacement actually invalidate old profiles.
+// crl-verify is deliberately NOT on the extra-directives blocklist, so
+// an owner can still override the CRL path per inbound (extra
+// directives are appended last and win).
+// localInterfaceAddrs lists this host's interface addresses; a package
+// var so tests can stub the machine's network layout.
+var localInterfaceAddrs = func() ([]net.Addr, error) {
+	return net.InterfaceAddrs()
+}
+
+// openVPNLocalBindAddress returns the address the OpenVPN daemon for ib
+// may bind via the `local` directive: the inbound's custom listen
+// address (RemoteHost) when it is an IP literal actually assigned to a
+// local interface. Hostnames and NAT-style public IPs (advertised but
+// not assigned locally) stay advertise-only — binding one of those
+// would kill the daemon at startup.
+func openVPNLocalBindAddress(ib *model.VpnInbound) string {
+	if ib == nil {
+		return ""
+	}
+	ip := net.ParseIP(strings.TrimSpace(ib.RemoteHost))
+	if ip == nil {
+		return ""
+	}
+	addrs, err := localInterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		var aip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			aip = v.IP
+		case *net.IPAddr:
+			aip = v.IP
+		}
+		if aip != nil && aip.Equal(ip) {
+			return ip.String()
+		}
+	}
+	return ""
+}
+
 func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSettings) string {
 	rt := ovpnInboundRuntime(ib)
-	name := ib.Name
+	// Server cert/key, ipp and tls-crypt files are keyed by the RUNTIME
+	// name, so a module-scope inbound never references (or overwrites)
+	// the inbound scope's files of the same registry name.
+	name := ovpnRuntimeName(ib)
 	port := ib.Port
 	if port <= 0 {
 		port = 1194
@@ -206,6 +293,9 @@ func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSetting
 	var b strings.Builder
 	fmt.Fprintf(&b, "port %d\n", port)
 	fmt.Fprintf(&b, "proto %s\n", proto)
+	if bind := openVPNLocalBindAddress(ib); bind != "" {
+		fmt.Fprintf(&b, "local %s\n", bind)
+	}
 	b.WriteString("dev tun\n")
 	b.WriteString("topology subnet\n\n")
 	b.WriteString("ca /etc/openvpn/server/ca.crt\n")
@@ -246,11 +336,13 @@ func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSetting
 		// connect hook's checks are subsumed by CCD disable files.
 		// Accounting for this inbound relies on mgmt polling.
 		b.WriteString("# auth mode: cert (no auth hooks; accounting via management polling)\n")
+		fmt.Fprintf(&b, "crl-verify %s\n", openVPNCrlPath)
 	case "certpass":
 		b.WriteString("script-security 2\n")
 		b.WriteString("auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file\n")
 		b.WriteString("client-connect /usr/local/x-ui/bin/openvpn-auth.py\n")
 		b.WriteString("client-disconnect /usr/local/x-ui/bin/openvpn-auth.py\n")
+		fmt.Fprintf(&b, "crl-verify %s\n", openVPNCrlPath)
 	default: // userpass
 		b.WriteString("script-security 2\n")
 		b.WriteString("auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file\n")
@@ -334,25 +426,202 @@ func NormalizeInboundIdsInput(raw string) (string, error) {
 // --- inbound registry helpers (service-local) ----------------------------
 
 func (s *OpenVPNService) listOpenVPNInbounds() []model.VpnInbound {
+	return s.listOpenVPNInboundsScoped("")
+}
+
+// listOpenVPNInboundsScoped returns the OpenVPN registry rows of ONE
+// surface scope (see model.VpnScopeInbound / model.VpnScopeModule). An
+// empty scope returns every row (infrastructure callers that iterate
+// the whole deployment, e.g. the daemon sync and session polling).
+func (s *OpenVPNService) listOpenVPNInboundsScoped(scope string) []model.VpnInbound {
 	if database.GetDB() == nil {
 		return nil
 	}
-	inbounds, err := NewVpnInboundService().ListInbounds(model.VpnInboundKindOpenVPN)
+	inbounds, err := NewVpnInboundService().ListInboundsScoped(model.VpnInboundKindOpenVPN, scope)
 	if err != nil {
 		return nil
 	}
 	return inbounds
 }
 
+// defaultOpenVPNInbound returns the default of the surface the legacy
+// code paths belong to: the MODULE scope's default when the module side
+// has been bootstrapped, otherwise the inbound scope's (the only one a
+// pre-split install has). Per-user/per-surface code must use
+// defaultOpenVPNInboundForScope instead — this helper exists for the
+// legacy settings-driven paths (GetSettings/GetClientConfig) whose
+// behaviour predates the split.
 func (s *OpenVPNService) defaultOpenVPNInbound() *model.VpnInbound {
+	if ib := s.defaultOpenVPNInboundForScope(model.VpnScopeModule); ib != nil {
+		return ib
+	}
+	return s.defaultOpenVPNInboundForScope(model.VpnScopeInbound)
+}
+
+// defaultOpenVPNInboundForScope returns one scope's default inbound, or
+// nil when that scope has none.
+func (s *OpenVPNService) defaultOpenVPNInboundForScope(scope string) *model.VpnInbound {
 	if database.GetDB() == nil {
 		return nil
 	}
-	ib, err := NewVpnInboundService().DefaultInbound(model.VpnInboundKindOpenVPN)
+	ib, err := NewVpnInboundService().DefaultInboundScoped(model.VpnInboundKindOpenVPN, scope)
 	if err != nil {
 		return nil
 	}
 	return ib
+}
+
+// EnsureModuleDefaultInbound is the exported form of
+// ensureModuleDefaultInbound for the module-surface controllers.
+func (s *OpenVPNService) EnsureModuleDefaultInbound() (*model.VpnInbound, error) {
+	return s.ensureModuleDefaultInbound()
+}
+
+// openvpnModuleBootstrappedSetting is the settings-table marker that
+// records "the OpenVPN module surface has been initialised at least
+// once". It is what separates a genuinely fresh panel (no module
+// default yet — bootstrap one) from a panel whose admin deliberately
+// deleted the module scope's last inbound (bootstrap must NOT undo
+// that delete by silently recreating the row on the next list, status
+// or client call — every one of those paths funnels through
+// ensureModuleDefaultInbound).
+const openvpnModuleBootstrappedSetting = "openvpn_module_bootstrapped"
+
+// moduleBootstrapped reports whether the marker is persisted.
+func moduleBootstrapped() bool {
+	return getOpenVPNSetting(openvpnModuleBootstrappedSetting, "") == "1"
+}
+
+// markModuleBootstrapped persists the marker (best effort: losing it
+// only means a later ensure re-checks the registry, which is safe).
+func markModuleBootstrapped() {
+	_ = setOpenVPNSetting(openvpnModuleBootstrappedSetting, "1")
+}
+
+// OvpnInboundUsesLegacyLayout reports whether the inbound owns the
+// historical on-disk layout (see openVPNInboundUsesLegacyLayout).
+func OvpnInboundUsesLegacyLayout(ib *model.VpnInbound) bool {
+	return openVPNInboundUsesLegacyLayout(ib)
+}
+
+// ensureModuleDefaultInbound returns the MODULE scope's default OpenVPN
+// inbound, bootstrapping it on first use of the module surface. The
+// bootstrap only ever runs on a genuinely fresh module surface: once
+// the surface has been initialised (the openvpn_module_bootstrapped
+// marker is persisted — at bootstrap time, whenever an existing
+// default is observed, and whenever a module row is deleted), a
+// missing default means an admin deleted the last module inbound, and
+// the bootstrap stays out of the way instead of resurrecting it. The
+// module side starts from its own fresh scope after the split: the
+// bootstrap NEVER adopts, renames or re-scopes an inbound-scope row.
+// The new default mirrors the module's saved settings (the same values
+// the startup migration uses for the inbound scope's default). When its
+// port is already served by an enabled inbound (on a split install the
+// inbound scope's "server" owns 1194), the module default is created
+// DISABLED — the row and its runtime namespace exist, but no daemon is
+// started against the other surface's port; the admin can move it to a
+// free port from the module section's inbound editor and enable it.
+func (s *OpenVPNService) ensureModuleDefaultInbound() (*model.VpnInbound, error) {
+	db := database.GetDB()
+	if db == nil {
+		return nil, nil
+	}
+	svc := NewVpnInboundService()
+	if def, err := svc.DefaultInboundScoped(model.VpnInboundKindOpenVPN, model.VpnScopeModule); err == nil && def != nil {
+		// A module default exists, so the surface was initialised at
+		// some point (possibly by an older build that had no marker):
+		// record it, so a later delete of the last module inbound is
+		// not silently undone by the bootstrap below.
+		markModuleBootstrapped()
+		return def, nil
+	}
+	if moduleBootstrapped() {
+		// Initialised before, but no module default exists now: an
+		// admin deleted the module scope's last inbound on purpose.
+		// Stay deleted — explicit inbound creation still works and
+		// becomes the scope's default (CreateInbound promotes the
+		// first row of a scope).
+		return nil, nil
+	}
+	name := "server"
+	if _, err := svc.GetInboundByName(model.VpnInboundKindOpenVPN, "server"); err == nil {
+		name = "module"
+		if _, err := svc.GetInboundByName(model.VpnInboundKindOpenVPN, name); err == nil {
+			// Both candidate names are taken (by the other scope): the
+			// module default cannot be named safely, so do not create
+			// one — module creates with an explicit entitlement still
+			// work, and the admin can free a name from the module UI.
+			return nil, nil
+		}
+	}
+	port, _ := strconv.Atoi(getOpenVPNSetting("openvpn_server_port", "1194"))
+	if port <= 0 {
+		port = 1194
+	}
+	proto := strings.ToLower(strings.TrimSpace(getOpenVPNSetting("openvpn_proto", "tcp")))
+	if proto != "udp" {
+		proto = "tcp"
+	}
+	remotePort, _ := strconv.Atoi(getOpenVPNSetting("openvpn_remote_port", "0"))
+	settingsJSON, _ := json.Marshal(map[string]any{
+		"authMode":        "userpass",
+		"tlsCrypt":        false,
+		"extraDirectives": "",
+	})
+	ib := &model.VpnInbound{
+		Kind:       model.VpnInboundKindOpenVPN,
+		Name:       name,
+		Remark:     "Default",
+		Port:       port,
+		Proto:      proto,
+		Subnet:     "10.8.0.0/24",
+		RemoteHost: getOpenVPNSetting("openvpn_remote_host", ""),
+		RemotePort: remotePort,
+		Settings:   string(settingsJSON),
+		Enable:     true,
+		Scope:      model.VpnScopeModule,
+	}
+	// Port safety: never auto-start a daemon on a port an enabled
+	// inbound (of either scope) already serves.
+	startEnabled := true
+	for _, other := range s.listOpenVPNInbounds() {
+		if other.Enable && other.Port == ib.Port &&
+			strings.EqualFold(other.Proto, ib.Proto) {
+			startEnabled = false
+			break
+		}
+	}
+	if err := svc.CreateInbound(ib); err != nil {
+		return nil, err
+	}
+	markModuleBootstrapped()
+	if !startEnabled {
+		// The enable column carries a `default:true` tag, so GORM
+		// omits a false value on insert — persist the disabled state
+		// with an explicit update.
+		if err := db.Model(&model.VpnInbound{}).Where("id = ?", ib.Id).
+			Update("enable", false).Error; err != nil {
+			return nil, err
+		}
+		ib.Enable = false
+	}
+	return ib, nil
+}
+
+// mgmtAddrsForScope returns the management addresses of one surface
+// scope's inbounds (empty when that scope has no inbounds).
+func (s *OpenVPNService) mgmtAddrsForScope(scope string) []string {
+	inbounds := s.listOpenVPNInboundsScoped(scope)
+	seen := map[string]bool{}
+	var out []string
+	for i := range inbounds {
+		addr := ovpnInboundRuntime(&inbounds[i]).MgmtAddr
+		if !seen[addr] {
+			seen[addr] = true
+			out = append(out, addr)
+		}
+	}
+	return out
 }
 
 // allMgmtAddrs returns the management address of every openvpn inbound,
@@ -374,19 +643,41 @@ func (s *OpenVPNService) allMgmtAddrs() []string {
 	return out
 }
 
+// pollInboundSessions polls each management address once with query
+// and returns the combined sessions plus the addresses that failed to
+// answer. Callers that prune stored session state need the failure
+// list: a snapshot that does not cover an inbound says nothing about
+// that inbound's sessions.
+func pollInboundSessions(addrs []string, query func(string) ([]OpenVPNLiveSession, error)) (sessions []OpenVPNLiveSession, failed []string) {
+	for _, addr := range addrs {
+		got, err := query(addr)
+		if err != nil {
+			failed = append(failed, addr)
+			continue
+		}
+		sessions = append(sessions, got...)
+	}
+	return sessions, failed
+}
+
 // aggregateSessions polls every inbound's management socket once and
 // returns the combined session list (per-inbound failures are skipped:
 // a stopped inbound simply has no sessions).
 func (s *OpenVPNService) aggregateSessions() []OpenVPNLiveSession {
-	var all []OpenVPNLiveSession
-	for _, addr := range s.allMgmtAddrs() {
-		sessions, err := s.QueryManagementSessionsFor(addr)
-		if err != nil {
-			continue
-		}
-		all = append(all, sessions...)
-	}
-	return all
+	sessions, _ := pollInboundSessions(s.allMgmtAddrs(), s.QueryManagementSessionsFor)
+	return sessions
+}
+
+// aggregateSessionsWithCoverage is aggregateSessions plus a coverage
+// verdict: complete is true only when EVERY inbound's daemon answered,
+// i.e. the snapshot describes the whole deployment and stored sessions
+// missing from it have genuinely ended. When any daemon fails to
+// answer, the snapshot is partial and must not drive pruning (the
+// missing inbound's sessions would be deleted and their full counters
+// re-credited on the next successful poll — double counting).
+func (s *OpenVPNService) aggregateSessionsWithCoverage() (sessions []OpenVPNLiveSession, complete bool) {
+	sessions, failed := pollInboundSessions(s.allMgmtAddrs(), s.QueryManagementSessionsFor)
+	return sessions, len(failed) == 0
 }
 
 // sessionsByMgmt polls every inbound and keeps the per-inbound grouping
@@ -421,7 +712,8 @@ func (s *OpenVPNService) entitledMgmtAddrs(name string) []string {
 	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
 		return []string{getMgmtAddress()}
 	}
-	inbounds := s.listOpenVPNInbounds()
+	// Only the user's OWN scope's inbounds can carry their sessions.
+	inbounds := s.listOpenVPNInboundsScoped(user.EffectiveScope())
 	if len(inbounds) == 0 {
 		return []string{getMgmtAddress()}
 	}
@@ -498,38 +790,91 @@ func openVPNUserBlocked(u *model.OpenVPNUser, adminLimitMap map[int]bool, nowMs 
 
 // syncCCDForUser rewrites one user's CCD entries across every inbound:
 // entitled inbounds get the current entry, all others get any stale
-// entry removed.
-func (s *OpenVPNService) syncCCDForUser(u *model.OpenVPNUser, inbounds []model.VpnInbound, blocked bool) {
+// entry removed. Write failures are returned (first one wins): the CCD
+// entry is what blocks a client or pins its static IP, so a failed write
+// must not be hidden behind a successful-looking sync. Stale-entry
+// removal stays best-effort (removing an absent file is the goal state).
+func (s *OpenVPNService) syncCCDForUser(u *model.OpenVPNUser, inbounds []model.VpnInbound, blocked bool) error {
+	var firstErr error
 	for i := range inbounds {
 		ib := &inbounds[i]
 		rt := ovpnInboundRuntime(ib)
 		if UserEntitledTo(u.InboundIds, ib, inbounds) {
-			_ = writeCCDEntry(rt, ib.Subnet, u.Name, blocked, u.StaticIp)
+			if err := writeCCDEntry(rt, ib.Subnet, u.Name, blocked, u.StaticIp); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		} else {
 			_ = os.Remove(filepath.Join(rt.CcdDir, u.Name))
 		}
 	}
+	return firstErr
 }
 
 // --- inbound lifecycle ----------------------------------------------------
 
-// SyncOpenVPNInbound materialises one inbound's daemon instance. The
-// default inbound keeps the legacy path: EnsureNAT-style patching of the
-// live server.conf plus a CCD sync — the default server.conf is NEVER
-// wholesale-rewritten. A non-default inbound gets its own server cert
-// from the existing CA, rendered config, CCD dir, NAT rule and unit.
+// SyncOpenVPNInbound materialises one inbound's daemon instance. A
+// DISABLED inbound materialises nothing: its unit is stopped and
+// disabled instead (see the branch at the top of the function). The
+// legacy-layout inbound (the inbound scope's "server") keeps the legacy
+// path: EnsureNAT-style patching of the live server.conf plus a CCD
+// sync — that server.conf is NEVER wholesale-rewritten. Every other
+// inbound — including the MODULE scope's default — gets its own server
+// cert from the shared CA, rendered config, CCD dir, NAT rule and unit,
+// all under its runtime name, so syncing one surface's inbound can
+// never rewrite the other surface's daemon files.
 func (s *OpenVPNService) SyncOpenVPNInbound(ib *model.VpnInbound) error {
 	if ib == nil {
 		return errors.New("inbound is nil")
 	}
-	if ib.IsDefault {
+	// A disabled inbound's daemon must be DOWN — per-port, exactly like
+	// an Xray inbound: stopping the unit drops its live connections and
+	// closes its port while sibling inbounds keep serving theirs. This
+	// branch sits ahead of BOTH materialisation paths (the legacy
+	// layout and the per-inbound render): a disabled inbound gets no
+	// config re-render, no NAT patching and no CCD push — just the
+	// stop. Every sync entry point (update endpoint, unified toggle,
+	// SaveSettings) funnels through here, and because the stop is a
+	// `systemctl disable`, the unit also stays down across daemon and
+	// panel restarts until an enabled sync starts it again.
+	if !ib.Enable {
+		rt := ovpnInboundRuntime(ib)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if _, err := s.execPrivileged(ctx, "systemctl", "disable", "--now", rt.Unit+".service"); err != nil {
+			return fmt.Errorf("failed to stop %s: %w", rt.Unit, err)
+		}
+		return nil
+	}
+	if openVPNInboundUsesLegacyLayout(ib) {
 		s.EnsureNAT()
+		// CRL convergence for existing deployments: the legacy
+		// default config is only written at install time, so publish
+		// the CRL (covering any certificates revoked before CRL
+		// support existed) and patch the config to verify against
+		// it. The directive takes effect at the daemon's next start;
+		// CRL regenerations after future revokes apply live. These
+		// are side syncs — failures are logged loudly (and retried by
+		// the next sync), not hidden behind the CCD result.
+		func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if err := s.ensureOpenVPNCRL(ctx); err != nil {
+				logger.Errorf("openvpn: ensure CRL for default inbound: %v", err)
+			}
+		}()
+		for _, confPath := range []string{defaultServerConf, "/etc/openvpn/server.conf"} {
+			if err := ensureOpenVPNCRLDirective(confPath); err != nil {
+				logger.Errorf("openvpn: add crl-verify to %s: %v", confPath, err)
+			}
+		}
 		return s.SyncAllCCD()
 	}
 	settings := ParseOvpnInboundSettings(ib)
 	rt := ovpnInboundRuntime(ib)
 
-	s.deployAuthHooks()
+	if err := s.deployAuthHooks(); err != nil {
+		return err
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -546,8 +891,11 @@ func (s *OpenVPNService) SyncOpenVPNInbound(ib *model.VpnInbound) error {
 
 	// Issue this inbound's server certificate from the existing CA,
 	// reusing the openssl issuance approach AddClient uses as fallback.
-	crtPath := filepath.Join(defaultServerDir, ib.Name+".crt")
-	keyPath := filepath.Join(defaultServerDir, ib.Name+".key")
+	// Cert/key files are keyed by the RUNTIME name: a module-scope
+	// inbound never reuses or overwrites the inbound scope's files.
+	rn := ovpnRuntimeName(ib)
+	crtPath := filepath.Join(defaultServerDir, rn+".crt")
+	keyPath := filepath.Join(defaultServerDir, rn+".key")
 	if _, err := os.Stat(crtPath); err != nil {
 		script := fmt.Sprintf(`
 openssl req -new -nodes -newkey rsa:2048 \
@@ -563,7 +911,7 @@ openssl x509 -req -in /tmp/%[1]s.csr \
     -CA /etc/openvpn/server/ca.crt -CAkey /etc/openvpn/server/ca.key \
     -CAcreateserial -out %[3]s -days 3650 -extfile /tmp/%[1]s.ext >/dev/null 2>&1
 rm -f /tmp/%[1]s.csr /tmp/%[1]s.ext
-`, ib.Name, keyPath, crtPath)
+`, rn, keyPath, crtPath)
 		if out, err := s.execPrivilegedBash(ctx, script); err != nil {
 			return fmt.Errorf("failed to issue server certificate for inbound %q: %v (%s)", ib.Name, err, strings.TrimSpace(string(out)))
 		}
@@ -573,11 +921,21 @@ rm -f /tmp/%[1]s.csr /tmp/%[1]s.ext
 	}
 
 	if settings.TlsCrypt {
-		tlsKeyPath := filepath.Join(defaultServerDir, ib.Name+"-tls.key")
+		tlsKeyPath := filepath.Join(defaultServerDir, rn+"-tls.key")
 		if _, err := os.Stat(tlsKeyPath); err != nil {
 			if out, err := s.execPrivileged(ctx, "openvpn", "--genkey", "secret", tlsKeyPath); err != nil {
 				return fmt.Errorf("failed to generate tls-crypt key for inbound %q: %v (%s)", ib.Name, err, strings.TrimSpace(string(out)))
 			}
+		}
+	}
+
+	// A cert-verifying config references the CRL file, and the daemon
+	// refuses to start when it is missing — publish it before the
+	// config lands. A generation failure fails the sync rather than
+	// leaving a config that would take the daemon down.
+	if settings.AuthMode == "cert" || settings.AuthMode == "certpass" {
+		if err := s.ensureOpenVPNCRL(ctx); err != nil {
+			return fmt.Errorf("failed to publish CRL for inbound %q: %w", ib.Name, err)
 		}
 	}
 
@@ -596,16 +954,21 @@ rm -f /tmp/%[1]s.csr /tmp/%[1]s.ext
 	return s.SyncAllCCD()
 }
 
-// RemoveOpenVPNInbound tears down one non-default inbound's daemon
-// instance: stop+disable the unit, delete its config and CCD dir. PKI
-// material (server cert/key, tls-crypt key) is deliberately left in
-// place so a re-created inbound of the same name reuses it.
+// RemoveOpenVPNInbound tears down one inbound's daemon instance:
+// stop+disable the unit, delete its config and CCD dir. PKI material
+// (server cert/key, tls-crypt key) is deliberately left in place so a
+// re-created inbound of the same name reuses it.
+//
+// The only caller is the delete controller, which removes the registry
+// row FIRST (VpnInboundService.DeleteInbound — promoting a successor
+// when the row was a default), so this accepts default and
+// legacy-layout rows alike: teardown is driven entirely by the runtime
+// struct, which is name-based — the legacy layout belongs to whichever
+// row is named "server" when teardown runs, and a promoted successor
+// renders its own per-inbound layout rather than inheriting this one.
 func (s *OpenVPNService) RemoveOpenVPNInbound(ib *model.VpnInbound) error {
 	if ib == nil {
 		return errors.New("inbound is nil")
-	}
-	if ib.IsDefault {
-		return errors.New("the default OpenVPN inbound cannot be removed")
 	}
 	rt := ovpnInboundRuntime(ib)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -616,11 +979,110 @@ func (s *OpenVPNService) RemoveOpenVPNInbound(ib *model.VpnInbound) error {
 	return nil
 }
 
+// --- daemon reconciliation -------------------------------------------------
+
+// ovpnDaemonReconcileAction is one step of the daemon reconciliation
+// plan: a daemon whose config file exists in the server dir but whose
+// registry row is disabled (stop only — its files stay in place for
+// re-enable) or gone entirely (orphan — stop, and remove the generated
+// config and CCD dir).
+type ovpnDaemonReconcileAction struct {
+	RuntimeName string
+	Unit        string // systemd unit name, without the .service suffix
+	ConfPath    string
+	CcdDir      string
+	Orphan      bool
+}
+
+// planOpenVPNDaemonReconcile is the pure core of
+// ReconcileOpenVPNDaemons: registry rows × the runtime names present
+// as config files in the server dir → the actions needed to align the
+// daemons with the registry. Enabled inbounds never appear in the
+// plan.
+func planOpenVPNDaemonReconcile(inbounds []model.VpnInbound, confRuntimeNames []string, serverDir string) []ovpnDaemonReconcileAction {
+	byRuntime := make(map[string]*model.VpnInbound, len(inbounds))
+	for i := range inbounds {
+		byRuntime[ovpnRuntimeName(&inbounds[i])] = &inbounds[i]
+	}
+	var actions []ovpnDaemonReconcileAction
+	for _, rn := range confRuntimeNames {
+		ccdDir := "/etc/openvpn/ccd-" + rn
+		if rn == "server" {
+			ccdDir = getCcdDir()
+		}
+		action := ovpnDaemonReconcileAction{
+			RuntimeName: rn,
+			Unit:        "openvpn-server@" + rn,
+			ConfPath:    filepath.Join(serverDir, rn+".conf"),
+			CcdDir:      ccdDir,
+		}
+		ib, ok := byRuntime[rn]
+		switch {
+		case !ok:
+			action.Orphan = true
+			actions = append(actions, action)
+		case !ib.Enable:
+			actions = append(actions, action)
+		}
+	}
+	return actions
+}
+
+// ReconcileOpenVPNDaemons aligns the on-disk OpenVPN daemons with the
+// registry. A DB restore swaps ONLY the database: daemons materialised
+// after the backup was taken keep running with their ports listening
+// for inbounds the restored registry has never heard of (orphans),
+// and a disabled inbound whose unit was left enabled keeps serving.
+// This pass — run at startup and after every DB import — stops and
+// disables both kinds, and removes an orphan's generated config and
+// CCD dir so its port stays closed. PKI material (certs/keys) is left
+// in place, exactly like RemoveOpenVPNInbound. Enabled inbounds are
+// never touched, and with no registry rows at all the pass is a no-op:
+// a registry that empty means "not installed", not "delete
+// everything".
+func (s *OpenVPNService) ReconcileOpenVPNDaemons() {
+	if database.GetDB() == nil {
+		return
+	}
+	inbounds := s.listOpenVPNInbounds()
+	if len(inbounds) == 0 {
+		return
+	}
+	entries, err := os.ReadDir(defaultServerDir)
+	if err != nil {
+		return // no server dir: OpenVPN is not installed on this box
+	}
+	var confRuntimeNames []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		confRuntimeNames = append(confRuntimeNames, strings.TrimSuffix(e.Name(), ".conf"))
+	}
+	actions := planOpenVPNDaemonReconcile(inbounds, confRuntimeNames, defaultServerDir)
+	if len(actions) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, a := range actions {
+		_, _ = s.execPrivileged(ctx, "systemctl", "disable", "--now", a.Unit+".service")
+		if a.Orphan {
+			_ = os.Remove(a.ConfPath)
+			_ = os.RemoveAll(a.CcdDir)
+			logger.Warningf("openvpn reconcile: stopped and removed orphan daemon %s (no registry row)", a.RuntimeName)
+		} else {
+			logger.Infof("openvpn reconcile: stopped disabled inbound daemon %s", a.RuntimeName)
+		}
+	}
+}
+
 // GetLogForInbound returns recent log lines for one inbound's unit:
-// the default inbound keeps the legacy GetLog behaviour; others read
-// their per-inbound log file, falling back to the unit journal.
+// the legacy-layout inbound keeps the legacy GetLog behaviour; others
+// (including the module scope's default) read their per-inbound log
+// file, falling back to the unit journal.
 func (s *OpenVPNService) GetLogForInbound(ib *model.VpnInbound) (string, error) {
-	if ib == nil || ib.IsDefault {
+	if ib == nil || openVPNInboundUsesLegacyLayout(ib) {
 		return s.GetLog()
 	}
 	rt := ovpnInboundRuntime(ib)
@@ -651,14 +1113,29 @@ func (s *OpenVPNService) UpdateClientEntitlement(name, storedIds, staticIp strin
 	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
 		return fmt.Errorf("client '%s' not found", name)
 	}
+	oldStored := user.InboundIds
 	if updateIds {
-		user.InboundIds = storedIds
+		// Entitlements may only reference the user's OWN scope's
+		// inbounds: ids from the other surface are dropped, so a stored
+		// entitlement can never point across the split.
+		own := s.listOpenVPNInboundsScoped(user.EffectiveScope())
+		ownIds := make(map[int]bool, len(own))
+		for i := range own {
+			ownIds[own[i].Id] = true
+		}
+		var kept []int
+		for _, id := range model.ParseInboundIds(storedIds) {
+			if ownIds[id] {
+				kept = append(kept, id)
+			}
+		}
+		user.InboundIds = model.FormatInboundIds(kept)
 	}
 	if updateIp {
 		user.StaticIp = strings.TrimSpace(staticIp)
 	}
 	if user.StaticIp != "" {
-		inbounds := s.listOpenVPNInbounds()
+		inbounds := s.listOpenVPNInboundsScoped(user.EffectiveScope())
 		for _, id := range EntitledInboundIds(user.InboundIds, model.VpnInboundKindOpenVPN, inbounds) {
 			for i := range inbounds {
 				if inbounds[i].Id == id {
@@ -675,14 +1152,22 @@ func (s *OpenVPNService) UpdateClientEntitlement(name, storedIds, staticIp strin
 	}).Error; err != nil {
 		return err
 	}
+	if updateIds {
+		// Keep the row-traffic baselines in step with the entitlement
+		// change (gains baseline at current counters, losses drop).
+		syncVpnUserBaselines(vpnBaselineUserOpenVPN, user.EffectiveScope(), user.Name,
+			oldStored, user.InboundIds, user.Up, user.Down)
+	}
 	return s.SyncAllCCD()
 }
 
 // --- profiles ---------------------------------------------------------------
 
 // openVPNInboundRemote resolves one inbound's client-facing endpoint:
-// host = inbound RemoteHost → module remote-host setting → detected IP;
-// port = inbound PublicRemotePort → module remote-port setting → 1194;
+// host = attached Host override → inbound RemoteHost → module
+// remote-host setting → detected IP;
+// port = attached Host port (when set) → inbound PublicRemotePort →
+// module remote-port setting → 1194;
 // proto = inbound Proto → module proto setting → tcp.
 func openVPNInboundRemote(ib *model.VpnInbound) (host string, port int, proto string) {
 	host = strings.TrimSpace(ib.RemoteHost)
@@ -705,6 +1190,12 @@ func openVPNInboundRemote(ib *model.VpnInbound) (host string, port int, proto st
 	}
 	if proto != "udp" && proto != "tcp" {
 		proto = "tcp"
+	}
+	if addr, hostPort, _, ok := VpnInboundHostOverride(ib); ok {
+		host = addr
+		if hostPort > 0 {
+			port = hostPort
+		}
 	}
 	return host, port, proto
 }
@@ -786,7 +1277,9 @@ func (s *OpenVPNService) GetClientConfigForInbound(user *model.OpenVPNUser, ib *
 		return "", fmt.Errorf("invalid client name")
 	}
 	if ib == nil {
-		ib = s.defaultOpenVPNInbound()
+		// The profile belongs to the user's own scope: resolve THAT
+		// scope's default, never the other surface's.
+		ib = s.defaultOpenVPNInboundForScope(user.EffectiveScope())
 	}
 	if ib == nil {
 		// No registry (fresh install): fall back to the legacy profile.
@@ -807,7 +1300,7 @@ func (s *OpenVPNService) GetClientConfigForInbound(user *model.OpenVPNUser, ib *
 
 	tlsCryptKey := ""
 	if settings.TlsCrypt {
-		data, err := os.ReadFile(filepath.Join(defaultServerDir, ib.Name+"-tls.key"))
+		data, err := os.ReadFile(filepath.Join(defaultServerDir, ovpnRuntimeName(ib)+"-tls.key"))
 		if err != nil {
 			return "", fmt.Errorf("failed to read tls-crypt key for inbound %q: %w", ib.Name, err)
 		}
@@ -855,7 +1348,9 @@ func (s *OpenVPNService) BuildAllInOneProfile(user *model.OpenVPNUser) (profile 
 	if user == nil {
 		return "", nil, errors.New("user is nil")
 	}
-	inbounds := s.listOpenVPNInbounds()
+	// Only the user's own scope's inbounds can appear in their merged
+	// profile — the other surface's servers never leak into it.
+	inbounds := s.listOpenVPNInboundsScoped(user.EffectiveScope())
 	entitled := EntitledInboundIds(user.InboundIds, model.VpnInboundKindOpenVPN, inbounds)
 	byId := map[int]*model.VpnInbound{}
 	for i := range inbounds {
@@ -937,14 +1432,107 @@ rm -f /tmp/%s.csr /tmp/%s.ext
 	return nil
 }
 
+// --- certificate revocation (CRL) ------------------------------------------
+//
+// All inbounds share one CA (defaultEasyRsaDir's PKI), so a single
+// published CRL serves every daemon. Revoking a certificate in the
+// easy-rsa index changes nothing by itself: the daemons only enforce
+// revocation when their config carries crl-verify AND the CRL file it
+// points at is regenerated after the revoke. The helpers below own that
+// lifecycle: regenerate after every revoke, and converge existing
+// deployments (publish the CRL, patch the legacy default config) from
+// the inbound sync path.
+
+// openVPNCrlPath is where the CA's current CRL is published for the
+// daemons. It lives next to the CA certificate every server config
+// already references.
+const openVPNCrlPath = "/etc/openvpn/server/crl.pem"
+
+// openVPNGenCRLScript builds the shell script that (re)generates the
+// CRL from the easy-rsa index and publishes it at openVPNCrlPath. The
+// scaffolding lines make it work on deployments whose PKI predates CRL
+// support (no index.txt / crlnumber yet, CA material only in the server
+// directory): gen-crl then produces a valid, initially empty CRL.
+func openVPNGenCRLScript() string {
+	return fmt.Sprintf(`mkdir -p %[1]s/pki/issued %[1]s/pki/private %[1]s/pki/reqs
+[ -f %[1]s/vars ] || touch %[1]s/vars
+[ -f %[1]s/pki/ca.crt ] || cp -f /etc/openvpn/server/ca.crt %[1]s/pki/ca.crt
+[ -f %[1]s/pki/private/ca.key ] || cp -f /etc/openvpn/server/ca.key %[1]s/pki/private/ca.key
+[ -f %[1]s/pki/index.txt ] || touch %[1]s/pki/index.txt
+[ -f %[1]s/pki/crlnumber ] || printf '01\n' > %[1]s/pki/crlnumber
+cd %[1]s && ./easyrsa --batch gen-crl
+cp -f %[1]s/pki/crl.pem %[2]s
+chmod 644 %[2]s
+`, defaultEasyRsaDir, openVPNCrlPath)
+}
+
+// regenerateOpenVPNCRL regenerates and publishes the CRL now. A failure
+// is returned (never hidden): without a fresh CRL a revoked certificate
+// keeps authenticating.
+func (s *OpenVPNService) regenerateOpenVPNCRL(ctx context.Context) error {
+	out, err := s.execPrivilegedBash(ctx, openVPNGenCRLScript())
+	if err != nil {
+		return fmt.Errorf("gen-crl failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if _, err := os.Stat(openVPNCrlPath); err != nil {
+		return fmt.Errorf("CRL was not published to %s: %w", openVPNCrlPath, err)
+	}
+	return nil
+}
+
+// ensureOpenVPNCRL publishes the CRL if it is missing (generating a
+// valid empty one when nothing was revoked yet). Daemon configs
+// reference the file via crl-verify and OpenVPN refuses to start when
+// it is absent, so every path that (re)writes a cert-verifying config
+// ensures it first; it also converges deployments where certificates
+// were revoked before CRL support existed.
+func (s *OpenVPNService) ensureOpenVPNCRL(ctx context.Context) error {
+	if _, err := os.Stat(openVPNCrlPath); err == nil {
+		return nil
+	}
+	return s.regenerateOpenVPNCRL(ctx)
+}
+
+// ensureOpenVPNCRLDirective idempotently adds the crl-verify directive
+// to an existing server config file (the legacy default config is only
+// written at install time, so upgrades converge through here). A
+// missing file is not an error: there is no daemon to converge.
+func ensureOpenVPNCRLDirective(confPath string) error {
+	data, err := os.ReadFile(confPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "crl-verify") {
+			return nil
+		}
+	}
+	content := strings.TrimRight(string(data), "\n") + "\ncrl-verify " + openVPNCrlPath + "\n"
+	return writeModuleConfigFile(confPath, []byte(content), 0644)
+}
+
 // revokeClientCert revokes and removes a client's certificate material
 // WITHOUT touching its database row (DeleteClient's revoke mechanics).
+// Afterwards the CRL is regenerated and published, which is what makes
+// the revocation real: every cert-verifying daemon checks the
+// presented certificate against it (OpenVPN re-reads the CRL file when
+// its mtime changes, so no daemon restart is needed).
 func (s *OpenVPNService) revokeClientCert(name string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := fmt.Sprintf("mkdir -p %s/pki/reqs %s/pki/inline && [ -f %s/vars ] || touch %s/vars && cd %s && (./easyrsa --batch revoke %s >/dev/null 2>&1 || true) && rm -f pki/issued/%s.crt pki/private/%s.key pki/reqs/%s.req pki/inline/%s.inline",
 		defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, name, name, name, name, name)
 	_, _ = s.execPrivilegedBash(ctx, cmd)
+	if err := s.regenerateOpenVPNCRL(ctx); err != nil {
+		// The DB row is already gone / the replacement cert is about
+		// to be issued; failing the caller would not restore the old
+		// cert. But a stale CRL means the revoked certificate keeps
+		// working, so the failure must be loud, never hidden.
+		logger.Errorf("openvpn: regenerate CRL after revoking %s: %v", name, err)
+	}
 }
 
 // ReplaceOpenVPNCertificate invalidates a client's existing certificate
@@ -979,6 +1567,11 @@ func (s *OpenVPNService) ReplaceOpenVPNCertificate(name string) (string, error) 
 	if err := s.issueClientCert(name); err != nil {
 		return "", err
 	}
-	_ = s.SyncAllCCD()
+	if err := s.SyncAllCCD(); err != nil {
+		// The config itself is valid; the CCD refresh is a side sync
+		// whose failure is logged (and retried by the periodic job)
+		// rather than failing the download.
+		logger.Errorf("openvpn: CCD sync before config download: %v", err)
+	}
 	return s.GetClientConfigForInbound(&user, s.defaultOpenVPNInbound())
 }

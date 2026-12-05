@@ -21,9 +21,15 @@ func TestMigrateVpnDefaultInboundsPreservesParameters(t *testing.T) {
 	t.Cleanup(func() { _ = CloseDB() })
 	db := GetDB()
 
-	// Reset to the pre-upgrade state: no inbound rows at all.
+	// Reset to the pre-upgrade state: no inbound rows at all, and no
+	// initialisation markers — a pre-multi-inbound build never wrote
+	// the vpn_bootstrapped_* settings, so they are part of the state
+	// being simulated away.
 	if err := db.Exec("DELETE FROM vpn_inbounds").Error; err != nil {
 		t.Fatalf("clear vpn_inbounds: %v", err)
+	}
+	if err := db.Exec("DELETE FROM settings WHERE key LIKE 'vpn_bootstrapped_%'").Error; err != nil {
+		t.Fatalf("clear bootstrapped markers: %v", err)
 	}
 
 	settings := map[string]string{
@@ -151,6 +157,151 @@ func TestMigrateVpnDefaultInboundsPreservesParameters(t *testing.T) {
 	}
 	if count != 4 {
 		t.Fatalf("migration must be idempotent, got %d inbounds after two runs", count)
+	}
+}
+
+// TestMigrateVpnDeletedKindsStayDeleted: once a kind has been
+// initialised, an admin deleting every inbound of the kind must survive
+// restarts — the migration pass (which runs on every boot) must not
+// resurrect defaults for OpenConnect / IKEv2 / L2TP. OpenVPN's own
+// default is untouched by the deletions and must remain.
+func TestMigrateVpnDeletedKindsStayDeleted(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "x-ui.db")
+	if err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+	db := GetDB()
+
+	// InitDB's first pass created one default per kind.
+	var before int64
+	if err := db.Model(&model.VpnInbound{}).Count(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	if before != 4 {
+		t.Fatalf("want 4 defaults after InitDB, got %d", before)
+	}
+
+	// The admin deletes every OpenConnect / IKEv2 / L2TP inbound.
+	if err := db.Exec("DELETE FROM vpn_inbounds WHERE kind <> ?", model.VpnInboundKindOpenVPN).Error; err != nil {
+		t.Fatalf("delete non-openvpn inbounds: %v", err)
+	}
+
+	// A restart re-runs the migration: nothing may come back.
+	if err := migrateVpnDefaultInbounds(); err != nil {
+		t.Fatalf("migrateVpnDefaultInbounds: %v", err)
+	}
+	var rows []model.VpnInbound
+	if err := db.Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Kind != model.VpnInboundKindOpenVPN {
+		t.Fatalf("deleted kinds must stay deleted, got %+v", rows)
+	}
+	// And a second restart changes nothing either.
+	if err := migrateVpnDefaultInbounds(); err != nil {
+		t.Fatalf("second migrateVpnDefaultInbounds: %v", err)
+	}
+	if err := db.Model(&model.VpnInbound{}).Count(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	if before != 1 {
+		t.Fatalf("want exactly 1 inbound after two restarts, got %d", before)
+	}
+}
+
+// TestMigrateVpnMarkersUpgradeFromObservedRegistry: a database written
+// by a marker-less build (defaults exist, no vpn_bootstrapped_* keys)
+// must be recognised as initialised on the first pass of the new build —
+// markers are persisted from the observed registry — so that a delete
+// performed afterwards sticks.
+func TestMigrateVpnMarkersUpgradeFromObservedRegistry(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "x-ui.db")
+	if err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+	db := GetDB()
+
+	var ocBefore model.VpnInbound
+	if err := db.Where("kind = ?", model.VpnInboundKindOpenConnect).First(&ocBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the marker-less build: drop every marker key.
+	if err := db.Exec("DELETE FROM settings WHERE key LIKE 'vpn_bootstrapped_%'").Error; err != nil {
+		t.Fatalf("clear markers: %v", err)
+	}
+
+	if err := migrateVpnDefaultInbounds(); err != nil {
+		t.Fatalf("migrateVpnDefaultInbounds: %v", err)
+	}
+	// The observed default is untouched and the marker is now set.
+	var ocAfter model.VpnInbound
+	if err := db.Where("kind = ?", model.VpnInboundKindOpenConnect).First(&ocAfter).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ocAfter.Id != ocBefore.Id {
+		t.Fatalf("observed default must not be recreated, id changed %d -> %d", ocBefore.Id, ocAfter.Id)
+	}
+	if v, ok := vpnSettingValue(VpnBootstrappedSettingKey(model.VpnInboundKindOpenConnect)); !ok || v != "1" {
+		t.Fatalf("openconnect marker must be persisted after observation, got %q (ok=%v)", v, ok)
+	}
+
+	// Now the admin deletes the kind's only inbound; the next restart
+	// must honour the delete.
+	if err := db.Delete(&model.VpnInbound{}, ocBefore.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateVpnDefaultInbounds(); err != nil {
+		t.Fatalf("migrateVpnDefaultInbounds after delete: %v", err)
+	}
+	var count int64
+	if err := db.Model(&model.VpnInbound{}).Where("kind = ?", model.VpnInboundKindOpenConnect).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("deleted openconnect inbound must stay deleted, got %d rows", count)
+	}
+}
+
+// TestMigrateVpnAssignedUsersMarkKindInitialized: a marker-less
+// database whose OpenConnect inbounds were all deleted while a user
+// still carries an assigned entitlement (the dangling-ids state a real
+// panel reaches after deletes) counts as initialised — the kind must
+// not be resurrected either.
+func TestMigrateVpnAssignedUsersMarkKindInitialized(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "x-ui.db")
+	if err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+	db := GetDB()
+
+	if err := db.Exec("DELETE FROM settings WHERE key LIKE 'vpn_bootstrapped_%'").Error; err != nil {
+		t.Fatalf("clear markers: %v", err)
+	}
+	if err := db.Exec("DELETE FROM vpn_inbounds WHERE kind = ?", model.VpnInboundKindOpenConnect).Error; err != nil {
+		t.Fatalf("delete openconnect inbounds: %v", err)
+	}
+	// A user whose entitlement still names a (now deleted) inbound —
+	// the footprint of the multi-inbound system having run.
+	orphan := &model.OpenConnectUser{Name: "oc-orphan", Password: "pw", InboundIds: "[999]"}
+	if err := db.Create(orphan).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := migrateVpnDefaultInbounds(); err != nil {
+		t.Fatalf("migrateVpnDefaultInbounds: %v", err)
+	}
+	var count int64
+	if err := db.Model(&model.VpnInbound{}).Where("kind = ?", model.VpnInboundKindOpenConnect).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("kind with assigned users is initialised: want no recreated openconnect inbound, got %d", count)
+	}
+	if v, ok := vpnSettingValue(VpnBootstrappedSettingKey(model.VpnInboundKindOpenConnect)); !ok || v != "1" {
+		t.Fatalf("openconnect marker must be persisted after observation, got %q (ok=%v)", v, ok)
 	}
 }
 

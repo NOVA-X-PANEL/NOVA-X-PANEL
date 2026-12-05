@@ -66,6 +66,8 @@ import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type {
   ClientRecord,
+  ClientVpnCredentials,
+  ClientVpnInboundSelection,
   InboundOption,
   ExternalLink,
   ExternalLinkInput,
@@ -447,6 +449,10 @@ export default function ClientsPage() {
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
   const [editingAttachedIds, setEditingAttachedIds] = useState<number[]>([]);
+  const [editingVpnInboundIds, setEditingVpnInboundIds] =
+    useState<ClientVpnInboundSelection | null>(null);
+  const [editingVpnCredentials, setEditingVpnCredentials] =
+    useState<ClientVpnCredentials | null>(null);
   const [editingExternalLinks, setEditingExternalLinks] = useState<ExternalLink[]>([]);
   const [editingTunnelAllowedIPs, setEditingTunnelAllowedIPs] = useState<Record<number, string>>(
     {},
@@ -740,6 +746,8 @@ export default function ClientsPage() {
     setFormMode('add');
     setEditingClient(null);
     setEditingAttachedIds([]);
+    setEditingVpnInboundIds(null);
+    setEditingVpnCredentials(null);
     setEditingExternalLinks([]);
     setEditingTunnelAllowedIPs({});
     setFormOpen(true);
@@ -757,6 +765,8 @@ export default function ClientsPage() {
       setEditingClient(merged);
       const ids = full?.inboundIds ?? (Array.isArray(row.inboundIds) ? row.inboundIds : []);
       setEditingAttachedIds([...ids]);
+      setEditingVpnInboundIds(full?.vpnInboundIds ?? null);
+      setEditingVpnCredentials(full?.vpnCredentials ?? null);
       setEditingExternalLinks(Array.isArray(full?.externalLinks) ? [...full.externalLinks] : []);
       setEditingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setFormOpen(true);
@@ -1283,6 +1293,7 @@ export default function ClientsPage() {
               inboundsById={inboundsById}
               protocolColors={INBOUND_PROTOCOL_COLORS}
               chipLimit={INBOUND_CHIP_LIMIT}
+              vpnItems={record.vpnAttachments}
             />
           );
         },
@@ -2069,6 +2080,8 @@ export default function ClientsPage() {
             mode={formMode}
             client={editingClient}
             attachedIds={editingAttachedIds}
+            attachedVpnInboundIds={editingVpnInboundIds}
+            attachedVpnCredentials={editingVpnCredentials}
             attachedExternalLinks={editingExternalLinks}
             tunnelAllowedIPs={editingTunnelAllowedIPs}
             inbounds={inbounds}

@@ -121,7 +121,6 @@
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
     "combinedPlan": "Combined plan — traffic is shared across all protocols",
     "allInOneProfile": "Hepsi Bir Arada Profil",
-    "profilesByServer": "Sunucuya Göre Profiller",
     "ikev2AppleProfile": "IKEv2 — Apple Profili",
     "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
     "ikev2WindowsScript": "IKEv2 — Windows Kurulum Betiği",
@@ -154,9 +153,7 @@
     "telegramShop": "Telegram Mağazası",
     "admins": "Admins",
     "adminRoles": "Admin Roles",
-    "openvpn": "OpenVPN",
-    "openconnect": "OpenConnect",
-    "l2tp": "L2TP / IPsec"
+    "openvpn": "OpenVPN"
   },
   "pages": {
     "login": {
@@ -191,7 +188,8 @@
           "title": "Global",
           "desc": "Worldwide Access"
         }
-      }
+      },
+      "donateTitle": "Support Project (Reymit)"
     },
     "index": {
       "cpu": "CPU",
@@ -346,7 +344,11 @@
       "importKeepHostSettingsDesc": "Yüklenen dosyadan almak yerine bu panelin dinleme adreslerini, portlarını, temel yolunu, sertifikalarını ve düğüm kimliğini korur.",
       "telegramChannel": "Resmi Telegram Kanalı",
       "telegramChannelDesc": "Güncellemeler, kılavuzlar ve destek için resmi Telegram kanalımıza katılın.",
-      "telegramChannelBtn": "Kanala Katıl"
+      "telegramChannelBtn": "Kanala Katıl",
+      "logLines": "Log lines",
+      "donateTitle": "Support NOVA-X Project",
+      "donateDesc": "Support the development and maintenance of NOVA-X Panel via Reymit donation.",
+      "donateBtn": "Donate (Reymit)"
     },
     "inbounds": {
       "totalDownUp": "Toplam Gönderilen/Alınan",
@@ -786,7 +788,36 @@
         "autoSystemDnsToGateway": "Sistem DNS'ini ağ geçidine yönlendir",
         "autoSystemDnsToGatewayTooltip": "Yalnızca Linux: sistem sorguları Xray üzerinden gitsin diye systemd-resolved'ı TUN ağ geçidine yönlendirir. Ağ geçidi gerekir ve bu başarısız olursa TUN başlamaz.",
         "autoSystemWfpBlockLeak": "Sızıntıları engelle (WFP)",
-        "autoSystemWfpBlockLeakTooltip": "Yalnızca Windows, Auto system routes ile: dns, DNS'i TUN içinde tutar (DNS sunucuları gerekir); misconfigtun, hiçbir rotanın TUN'a göndermediği IP sürümünü engeller."
+        "autoSystemWfpBlockLeakTooltip": "Yalnızca Windows, Auto system routes ile: dns, DNS'i TUN içinde tutar (DNS sunucuları gerekir); misconfigtun, hiçbir rotanın TUN'a göndermediği IP sürümünü engeller.",
+        "echConfigList": "ECH config list",
+        "echConfigListHint": "Paste a base64 ECHConfigList, or build a dynamic one with the helper below.",
+        "echDynamicPlaceholder": "cloudflare-ech.com+https://dns.alidns.com/dns-query",
+        "echCdnWarningTitle": "ECH behind a CDN",
+        "echCdnWarningBody": "If this host is served through a CDN, the CDN terminates TLS and negotiates ECH itself, so this ECH config is ignored for CDN traffic. Use it only for hosts clients connect to directly.",
+        "echDynamicTitle": "Dynamic ECH",
+        "echDynamicIntro": "Build a dynamic ECH config from a public name plus a DNS-over-HTTPS resolver. Xray fetches the ECH keys from DNS and refreshes them automatically, so the config keeps working as keys rotate.",
+        "echExistingNotDynamic": "The current value is a static ECH config, not a dynamic one. Applying the helper will replace it.",
+        "echPresetLabel": "Preset",
+        "echPresetAdvanced": "Advanced (custom name / resolver)",
+        "echPresetOtherDomains": "Other domains",
+        "echDomainAuto": "Automatic (from SNI)",
+        "echDynamicDomain": "Public name (outer SNI)",
+        "echDynamicDoh": "DoH resolver",
+        "echDynamicCustom": "Custom resolver",
+        "echDynamicUnsupportedScheme": "Only https:// DoH URLs (or udp:// plain DNS endpoints) are supported.",
+        "echMainlandAdvisory": "Pick a resolver that is reachable from your clients’ networks — some public DoH resolvers are blocked or unreliable in certain regions.",
+        "echDynamicInvalid": "The current selection does not produce a valid dynamic ECH value.",
+        "echDynamicApply": "Apply",
+        "echDynamicOverwriteTitle": "Replace the current ECH config?",
+        "echDynamicOverwriteBody": "The field already has a value. Applying will replace it with:",
+        "echDynamicOverwriteConfirm": "Replace",
+        "echRecommended": "Önerilen",
+        "echDohGroup": {
+          "china": "China",
+          "global": "Global",
+          "europe": "Avrupa",
+          "udp": "UDP"
+        }
       },
       "info": {
         "mode": "Mod",
@@ -806,7 +837,68 @@
         "peerNumberConfig": "Peer {n} Yapılandırması"
       },
       "sniffingDestOverride": "Hedef geçersiz kılma",
-      "advancedTitle": "Gelişmiş Ayarlar"
+      "advancedTitle": "Gelişmiş Ayarlar",
+      "unified": {
+        "addTitle": "Gelen bağlantı ekle",
+        "pickKind": "Yeni gelen bağlantı için protokol türünü seçin.",
+        "kindXray": "Xray",
+        "kindOpenvpn": "OpenVPN",
+        "kindOpenconnect": "OpenConnect (Cisco)",
+        "kindIkev2": "IKEv2",
+        "kindL2tp": "L2TP/IPsec",
+        "descXray": "VLESS, VMess, Trojan, Shadowsocks, WireGuard ve diğer Xray protokolleri.",
+        "descOpenvpn": "Sertifika veya parola ile giriş yapılan OpenVPN sunucusu (TCP/UDP).",
+        "descOpenconnect": "Cisco AnyConnect / OpenConnect sunucusu (ocserv).",
+        "descIkev2": "Paylaşılan strongSwan yığınında EAP girişi ile IKEv2/IPsec.",
+        "descL2tp": "Paylaşılan strongSwan yığınında ön paylaşımlı anahtar ile klasik L2TP/IPsec.",
+        "l2tpExists": "Zaten var — ana bilgisayar başına en fazla bir L2TP gelen bağlantısı.",
+        "createTitle": "Yeni {{kind}} gelen bağlantısı",
+        "editTitle": "{{kind}} gelen bağlantısını düzenle",
+        "name": "Gelen bağlantı adı (İngilizce, boşluksuz)",
+        "namePattern": "a-z, 0-9, - veya _ (en fazla 24)",
+        "port": "Port",
+        "proto": "Protokol",
+        "subnet": "Tünel alt ağı",
+        "remoteHost": "Uzak ana bilgisayar (kullanıcıların bağlandığı)",
+        "listenAddress": "Dinleme adresi",
+        "listenAuto": "Otomatik (sunucu IP)",
+        "listenCustom": "Özel",
+        "listenInvalid": "Geçerli bir IP adresi veya ana bilgisayar adı girin (şema veya port olmadan)",
+        "remotePort": "Uzak port (0 = aynı port)",
+        "authMode": "Giriş modu",
+        "authUserpass": "Kullanıcı adı + parola",
+        "authCertpass": "Sertifika + parola",
+        "authCert": "Yalnızca sertifika",
+        "tlsCrypt": "tls-crypt",
+        "extraDirectives": "Ek yönergeler (script/management gibi tehlikeli olanlar reddedilir)",
+        "tcpPort": "TCP portu",
+        "udpPort": "UDP (DTLS) portu",
+        "dtls": "DTLS",
+        "ciscoClientCompat": "Cisco istemci uyumluluğu",
+        "camouflageSecret": "Kamuflaj gizli yolu",
+        "cookieTimeout": "Çerez / sürdürme zaman aşımı (sn)",
+        "idleTimeout": "Boşta kalma zaman aşımı (sn)",
+        "dpd": "DPD (sn)",
+        "mobileDpd": "Mobil DPD (sn)",
+        "psk": "Ön paylaşımlı anahtar (PSK)",
+        "dns1": "DNS 1",
+        "dns2": "DNS 2",
+        "enable": "Etkin",
+        "defaultBadge": "Varsayılan",
+        "manageClients": "İstemcileri yönet",
+        "deleteConfirm": "Bu VPN gelen bağlantısı silinsin mi?",
+        "msgCreated": "Gelen bağlantı oluşturuldu",
+        "msgUpdated": "Gelen bağlantı güncellendi",
+        "msgDeleted": "Gelen bağlantı silindi",
+        "msgFailed": "İşlem başarısız",
+        "cloneDesc": "Bu inbound'un yeni bir ad ve port ile aynı ayarlara sahip bir kopyasını oluşturur. Aslına erişimi olan kullanıcılar kopyaya da erişim kazanır.",
+        "attachDesc": "Mevcut kullanıcıları ({count} kullanılabilir) bu inbound'a bağlar — aynı kullanıcı adı/şifre ve paylaşılan trafik. Diğer inbound'ları etkilenmez.",
+        "attachNoCandidates": "Bağlanabilecek kullanıcı yok — herkesin zaten bu inbound'a erişimi var ya da henüz kullanıcı yok.",
+        "portInUse": "Bu port zaten kullanımda",
+        "defaultNotDeletable": "The default inbound of a kind cannot be deleted"
+      },
+      "bulkDelete": "Toplu silme",
+      "setSuccess": "Certificate applied successfully"
     },
     "clients": {
       "tabBasics": "Temel",
@@ -844,7 +936,8 @@
       "clearAllFilters": "Tümünü Temizle",
       "filters": {
         "nodes": "Düğümler",
-        "localPanel": "Yerel (bu panel)"
+        "localPanel": "Yerel (bu panel)",
+        "inbounds": "Inbounds"
       },
       "showingCount": "{total} içinden {shown} gösteriliyor",
       "sortOldest": "Önce En Eski",
@@ -1080,7 +1173,10 @@
       "bulkAdjustTargetAll": "All clients ({count})",
       "skipUnlimitedUsers": "Skip unlimited users (unlimited traffic or expiry)",
       "skipUnlimitedUsersDesc": "Clients with unlimited traffic (Total=0) or unlimited expiry (Expiry=0) will not be modified.",
-      "bulkAdvancedSettings": "Advanced Settings (Flow, HWID, Proxy Tag)"
+      "bulkAdvancedSettings": "Advanced Settings (Flow, HWID, Proxy Tag)",
+      "openvpnUsername": "OpenVPN kullanıcı adı",
+      "openvpnPassword": "OpenVPN parolası",
+      "openvpnCredentialsRequired": "Enter the OpenVPN username and password for the selected OpenVPN inbound"
     },
     "groups": {
       "name": "İsim",
@@ -2379,12 +2475,14 @@
       "defaultOutboundDesc": "Yönlendirme kuralıyla eşleşmeyen trafik bu gideni kullanır (listedeki ilk giden).",
       "routingScript": "Yönlendirme Betiği",
       "routingScriptDesc": "HandleRoute tanımlayan bir .lua dosyasının yolu; mutlak ya da Xray bin klasörüne göre göreli. Betik bundan sonra her rotayı seçer ve Xray, panelin api kuralı dahil tüm yönlendirme kurallarını yok sayar: api gelen bağlantısını api giden bağlantısına yönlendirin, yoksa trafik istatistikleri ve canlı istemci değişiklikleri durur. Dosya yoksa veya geçersizse Xray başlamaz.",
-      "routingScriptActive": "{section} bölümünde bir yönlendirme betiği ayarlı, bu yüzden Xray bu kuralları yok sayar."
+      "routingScriptActive": "{section} bölümünde bir yönlendirme betiği ayarlı, bu yüzden Xray bu kuralları yok sayar.",
+      "balancerLabel": "Balancer"
     },
     "hosts": {
       "addHost": "Host Ekle",
       "editHost": "Host'u Düzenle",
       "selectInbound": "Bir gelen bağlantı seçin",
+      "targetXray": "Xray gelen bağlantısı",
       "selectedCount": "{count} seçildi",
       "summary": {
         "total": "Toplam",
@@ -2409,6 +2507,7 @@
         "remark": "Açıklama",
         "serverDescription": "Tanım",
         "inbound": "Gelen Bağlantılar",
+        "targetKind": "Hedef",
         "address": "Adres",
         "port": "Port",
         "endpoint": "Uç Nokta",
@@ -2436,7 +2535,9 @@
         "nodeGuids": "Düğümler",
         "excludeFromSubTypes": "Formatlardan hariç tut",
         "verifyPeerCertByName": "Peer sertifikasını ada göre doğrula",
-        "inheritAddress": "Adresi devralır"
+        "inheritAddress": "Adresi devralır",
+        "randomCount": "Random address count",
+        "sniSharedRandom": "Shared random SNI"
       },
       "hints": {
         "address": "Gelen bağlantının kendi adresini devralmak için boş bırakın.",
@@ -2446,7 +2547,8 @@
         "serverDescription": "Açıklamanın altında gösterilen isteğe bağlı not.",
         "allowInsecure": "TLS sertifika doğrulamasını atla (allowInsecure / skip-cert-verify).",
         "vlessRoute": "UUID'ye gömülen tek bir VLESS rota değeri (0-65535), örn. 443. Hiçbiri için boş bırakın.",
-        "remark": "Bu host için düz bir etiket. Yalnızca gelen bağlantının kendi açıklaması yoksa yapılandırma adı olarak gösterilir."
+        "remark": "Bu host için düz bir etiket. Yalnızca gelen bağlantının kendi açıklaması yoksa yapılandırma adı olarak gösterilir.",
+        "mihomoX25519": "Use X25519 key exchange in subscription links generated for Mihomo clients."
       },
       "remarkVars": {
         "title": "Şablon Değişkenleri",
@@ -2497,7 +2599,8 @@
         "delete": "Host'u sil",
         "badTag": "Geçersiz etiket",
         "badVlessRoute": "0 ile 65535 arasında tek bir sayı girin"
-      }
+      },
+      "dragToReorder": "Yeniden sıralamak için sürükleyin"
     },
     "sponsors": {
       "title": "Sponsorlar",
@@ -2576,7 +2679,11 @@
         "installSuccess": "NOVA Tunnel core installed successfully",
         "removeSuccess": "Tunnel successfully removed",
         "benchmarkSuccess": "Carrier benchmark completed successfully",
-        "autoPilotSuccess": "Carrier auto-pilot setting updated"
+        "autoPilotSuccess": "Carrier auto-pilot setting updated",
+        "addPortSuccess": "Port added successfully",
+        "editPortsSuccess": "Ports updated successfully",
+        "inboundCreated": "Inbound created",
+        "removePortSuccess": "Port removed successfully"
       },
       "tabOneLiner": "Iran Server One-Liner",
       "tabAdvanced": "Advanced Manual Setup",
@@ -2648,7 +2755,26 @@
       "inboundHostPlaceholder": "your iran domain",
       "tunnelPanelOption": "🛡️ GRETAP (Linux Kernel + NFTables - Fast Path)",
       "cardTunnelPanelTitle": "GRETAP Kernel Tunnel",
-      "tunnelRouting": "Routing Engine"
+      "tunnelRouting": "Routing Engine",
+      "activeMode": "Active mode",
+      "addPortAndGetCmd": "Add port & get command",
+      "addPortDesc": "Add a port to create the tunnel inbound",
+      "addPortModalTitle": "Add port",
+      "autoCreateInboundCheck": "Create the inbound automatically",
+      "invalidPortNumber": "Invalid port number",
+      "iranOneLinerInstruction": "Run this command on the Iran server",
+      "newPortNumber": "New port number",
+      "portAddedSuccessTitle": "Port added",
+      "removePortBtn": "Remove port",
+      "removePortConfirmDesc": "This port and its inbound will be removed.",
+      "removePortConfirmTitle": "Remove this port?",
+      "statusRunning": "Running",
+      "statusWaitingPeer": "Waiting for Peer Relay",
+      "statusReady": "Ready (UP)",
+      "teardownModalTitle": "Iran Server Teardown Command",
+      "teardownAlertTitle": "Crucial Action: Prevent Bandwidth Waste on Iran Server",
+      "teardownAlertDesc": "Tunnel has been removed from foreign server. To prevent packet looping, bandwidth loss and clear lingering sockets, run this one-liner command on your Iran server:",
+      "teardownBtn": "Iran Teardown Command"
     },
     "telegramShop": {
       "title": "Telegram Shop",
@@ -2706,7 +2832,15 @@
       "installDepsSuccess": "Bot prerequisites installed successfully.",
       "installDepsError": "Failed to install bot prerequisites.",
       "domainLabel": "Bot & Mini App Domain",
-      "domainExtra": "Domain pointed to this server for Mini App and Web Panel access (e.g. shop.example.com)"
+      "domainExtra": "Domain pointed to this server for Mini App and Web Panel access (e.g. shop.example.com)",
+      "restoreBtn": "Restore Bot Backup",
+      "restoring": "Restoring backup file and starting bot...",
+      "restoreSuccess": "✅ Bot backup restored successfully and service active.",
+      "restoreFailed": "❌ Failed to restore bot backup",
+      "restoreFileRequired": "Please select a valid backup file (.sql or .tar.gz).",
+      "backupBtn": "Export Bot Backup",
+      "backupStarted": "Bot database backup download initiated.",
+      "backupFailed": "❌ Failed to export bot backup"
     },
     "openconnect": {
       "installed": "Installed",
@@ -2880,6 +3014,11 @@
       "subLink": "Abonelik bağlantısı",
       "createError": "Birleşik müşteri oluşturulamadı",
       "loadError": "Inbound'lar yüklenemedi"
+    },
+    "setting": {
+      "toasts": {
+        "saveSuccess": "Settings saved successfully"
+      }
     }
   },
   "tgbot": {
@@ -3202,6 +3341,106 @@
     "apiTokenNameHint": "Sonra tanıyacağınız bir ad verin.",
     "createdAt": "Oluşturulma",
     "telegramShopAccess": "Telegram Shop erişimi",
-    "telegramShopAccessHint": "Bu yönetici için kenar çubuğunda Telegram Shop menüsünü göster veya gizle."
-  }
+    "telegramShopAccessHint": "Bu yönetici için kenar çubuğunda Telegram Shop menüsünü göster veya gizle.",
+    "adminUnit": "Admin",
+    "createSuccess": "Admin created successfully",
+    "currentUsage": "Current usage",
+    "dataLimit": "Data limit",
+    "deleteSuccess": "Admin deleted successfully",
+    "editSuccess": "Admin updated successfully",
+    "exceededLimit": "Exceeded limit",
+    "lifetimeUsage": "Lifetime usage",
+    "modeCurrent": "Current",
+    "modeLifetime": "Lifetime",
+    "removeAllUsersFailed": "Failed to remove all users",
+    "removeAllUsersSuccess": "All users removed successfully",
+    "resetUsageFailed": "Failed to reset usage",
+    "resetUsageSuccess": "Usage reset successfully",
+    "topConsumer": "Top consumer",
+    "totalClients": "Total clients",
+    "totalCurrentUsed": "Total current usage",
+    "totalLifetimeUsed": "Total lifetime usage",
+    "usageAnalyticsDesc": "Traffic usage across admins",
+    "usageAnalyticsTitle": "Usage analytics"
+  },
+  "bulk": {
+    "applyTemplate": "Apply template",
+    "targets": "Targets"
+  },
+  "community": "Community",
+  "copyFail": "Copy failed",
+  "copyVariable": "Copy variable",
+  "coreEditor": {
+    "tagPicker": {
+      "addCustomTag": "Add custom tag",
+      "allMatchingAdded": "All matching tags are already added",
+      "apply": "Apply",
+      "chooseTag": "Choose a tag",
+      "customPlaceholder": "Custom tag…",
+      "customTag": "Custom tag",
+      "customValueActive": "Custom value is active",
+      "noMatches": "No matching tags",
+      "noProfileTags": "No profile tags",
+      "removeTag": "Remove tag",
+      "searchOrAdd": "Search or add",
+      "searchTags": "Search tags",
+      "selectedTags": "Selected tags",
+      "useSearchAsTag": "Use search text as a tag"
+    }
+  },
+  "disable": "Disable",
+  "donation": {
+    "starOnGitHub": "Star on GitHub"
+  },
+  "duplicate": "Duplicate",
+  "empty": "Empty",
+  "error": "Error",
+  "goal": {
+    "contribute": "Contribute",
+    "currentGoal": "Current goal",
+    "githubProgress": "GitHub progress",
+    "githubStarsUnit": "stars",
+    "of": "of",
+    "progress": "Progress",
+    "remaining": "Remaining"
+  },
+  "gridView": "Grid view",
+  "groups": "Groups",
+  "hostsDialog": {
+    "variables": {
+      "title": "Variables"
+    }
+  },
+  "itemsPerPage": "Items per page",
+  "language": {
+    "title": "Language"
+  },
+  "listView": "List view",
+  "next": "Next",
+  "pasarguard": "Pasarguard",
+  "platform": "Platform",
+  "previous": "Previous",
+  "select": "Select",
+  "setOwnerModal": {
+    "title": "Set owner"
+  },
+  "settings": {
+    "cores": {
+      "title": "Cores"
+    }
+  },
+  "sidebar": {
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar"
+  },
+  "support": "Support",
+  "supportUs": "Support us",
+  "templates": {
+    "nonSudoGroupsExistingWarning": "Some groups already exist and will be kept."
+  },
+  "tutorial": "Tutorial",
+  "view": "View",
+  "viewMode": "View mode",
+  "warning": "Warning",
+  "apply": "Apply"
 }

@@ -88,6 +88,7 @@ describe('withHostEndpoints', () => {
         {
           groupId: 'public',
           inboundIds: [7],
+          inboundKind: '',
           hosts: ['proxy.example.com:443', '[2001:db8::1]'],
           port: 443,
           remark: 'public',
@@ -106,7 +107,7 @@ describe('withHostEndpoints', () => {
     const got = withHostEndpoints(
       inbound,
       7,
-      [{ groupId: 'port-only', inboundIds: [7], hosts: [':8443'], port: 8443 }],
+      [{ groupId: 'port-only', inboundIds: [7], inboundKind: '', hosts: [':8443'], port: 8443 }],
       '',
       'panel.example.com',
     );
@@ -120,14 +121,15 @@ describe('withHostEndpoints', () => {
       inbound,
       7,
       [
-        { groupId: 'disabled', inboundIds: [7], hosts: ['a.example.com:443'], isDisabled: true },
+        { groupId: 'disabled', inboundIds: [7], inboundKind: '', hosts: ['a.example.com:443'], isDisabled: true },
         {
           groupId: 'excluded',
+          inboundKind: '',
           inboundIds: [7],
           hosts: ['b.example.com:443'],
           excludeFromSubTypes: ['raw'],
         },
-        { groupId: 'other', inboundIds: [8], hosts: ['c.example.com:443'] },
+        { groupId: 'other', inboundIds: [8], inboundKind: '', hosts: ['c.example.com:443'] },
       ],
       '',
       'panel.example.com',

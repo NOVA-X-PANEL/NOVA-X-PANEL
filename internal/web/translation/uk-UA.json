@@ -121,7 +121,6 @@
     "downloadMobileConfig": "Download Apple profile (.mobileconfig)",
     "combinedPlan": "Combined plan — traffic is shared across all protocols",
     "allInOneProfile": "Профіль «все в одному»",
-    "profilesByServer": "Профілі за серверами",
     "ikev2AppleProfile": "IKEv2 — профіль Apple",
     "ikev2AndroidProfile": "IKEv2 — Android (strongSwan)",
     "ikev2WindowsScript": "IKEv2 — скрипт для Windows",
@@ -154,9 +153,7 @@
     "telegramShop": "Магазин Telegram",
     "admins": "Admins",
     "adminRoles": "Admin Roles",
-    "openvpn": "OpenVPN",
-    "openconnect": "OpenConnect",
-    "l2tp": "L2TP / IPsec"
+    "openvpn": "OpenVPN"
   },
   "pages": {
     "login": {
@@ -191,7 +188,8 @@
           "title": "Global",
           "desc": "Worldwide Access"
         }
-      }
+      },
+      "donateTitle": "Support Project (Reymit)"
     },
     "index": {
       "cpu": "ЦП",
@@ -346,7 +344,11 @@
       "importKeepHostSettingsDesc": "Залишає адреси та порти цієї панелі, базовий шлях, сертифікати та посвідчення для вузлів замість тих, що у завантаженому файлі.",
       "telegramChannel": "Офіційний Telegram-канал",
       "telegramChannelDesc": "Приєднуйтесь до нашого офіційного Telegram-каналу для оновлень, посібників та підтримки.",
-      "telegramChannelBtn": "Увійти в канал"
+      "telegramChannelBtn": "Увійти в канал",
+      "logLines": "Log lines",
+      "donateTitle": "Support NOVA-X Project",
+      "donateDesc": "Support the development and maintenance of NOVA-X Panel via Reymit donation.",
+      "donateBtn": "Donate (Reymit)"
     },
     "inbounds": {
       "totalDownUp": "Всього надісланих/отриманих",
@@ -786,7 +788,36 @@
         "autoSystemDnsToGateway": "Системний DNS на шлюз",
         "autoSystemDnsToGatewayTooltip": "Лише Linux: спрямовує systemd-resolved на шлюз TUN, щоб системні запити йшли через Xray. Потрібен шлюз; у разі помилки TUN не запуститься.",
         "autoSystemWfpBlockLeak": "Блокування витоків (WFP)",
-        "autoSystemWfpBlockLeakTooltip": "Лише Windows, разом з авто-маршрутами системи: dns утримує DNS усередині TUN (потрібні DNS-сервери), misconfigtun блокує версію IP, яку жоден маршрут не веде в TUN."
+        "autoSystemWfpBlockLeakTooltip": "Лише Windows, разом з авто-маршрутами системи: dns утримує DNS усередині TUN (потрібні DNS-сервери), misconfigtun блокує версію IP, яку жоден маршрут не веде в TUN.",
+        "echConfigList": "ECH config list",
+        "echConfigListHint": "Paste a base64 ECHConfigList, or build a dynamic one with the helper below.",
+        "echDynamicPlaceholder": "cloudflare-ech.com+https://dns.alidns.com/dns-query",
+        "echCdnWarningTitle": "ECH behind a CDN",
+        "echCdnWarningBody": "If this host is served through a CDN, the CDN terminates TLS and negotiates ECH itself, so this ECH config is ignored for CDN traffic. Use it only for hosts clients connect to directly.",
+        "echDynamicTitle": "Dynamic ECH",
+        "echDynamicIntro": "Build a dynamic ECH config from a public name plus a DNS-over-HTTPS resolver. Xray fetches the ECH keys from DNS and refreshes them automatically, so the config keeps working as keys rotate.",
+        "echExistingNotDynamic": "The current value is a static ECH config, not a dynamic one. Applying the helper will replace it.",
+        "echPresetLabel": "Preset",
+        "echPresetAdvanced": "Advanced (custom name / resolver)",
+        "echPresetOtherDomains": "Other domains",
+        "echDomainAuto": "Automatic (from SNI)",
+        "echDynamicDomain": "Public name (outer SNI)",
+        "echDynamicDoh": "DoH resolver",
+        "echDynamicCustom": "Custom resolver",
+        "echDynamicUnsupportedScheme": "Only https:// DoH URLs (or udp:// plain DNS endpoints) are supported.",
+        "echMainlandAdvisory": "Pick a resolver that is reachable from your clients’ networks — some public DoH resolvers are blocked or unreliable in certain regions.",
+        "echDynamicInvalid": "The current selection does not produce a valid dynamic ECH value.",
+        "echDynamicApply": "Apply",
+        "echDynamicOverwriteTitle": "Replace the current ECH config?",
+        "echDynamicOverwriteBody": "The field already has a value. Applying will replace it with:",
+        "echDynamicOverwriteConfirm": "Replace",
+        "echRecommended": "Рекомендовано",
+        "echDohGroup": {
+          "china": "China",
+          "global": "Глобальні",
+          "europe": "Європа",
+          "udp": "UDP"
+        }
       },
       "info": {
         "mode": "Режим",
@@ -806,7 +837,68 @@
         "peerNumberConfig": "Конфіг Peer {n}"
       },
       "sniffingDestOverride": "Перевизначення призначення",
-      "advancedTitle": "Додаткові налаштування"
+      "advancedTitle": "Додаткові налаштування",
+      "unified": {
+        "addTitle": "Додати інбаунд",
+        "pickKind": "Виберіть тип протоколу для нового інбаунда.",
+        "kindXray": "Xray",
+        "kindOpenvpn": "OpenVPN",
+        "kindOpenconnect": "OpenConnect (Cisco)",
+        "kindIkev2": "IKEv2",
+        "kindL2tp": "L2TP/IPsec",
+        "descXray": "VLESS, VMess, Trojan, Shadowsocks, WireGuard та інші протоколи Xray.",
+        "descOpenvpn": "Сервер OpenVPN (TCP/UDP) із входом за сертифікатом або паролем.",
+        "descOpenconnect": "Сервер Cisco AnyConnect / OpenConnect (ocserv).",
+        "descIkev2": "IKEv2/IPsec із входом EAP на спільному стеку strongSwan.",
+        "descL2tp": "Класичний L2TP/IPsec зі спільним ключем (PSK) на спільному стеку strongSwan.",
+        "l2tpExists": "Вже існує — не більше одного інбаунда L2TP на хост.",
+        "createTitle": "Новий інбаунд {{kind}}",
+        "editTitle": "Змінити інбаунд {{kind}}",
+        "name": "Ім'я інбаунда (латиниця, без пробілів)",
+        "namePattern": "a-z, 0-9, - або _ (макс. 24)",
+        "port": "Порт",
+        "proto": "Протокол",
+        "subnet": "Підмережа тунелю",
+        "remoteHost": "Віддалений хост (для підключення користувачів)",
+        "listenAddress": "Адреса прослуховування",
+        "listenAuto": "Автоматично (IP сервера)",
+        "listenCustom": "Власна",
+        "listenInvalid": "Введіть дійсну IP-адресу або ім’я хоста (без схеми та порту)",
+        "remotePort": "Віддалений порт (0 = той самий порт)",
+        "authMode": "Режим входу",
+        "authUserpass": "Логін + пароль",
+        "authCertpass": "Сертифікат + пароль",
+        "authCert": "Тільки сертифікат",
+        "tlsCrypt": "tls-crypt",
+        "extraDirectives": "Додаткові директиви (небезпечні, як-от script/management, відхиляються)",
+        "tcpPort": "Порт TCP",
+        "udpPort": "Порт UDP (DTLS)",
+        "dtls": "DTLS",
+        "ciscoClientCompat": "Сумісність із клієнтами Cisco",
+        "camouflageSecret": "Секретний шлях маскування",
+        "cookieTimeout": "Тайм-аут cookie / відновлення (сек)",
+        "idleTimeout": "Тайм-аут простою (сек)",
+        "dpd": "DPD (сек)",
+        "mobileDpd": "Мобільний DPD (сек)",
+        "psk": "Спільний ключ (PSK)",
+        "dns1": "DNS 1",
+        "dns2": "DNS 2",
+        "enable": "Увімкнено",
+        "defaultBadge": "За замовчуванням",
+        "manageClients": "Керування клієнтами",
+        "deleteConfirm": "Видалити цей VPN-інбаунд?",
+        "msgCreated": "Інбаунд створено",
+        "msgUpdated": "Інбаунд оновлено",
+        "msgDeleted": "Інбаунд видалено",
+        "msgFailed": "Операцію не виконано",
+        "cloneDesc": "Створює копію цього інбаунда з новою назвою та портом і тими самими налаштуваннями. Користувачі з доступом до оригіналу отримають доступ і до копії.",
+        "attachDesc": "Прикріплює наявних користувачів (доступно: {count}) до цього інбаунда — той самий логін/пароль і спільний трафік. Їхні інші інбаунди не зачіпаються.",
+        "attachNoCandidates": "Немає користувачів для прикріплення — усі вже мають доступ до цього інбаунда, або користувачів ще немає.",
+        "portInUse": "Цей порт уже використовується",
+        "defaultNotDeletable": "The default inbound of a kind cannot be deleted"
+      },
+      "bulkDelete": "Масове видалення",
+      "setSuccess": "Certificate applied successfully"
     },
     "clients": {
       "tabBasics": "Основні",
@@ -844,7 +936,8 @@
       "clearAllFilters": "Очистити все",
       "filters": {
         "nodes": "Вузли",
-        "localPanel": "Локально (ця панель)"
+        "localPanel": "Локально (ця панель)",
+        "inbounds": "Вхідні"
       },
       "showingCount": "Показано {shown} з {total}",
       "sortOldest": "Спочатку старі",
@@ -1080,7 +1173,10 @@
       "bulkAdjustTargetAll": "All clients ({count})",
       "skipUnlimitedUsers": "Skip unlimited users (unlimited traffic or expiry)",
       "skipUnlimitedUsersDesc": "Clients with unlimited traffic (Total=0) or unlimited expiry (Expiry=0) will not be modified.",
-      "bulkAdvancedSettings": "Advanced Settings (Flow, HWID, Proxy Tag)"
+      "bulkAdvancedSettings": "Advanced Settings (Flow, HWID, Proxy Tag)",
+      "openvpnUsername": "Імʼя користувача OpenVPN",
+      "openvpnPassword": "Пароль OpenVPN",
+      "openvpnCredentialsRequired": "Enter the OpenVPN username and password for the selected OpenVPN inbound"
     },
     "groups": {
       "name": "Назва",
@@ -2379,12 +2475,14 @@
       "defaultOutboundDesc": "Трафік без збігу з правилами маршрутизації йде через цей вихідний (перший у списку).",
       "routingScript": "Скрипт маршрутизації",
       "routingScriptDesc": "Шлях до файлу .lua з функцією HandleRoute — абсолютний або відносно теки bin Xray. Скрипт обирає кожен маршрут, а Xray ігнорує всі правила маршрутизації, зокрема правило api панелі: спрямовуйте вхідний api на вихідний api, інакше зупиниться статистика трафіку й застосування змін клієнтів на льоту. Xray не запуститься, якщо файл відсутній або містить помилки.",
-      "routingScriptActive": "У розділі «{section}» задано скрипт маршрутизації, тому Xray ігнорує ці правила."
+      "routingScriptActive": "У розділі «{section}» задано скрипт маршрутизації, тому Xray ігнорує ці правила.",
+      "balancerLabel": "Balancer"
     },
     "hosts": {
       "addHost": "Додати хост",
       "editHost": "Редагувати хост",
       "selectInbound": "Виберіть вхідний",
+      "targetXray": "Вхідне підключення Xray",
       "selectedCount": "Обрано {count}",
       "summary": {
         "total": "Усього",
@@ -2409,6 +2507,7 @@
         "remark": "Примітка",
         "serverDescription": "Опис",
         "inbound": "Вхідні",
+        "targetKind": "Призначення",
         "address": "Адреса",
         "port": "Порт",
         "endpoint": "Кінцева точка",
@@ -2436,7 +2535,9 @@
         "tags": "Теги",
         "nodeGuids": "Вузли",
         "excludeFromSubTypes": "Виключити з форматів",
-        "inheritAddress": "Успадковує адресу"
+        "inheritAddress": "Успадковує адресу",
+        "randomCount": "Random address count",
+        "sniSharedRandom": "Shared random SNI"
       },
       "hints": {
         "address": "Залиште порожнім, щоб успадкувати власну адресу вхідного.",
@@ -2446,7 +2547,8 @@
         "serverDescription": "Необов'язкова примітка, що показується під приміткою.",
         "allowInsecure": "Пропускати перевірку TLS-сертифіката (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Одне значення маршруту VLESS (0-65535), що вбудовується в UUID, напр. 443. Залиште порожнім, щоб не використовувати.",
-        "remark": "Звичайна мітка для цього хоста. Показується як назва конфігурації лише тоді, коли вхідний не має власної примітки."
+        "remark": "Звичайна мітка для цього хоста. Показується як назва конфігурації лише тоді, коли вхідний не має власної примітки.",
+        "mihomoX25519": "Use X25519 key exchange in subscription links generated for Mihomo clients."
       },
       "remarkVars": {
         "title": "Змінні шаблону",
@@ -2497,7 +2599,8 @@
         "delete": "Видалити хост",
         "badTag": "Недійсний тег",
         "badVlessRoute": "Введіть одне число від 0 до 65535"
-      }
+      },
+      "dragToReorder": "Перетягніть, щоб змінити порядок"
     },
     "sponsors": {
       "title": "Спонсори",
@@ -2576,7 +2679,11 @@
         "installSuccess": "NOVA Tunnel core installed successfully",
         "removeSuccess": "Tunnel successfully removed",
         "benchmarkSuccess": "Carrier benchmark completed successfully",
-        "autoPilotSuccess": "Carrier auto-pilot setting updated"
+        "autoPilotSuccess": "Carrier auto-pilot setting updated",
+        "addPortSuccess": "Port added successfully",
+        "editPortsSuccess": "Ports updated successfully",
+        "inboundCreated": "Inbound created",
+        "removePortSuccess": "Port removed successfully"
       },
       "tabOneLiner": "Iran Server One-Liner",
       "tabAdvanced": "Advanced Manual Setup",
@@ -2648,7 +2755,26 @@
       "inboundHostPlaceholder": "your iran domain",
       "tunnelPanelOption": "🛡️ GRETAP (Linux Kernel + NFTables - Fast Path)",
       "cardTunnelPanelTitle": "GRETAP Kernel Tunnel",
-      "tunnelRouting": "Routing Engine"
+      "tunnelRouting": "Routing Engine",
+      "activeMode": "Active mode",
+      "addPortAndGetCmd": "Add port & get command",
+      "addPortDesc": "Add a port to create the tunnel inbound",
+      "addPortModalTitle": "Add port",
+      "autoCreateInboundCheck": "Create the inbound automatically",
+      "invalidPortNumber": "Invalid port number",
+      "iranOneLinerInstruction": "Run this command on the Iran server",
+      "newPortNumber": "New port number",
+      "portAddedSuccessTitle": "Port added",
+      "removePortBtn": "Remove port",
+      "removePortConfirmDesc": "This port and its inbound will be removed.",
+      "removePortConfirmTitle": "Remove this port?",
+      "statusRunning": "Running",
+      "statusWaitingPeer": "Waiting for Peer Relay",
+      "statusReady": "Ready (UP)",
+      "teardownModalTitle": "Iran Server Teardown Command",
+      "teardownAlertTitle": "Crucial Action: Prevent Bandwidth Waste on Iran Server",
+      "teardownAlertDesc": "Tunnel has been removed from foreign server. To prevent packet looping, bandwidth loss and clear lingering sockets, run this one-liner command on your Iran server:",
+      "teardownBtn": "Iran Teardown Command"
     },
     "telegramShop": {
       "title": "Telegram Shop",
@@ -2706,7 +2832,15 @@
       "installDepsSuccess": "Bot prerequisites installed successfully.",
       "installDepsError": "Failed to install bot prerequisites.",
       "domainLabel": "Bot & Mini App Domain",
-      "domainExtra": "Domain pointed to this server for Mini App and Web Panel access (e.g. shop.example.com)"
+      "domainExtra": "Domain pointed to this server for Mini App and Web Panel access (e.g. shop.example.com)",
+      "restoreBtn": "Restore Bot Backup",
+      "restoring": "Restoring backup file and starting bot...",
+      "restoreSuccess": "✅ Bot backup restored successfully and service active.",
+      "restoreFailed": "❌ Failed to restore bot backup",
+      "restoreFileRequired": "Please select a valid backup file (.sql or .tar.gz).",
+      "backupBtn": "Export Bot Backup",
+      "backupStarted": "Bot database backup download initiated.",
+      "backupFailed": "❌ Failed to export bot backup"
     },
     "openconnect": {
       "installed": "Installed",
@@ -2880,6 +3014,11 @@
       "subLink": "Посилання підписки",
       "createError": "Не вдалося створити єдиного клієнта",
       "loadError": "Не вдалося завантажити інбаунди"
+    },
+    "setting": {
+      "toasts": {
+        "saveSuccess": "Settings saved successfully"
+      }
     }
   },
   "tgbot": {
@@ -3202,6 +3341,106 @@
     "apiTokenNameHint": "Дайте ім'я, яке впізнаєте пізніше.",
     "createdAt": "Створено",
     "telegramShopAccess": "Доступ до Telegram Shop",
-    "telegramShopAccessHint": "Показати або приховати меню Telegram Shop на бічній панелі для цього адміністратора."
-  }
+    "telegramShopAccessHint": "Показати або приховати меню Telegram Shop на бічній панелі для цього адміністратора.",
+    "adminUnit": "Admin",
+    "createSuccess": "Admin created successfully",
+    "currentUsage": "Current usage",
+    "dataLimit": "Data limit",
+    "deleteSuccess": "Admin deleted successfully",
+    "editSuccess": "Admin updated successfully",
+    "exceededLimit": "Exceeded limit",
+    "lifetimeUsage": "Lifetime usage",
+    "modeCurrent": "Current",
+    "modeLifetime": "Lifetime",
+    "removeAllUsersFailed": "Failed to remove all users",
+    "removeAllUsersSuccess": "All users removed successfully",
+    "resetUsageFailed": "Failed to reset usage",
+    "resetUsageSuccess": "Usage reset successfully",
+    "topConsumer": "Top consumer",
+    "totalClients": "Total clients",
+    "totalCurrentUsed": "Total current usage",
+    "totalLifetimeUsed": "Total lifetime usage",
+    "usageAnalyticsDesc": "Traffic usage across admins",
+    "usageAnalyticsTitle": "Usage analytics"
+  },
+  "bulk": {
+    "applyTemplate": "Apply template",
+    "targets": "Targets"
+  },
+  "community": "Community",
+  "copyFail": "Copy failed",
+  "copyVariable": "Copy variable",
+  "coreEditor": {
+    "tagPicker": {
+      "addCustomTag": "Add custom tag",
+      "allMatchingAdded": "All matching tags are already added",
+      "apply": "Apply",
+      "chooseTag": "Choose a tag",
+      "customPlaceholder": "Custom tag…",
+      "customTag": "Custom tag",
+      "customValueActive": "Custom value is active",
+      "noMatches": "No matching tags",
+      "noProfileTags": "No profile tags",
+      "removeTag": "Remove tag",
+      "searchOrAdd": "Search or add",
+      "searchTags": "Search tags",
+      "selectedTags": "Selected tags",
+      "useSearchAsTag": "Use search text as a tag"
+    }
+  },
+  "disable": "Disable",
+  "donation": {
+    "starOnGitHub": "Star on GitHub"
+  },
+  "duplicate": "Duplicate",
+  "empty": "Empty",
+  "error": "Error",
+  "goal": {
+    "contribute": "Contribute",
+    "currentGoal": "Current goal",
+    "githubProgress": "GitHub progress",
+    "githubStarsUnit": "stars",
+    "of": "of",
+    "progress": "Progress",
+    "remaining": "Remaining"
+  },
+  "gridView": "Grid view",
+  "groups": "Groups",
+  "hostsDialog": {
+    "variables": {
+      "title": "Variables"
+    }
+  },
+  "itemsPerPage": "Items per page",
+  "language": {
+    "title": "Language"
+  },
+  "listView": "List view",
+  "next": "Next",
+  "pasarguard": "Pasarguard",
+  "platform": "Platform",
+  "previous": "Previous",
+  "select": "Select",
+  "setOwnerModal": {
+    "title": "Set owner"
+  },
+  "settings": {
+    "cores": {
+      "title": "Cores"
+    }
+  },
+  "sidebar": {
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar"
+  },
+  "support": "Support",
+  "supportUs": "Support us",
+  "templates": {
+    "nonSudoGroupsExistingWarning": "Some groups already exist and will be kept."
+  },
+  "tutorial": "Tutorial",
+  "view": "View",
+  "viewMode": "View mode",
+  "warning": "Warning",
+  "apply": "Apply"
 }

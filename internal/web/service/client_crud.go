@@ -170,7 +170,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	}
 	normalizeClientTrafficReset(&client)
 	client.ClientHostRuleIds = model.NormalizeClientHostRuleIds(client.ClientHostRuleIds)
-	if len(payload.InboundIds) == 0 {
+	if len(payload.InboundIds) == 0 && !payload.AllowNoInbounds {
 		return false, common.NewError("at least one inbound is required")
 	}
 
@@ -257,6 +257,27 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		// Never on a failed create: this retrims the devices of an email that
 		// already existed, and a create the panel reported as failed must not.
 		return needRestart, fanoutErr
+	}
+	if len(adds) == 0 && !emailTaken {
+		// VPN-only create (AllowNoInbounds): no inbound fan-out exists to
+		// persist the client record, so write the detached record directly.
+		// fillProtocolDefaults never ran, so mint the shared UUID here.
+		if client.ID == "" {
+			client.ID = uuid.NewString()
+			payload.Client.ID = client.ID
+		}
+		rec := client.ToRecord()
+		if err := database.GetDB().Create(rec).Error; err != nil {
+			return needRestart, err
+		}
+		if !client.Enable {
+			// gorm's default:true drops an explicit false on insert (#6478);
+			// restate it, mirroring the inbound link path.
+			if err := database.GetDB().Model(&model.ClientRecord{}).
+				Where("id = ?", rec.Id).UpdateColumn("enable", false).Error; err != nil {
+				return needRestart, err
+			}
+		}
 	}
 	// A re-created email is a live identity again: a delete tombstone left
 	// standing makes the next node merge prune the new client's inbound links.

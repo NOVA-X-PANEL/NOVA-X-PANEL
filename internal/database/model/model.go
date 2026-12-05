@@ -1156,9 +1156,15 @@ type InboundFallback struct {
 func (InboundFallback) TableName() string { return "inbound_fallbacks" }
 
 type Host struct {
-	Id                int      `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
-	GroupId           string   `json:"groupId" form:"groupId" gorm:"column:group_id;index"`
-	InboundId         int      `json:"inboundId" form:"inboundId" gorm:"index;not null;column:inbound_id" validate:"required" example:"1"`
+	Id        int    `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
+	GroupId   string `json:"groupId" form:"groupId" gorm:"column:group_id;index"`
+	InboundId int    `json:"inboundId" form:"inboundId" gorm:"index;not null;column:inbound_id" validate:"required" example:"1"`
+	// InboundKind disambiguates InboundId: "" (or the legacy value "xray")
+	// targets an Xray inbound in the inbounds table; one of the VPN kinds
+	// (openvpn/openconnect/ikev2/l2tp) targets a VpnInbound row, whose ids
+	// live in a different table with colliding numeric ids. All rows
+	// written before this column existed are Xray hosts.
+	InboundKind       string   `json:"inboundKind" form:"inboundKind" gorm:"column:inbound_kind;default:'';index"`
 	SortOrder         int      `json:"sortOrder" form:"sortOrder" gorm:"default:0;column:sort_order"`
 	Remark            string   `json:"remark" form:"remark" validate:"required,max=256" example:"cdn-front"`
 	ServerDescription string   `json:"serverDescription" form:"serverDescription" gorm:"column:server_description" validate:"omitempty,max=64"`
@@ -1209,6 +1215,33 @@ type Host struct {
 }
 
 func (Host) TableName() string { return "hosts" }
+
+// VPNKind returns the VPN inbound kind this host targets, or "" when the
+// host targets an Xray inbound (the empty legacy value, or "xray").
+func (h *Host) VPNKind() string {
+	switch h.InboundKind {
+	case VpnInboundKindOpenVPN, VpnInboundKindOpenConnect, VpnInboundKindIKEv2, VpnInboundKindL2TP:
+		return h.InboundKind
+	}
+	return ""
+}
+
+// NormalizeHostInboundKind canonicalises a host target kind: a VPN kind
+// passes through; anything else collapses to the Xray value "".
+func NormalizeHostInboundKind(kind string) string {
+	switch kind {
+	case VpnInboundKindOpenVPN, VpnInboundKindOpenConnect, VpnInboundKindIKEv2, VpnInboundKindL2TP:
+		return kind
+	}
+	return ""
+}
+
+// HostXrayKindCondition is the SQL fragment selecting the hosts that
+// target Xray inbounds. Every query that resolves hosts by inbound id
+// for the Xray side must carry it: VPN hosts share the same inbound_id
+// column while pointing at a different table, so an unfiltered lookup
+// would leak them into Xray subscriptions (and vice versa).
+const HostXrayKindCondition = "(inbound_kind = '' OR inbound_kind = 'xray')"
 
 // HostTombstone keeps the inbound a deleted host served, so a client still bound to that host
 // fails closed on that inbound alone.

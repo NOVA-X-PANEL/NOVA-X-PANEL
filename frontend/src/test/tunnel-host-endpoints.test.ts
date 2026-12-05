@@ -16,6 +16,7 @@ const HOSTS: HostRecord[] = [
   {
     groupId: 'cdn',
     inboundIds: [7],
+    inboundKind: '',
     hosts: ['edge.example.com:443', 'edge2.example.com'],
     remark: 'CDN',
   },
@@ -123,6 +124,7 @@ describe('clients page tunnel configs follow Hosts', () => {
     const hosts: HostRecord[] = [
       {
         groupId: 'tuic',
+        inboundKind: '',
         inboundIds: [7],
         hosts: ['tuic.example.com:9443'],
         sni: 'host.sni',
@@ -144,6 +146,7 @@ describe('clients page tunnel configs follow Hosts', () => {
     const hosts: HostRecord[] = [
       {
         groupId: 'raw-only',
+        inboundKind: '',
         inboundIds: [7],
         hosts: ['raw.example.com:443'],
         excludeFromSubTypes: ['clash'],

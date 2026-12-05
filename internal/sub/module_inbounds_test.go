@@ -105,6 +105,21 @@ func TestSubInfoMultiInboundDelivery(t *testing.T) {
 		if !strings.Contains(pm["downloadUrl"].(string), "/ovpn/") {
 			t.Fatalf("profile downloadUrl malformed: %v", pm["downloadUrl"])
 		}
+		// Each profile carries its inbound's transport so the page can label
+		// the file precisely (proto + public port).
+		switch pm["name"] {
+		case "eu-west":
+			if pm["proto"] != "udp" || pm["port"] != float64(1196) {
+				t.Fatalf("eu-west profile transport = %v/%v, want udp/1196", pm["proto"], pm["port"])
+			}
+		case ovpnDefault.Name:
+			if pm["proto"] != ovpnDefault.Proto || pm["port"] != float64(ovpnDefault.PublicRemotePort()) {
+				t.Fatalf("default profile transport = %v/%v, want %v/%v",
+					pm["proto"], pm["port"], ovpnDefault.Proto, ovpnDefault.PublicRemotePort())
+			}
+		default:
+			t.Fatalf("unexpected profile: %v", pm["name"])
+		}
 	}
 	if ovpn["allInOneUrl"] == nil || !strings.Contains(ovpn["allInOneUrl"].(string), "/openvpn-all.ovpn") {
 		t.Fatalf("allInOneUrl missing with 2 profiles: %v", ovpn["allInOneUrl"])

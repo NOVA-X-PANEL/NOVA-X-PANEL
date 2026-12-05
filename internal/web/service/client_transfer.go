@@ -125,8 +125,11 @@ func (s *ClientService) TransferClientToAdmin(email string, target *model.User) 
 		// OpenVPN accounts created for a subscription-backed client are separate
 		// rows but share its email. Reassign all matching rows in the same
 		// transaction; an email with no linked OpenVPN account is a normal case.
+		// Only INBOUND-scope rows are linked to a subscription-backed client:
+		// a module-scope row that happens to share the email belongs to the
+		// legacy module section and keeps its owner.
 		if err := tx.Model(&model.OpenVPNUser{}).
-			Where("email = ?", record.Email).
+			Where("email = ? AND COALESCE(scope, '') <> ?", record.Email, model.VpnScopeModule).
 			UpdateColumn("owner_admin_id", targetAdminID).Error; err != nil {
 			return err
 		}

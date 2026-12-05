@@ -679,6 +679,17 @@ func FilterClientEmailsForScope(scope ClientAccessScope, emails []string) []stri
 	for _, r := range rows {
 		allowed[r.Email] = struct{}{}
 	}
+	// Module-only identities (VPN module users with no Xray record)
+	// are clients too: an email addressing one passes the filter when
+	// every module row behind it is visible under the scope.
+	for _, email := range emails {
+		if _, ok := allowed[email]; ok {
+			continue
+		}
+		if exists, inScope := ModuleIdentityInScope(scope, email); exists && inScope {
+			allowed[email] = struct{}{}
+		}
+	}
 	out := make([]string, 0, len(allowed))
 	for _, email := range emails {
 		if _, ok := allowed[email]; ok {

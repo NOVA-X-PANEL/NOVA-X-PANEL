@@ -14,8 +14,13 @@ type OpenVPNUser struct {
 	Down          int64  `json:"down" gorm:"default:0"`                                    // cumulative bytes downloaded
 	CombinedBlock bool   `json:"combinedBlock" gorm:"column:combined_block;default:false"` // set by the shared-quota job when the cross-module total for this SubId is exhausted/expired
 	OwnerAdminId  int    `json:"ownerAdminId" gorm:"column:owner_admin_id;default:0;index"`
-	SubId         string `json:"subId" gorm:"column:sub_id;default:'';index"`
-	Email         string `json:"email" gorm:"column:email;default:'';index"`
+	// Scope is the owning panel surface: VpnScopeModule for users created
+	// and managed by the legacy OpenVPN module section, VpnScopeInbound
+	// for users owned by the unified Inbounds/Clients surfaces. The two
+	// surfaces never read, count or mutate each other's users.
+	Scope string `json:"scope" gorm:"default:'';index"`
+	SubId string `json:"subId" gorm:"column:sub_id;default:'';index"`
+	Email string `json:"email" gorm:"column:email;default:'';index"`
 	// InboundIds is a JSON list of VpnInbound ids (kind=openvpn) this
 	// account is entitled to. Empty means "default inbound only" — the
 	// entitlement every pre-multi-inbound row had.
@@ -26,4 +31,11 @@ type OpenVPNUser struct {
 	StaticIp  string `json:"staticIp" gorm:"column:static_ip;default:''"`
 	CreatedAt int64  `json:"createdAt" gorm:"autoCreateTime"`
 	UpdatedAt int64  `json:"updatedAt" gorm:"autoUpdateTime"`
+}
+
+// EffectiveScope resolves the user's owning surface ("" — a row written
+// before the split — belongs to the inbound side, matching the scope
+// migration's backfill).
+func (u *OpenVPNUser) EffectiveScope() string {
+	return EffectiveVpnScope(u.Scope)
 }

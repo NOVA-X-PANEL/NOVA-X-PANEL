@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -75,37 +76,92 @@ type VPNConnectedClient struct {
 type OpenConnectConnectedClient = VPNConnectedClient
 type L2TPConnectedClient = VPNConnectedClient
 
+// systemd-run probing.
+//
+// The privileged helpers prefer systemd-run (it escapes the panel's
+// own systemd sandbox), falling back to a direct exec when it fails.
+// The historical implementation ran the systemd-run attempt under the
+// CALLER's whole context: on a host whose dbus is degraded, systemd-run
+// hangs until that context expires — and because the attempt consumed
+// the entire budget, the direct fallback then started with an already
+// expired context and failed instantly with "context deadline
+// exceeded". Every privileged call on such a host therefore burned
+// its full timeout (20–60 s) and still failed.
+//
+// Now the systemd-run attempt gets its own short probe budget, the
+// direct fallback runs under the caller's (still live) context, and a
+// failed attempt marks systemd-run unusable for a cooldown so a burst
+// of privileged calls pays the probe cost at most once per cooldown
+// window. On a healthy host systemd-run answers in milliseconds and
+// nothing changes.
+const (
+	systemdRunProbeTimeout = 8 * time.Second
+	systemdRunRetryDelay   = 2 * time.Minute
+)
+
+var systemdRunLastFailure atomic.Int64 // unixnano; 0 = usable
+
+func systemdRunUsable() bool {
+	last := systemdRunLastFailure.Load()
+	return last == 0 || time.Since(time.Unix(0, last)) >= systemdRunRetryDelay
+}
+
+func noteSystemdRunResult(ok bool) {
+	if ok {
+		systemdRunLastFailure.Store(0)
+	} else {
+		systemdRunLastFailure.Store(time.Now().UnixNano())
+	}
+}
+
+func runPrivilegedCmd(ctx context.Context, bin string, args []string, stdin string, env map[string]string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	if env != nil {
+		cmd.Env = os.Environ()
+		for k, v := range env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	return cmd.CombinedOutput()
+}
+
+// execPrivilegedWithFallback is the shared engine behind the module
+// privileged helpers: try systemd-run under a short probe context,
+// then fall back to a direct exec under the caller's context.
+func execPrivilegedWithFallback(ctx context.Context, stdin string, env map[string]string, name string, args []string) ([]byte, error) {
+	if systemdRun, err := exec.LookPath("systemd-run"); err == nil && systemdRunUsable() {
+		sdArgs := []string{"--quiet", "--pipe", "--wait"}
+		for k, v := range env {
+			sdArgs = append(sdArgs, "--setenv="+k+"="+v)
+		}
+		sdArgs = append(sdArgs, name)
+		sdArgs = append(sdArgs, args...)
+		probeCtx, cancel := context.WithTimeout(ctx, systemdRunProbeTimeout)
+		out, err := runPrivilegedCmd(probeCtx, systemdRun, sdArgs, stdin, nil)
+		cancel()
+		if err == nil {
+			noteSystemdRunResult(true)
+			return out, nil
+		}
+		noteSystemdRunResult(false)
+	}
+	return runPrivilegedCmd(ctx, name, args, stdin, env)
+}
+
 // execModulePrivileged runs a command through systemd-run when available
 // (same escalation path OpenVPNService.execPrivileged uses), falling back to
 // a direct exec.
 func execModulePrivileged(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-		sdArgs := append([]string{"--quiet", "--pipe", "--wait", name}, args...)
-		cmd := exec.CommandContext(ctx, systemdRun, sdArgs...)
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return out, nil
-		}
-	}
-	cmd := exec.CommandContext(ctx, name, args...)
-	return cmd.CombinedOutput()
+	return execPrivilegedWithFallback(ctx, "", nil, name, args)
 }
 
 // execModulePrivilegedStdin is execModulePrivileged with stdin attached
 // (ocpasswd reads the new password from stdin when there is no TTY).
 func execModulePrivilegedStdin(ctx context.Context, stdin string, name string, args ...string) ([]byte, error) {
-	run := func(bin string, binArgs []string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, bin, binArgs...)
-		cmd.Stdin = strings.NewReader(stdin)
-		return cmd.CombinedOutput()
-	}
-	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-		sdArgs := append([]string{"--quiet", "--pipe", "--wait", name}, args...)
-		if out, err := run(systemdRun, sdArgs); err == nil {
-			return out, nil
-		}
-	}
-	return run(name, args)
+	return execPrivilegedWithFallback(ctx, stdin, nil, name, args)
 }
 
 // execModulePrivilegedEnv is execModulePrivileged with extra environment
@@ -113,25 +169,7 @@ func execModulePrivilegedStdin(ctx context.Context, stdin string, name string, a
 // With systemd-run the variables are passed via --setenv so they survive
 // the escalation boundary.
 func execModulePrivilegedEnv(ctx context.Context, env map[string]string, name string, args ...string) ([]byte, error) {
-	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-		sdArgs := []string{"--quiet", "--pipe", "--wait"}
-		for k, v := range env {
-			sdArgs = append(sdArgs, "--setenv="+k+"="+v)
-		}
-		sdArgs = append(sdArgs, name)
-		sdArgs = append(sdArgs, args...)
-		cmd := exec.CommandContext(ctx, systemdRun, sdArgs...)
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return out, nil
-		}
-	}
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = os.Environ()
-	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	return cmd.CombinedOutput()
+	return execPrivilegedWithFallback(ctx, "", env, name, args)
 }
 
 // execModuleBash runs a shell script with the same escalation policy as
@@ -143,26 +181,10 @@ func execModuleBash(ctx context.Context, script string) ([]byte, error) {
 		if _, err := tmpFile.WriteString(script); err == nil {
 			_ = tmpFile.Close()
 			_ = os.Chmod(tmpFile.Name(), 0755)
-			if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-				cmd := exec.CommandContext(ctx, systemdRun, "--quiet", "--pipe", "--wait", "bash", tmpFile.Name())
-				out, err := cmd.CombinedOutput()
-				if err == nil {
-					return out, nil
-				}
-			}
-			cmd := exec.CommandContext(ctx, "bash", tmpFile.Name())
-			return cmd.CombinedOutput()
+			return execPrivilegedWithFallback(ctx, "", nil, "bash", []string{tmpFile.Name()})
 		}
 	}
-	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-		cmd := exec.CommandContext(ctx, systemdRun, "--quiet", "--pipe", "--wait", "bash", "-c", script)
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return out, nil
-		}
-	}
-	cmd := exec.CommandContext(ctx, "bash", "-c", script)
-	return cmd.CombinedOutput()
+	return execPrivilegedWithFallback(ctx, "", nil, "bash", []string{"-c", script})
 }
 
 // writeModuleConfigFile persists a daemon config file (secrets, hooks,

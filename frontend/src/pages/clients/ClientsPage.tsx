@@ -787,6 +787,7 @@ export default function ClientsPage() {
         onOk: async () => {
           const msg = await remove(row.email);
           if (msg?.success) messageApi.success(t('pages.clients.toasts.deleted'));
+          else messageApi.error(msg?.msg || t('somethingWentWrong'));
         },
       });
     },
@@ -836,6 +837,7 @@ export default function ClientsPage() {
         onOk: async () => {
           const msg = await resetTraffic(row);
           if (msg?.success) messageApi.success(t('pages.clients.toasts.trafficReset'));
+          else messageApi.error(msg?.msg || t('somethingWentWrong'));
         },
       });
     },
@@ -926,6 +928,7 @@ export default function ClientsPage() {
       onOk: async () => {
         const msg = await resetAllTraffics();
         if (msg?.success) messageApi.success(t('pages.clients.toasts.allTrafficsReset'));
+        else messageApi.error(msg?.msg || t('somethingWentWrong'));
       },
     });
   }
@@ -942,6 +945,8 @@ export default function ClientsPage() {
         if (msg?.success) {
           const deleted = msg.obj?.deleted ?? 0;
           messageApi.success(t('pages.clients.toasts.delDepleted', { count: deleted }));
+        } else {
+          messageApi.error(msg?.msg || t('somethingWentWrong'));
         }
       },
     });
@@ -959,6 +964,8 @@ export default function ClientsPage() {
         if (msg?.success) {
           const deleted = msg.obj?.deleted ?? 0;
           messageApi.success(t('pages.clients.toasts.delOrphans', { count: deleted }));
+        } else {
+          messageApi.error(msg?.msg || t('somethingWentWrong'));
         }
       },
     });
@@ -1015,6 +1022,8 @@ export default function ClientsPage() {
           const affected =
             (msg.obj as { affected?: number } | undefined)?.affected ?? emails.length;
           messageApi.success(t('pages.clients.ungroupSuccessToast', { count: affected }));
+        } else {
+          messageApi.error(msg?.msg || t('somethingWentWrong'));
         }
       },
     });

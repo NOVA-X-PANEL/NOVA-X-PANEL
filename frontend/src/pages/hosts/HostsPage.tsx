@@ -109,6 +109,7 @@ export default function HostsPage() {
         onOk: async () => {
           const msg = await remove(host.groupId);
           if (msg?.success) messageApi.success(t('pages.hosts.toasts.delete'));
+          else messageApi.error(msg?.msg || t('somethingWentWrong'));
         },
       });
     },
@@ -117,9 +118,14 @@ export default function HostsPage() {
 
   const onToggleEnable = useCallback(
     async (host: HostRecord, next: boolean) => {
-      await setEnable(host.groupId, next);
+      try {
+        const msg = await setEnable(host.groupId, next);
+        if (msg && !msg.success) messageApi.error(msg.msg || t('somethingWentWrong'));
+      } catch {
+        messageApi.error(t('somethingWentWrong'));
+      }
     },
-    [setEnable],
+    [setEnable, messageApi, t],
   );
 
   const onMove = useCallback(
@@ -140,8 +146,9 @@ export default function HostsPage() {
       if (selectedGroupIds.length === 0) return;
       const msg = await bulkSetEnable(selectedGroupIds, enable);
       if (msg?.success) setSelectedGroupIds([]);
+      else messageApi.error(msg?.msg || t('somethingWentWrong'));
     },
-    [selectedGroupIds, bulkSetEnable],
+    [selectedGroupIds, bulkSetEnable, messageApi, t],
   );
 
   const onBulkDelete = useCallback(() => {
@@ -156,6 +163,8 @@ export default function HostsPage() {
         if (msg?.success) {
           messageApi.success(t('pages.hosts.toasts.delete'));
           setSelectedGroupIds([]);
+        } else {
+          messageApi.error(msg?.msg || t('somethingWentWrong'));
         }
       },
     });

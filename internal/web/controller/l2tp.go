@@ -370,11 +370,13 @@ func (f *l2tpInboundForm) toModel() *model.VpnInbound {
 	return ib
 }
 
-// resyncAfterInboundChange re-renders the shared strongSwan stack after a
-// registry change (best effort when the module is not installed yet: the
-// config files are still written for the next install/start).
-func (a *L2TPController) resyncAfterInboundChange() error {
-	return a.l2tpService.ResyncDaemon()
+// resyncAfterInboundChange queues a re-render of the shared strongSwan
+// stack after a registry change. The re-render used to run inline and
+// could hang the request on a degraded host even though the registry
+// change had already committed; it now goes through the durable sync
+// queue and converges in the background.
+func (a *L2TPController) resyncAfterInboundChange(kind string, inboundId int) error {
+	return service.EnqueueVpnDaemonResync(kind, inboundId)
 }
 
 func (a *L2TPController) addInbound(c *gin.Context) {
@@ -390,7 +392,7 @@ func (a *L2TPController) addInbound(c *gin.Context) {
 		jsonMsg(c, "", err)
 		return
 	}
-	err := a.resyncAfterInboundChange()
+	err := a.resyncAfterInboundChange(ib.Kind, ib.Id)
 	jsonMsg(c, fmt.Sprintf("Inbound '%s' created successfully", ib.Name), err)
 }
 
@@ -407,7 +409,7 @@ func (a *L2TPController) updateInbound(c *gin.Context) {
 		jsonMsg(c, "", err)
 		return
 	}
-	err := a.resyncAfterInboundChange()
+	err := a.resyncAfterInboundChange(ib.Kind, ib.Id)
 	jsonMsg(c, "Inbound updated successfully", err)
 }
 
@@ -427,7 +429,7 @@ func (a *L2TPController) delInbound(c *gin.Context) {
 		jsonMsg(c, "", err)
 		return
 	}
-	err := a.resyncAfterInboundChange()
+	err := a.resyncAfterInboundChange(model.VpnInboundKindL2TP, id)
 	jsonMsg(c, "Inbound deleted successfully", err)
 }
 
@@ -497,7 +499,7 @@ func (a *L2TPController) cloneInbound(c *gin.Context) {
 		jsonMsg(c, "Failed to clone inbound", err)
 		return
 	}
-	err = a.resyncAfterInboundChange()
+	err = a.resyncAfterInboundChange(clone.Kind, clone.Id)
 	jsonMsgObj(c, fmt.Sprintf("Inbound '%s' cloned successfully", clone.Name), clone, err)
 }
 

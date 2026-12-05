@@ -572,7 +572,11 @@ func (a *OpenVPNController) addInbound(c *gin.Context) {
 		jsonMsg(c, "Failed to create inbound", err)
 		return
 	}
-	err := a.openvpnService.SyncOpenVPNInbound(ib)
+	// The registry row is committed; the daemon materialisation runs
+	// asynchronously through the durable sync queue (a degraded
+	// systemd used to hang this request for minutes and then report
+	// failure for a create that had already landed).
+	err := service.EnqueueVpnInboundSync(ib)
 	jsonMsg(c, fmt.Sprintf("Inbound '%s' created successfully", ib.Name), err)
 }
 
@@ -593,7 +597,7 @@ func (a *OpenVPNController) updateInbound(c *gin.Context) {
 	}
 	ib, err := svc.GetInbound(form.Id)
 	if err == nil {
-		err = a.openvpnService.SyncOpenVPNInbound(ib)
+		err = service.EnqueueVpnInboundSync(ib)
 	}
 	jsonMsg(c, "Inbound updated successfully", err)
 }
@@ -620,7 +624,10 @@ func (a *OpenVPNController) delInbound(c *gin.Context) {
 		jsonMsg(c, "Failed to delete inbound", err)
 		return
 	}
-	err = a.openvpnService.RemoveOpenVPNInbound(ib)
+	// Daemon teardown is queued durably (the row snapshot travels with
+	// the task); the registry delete above is the committed state the
+	// UI must reflect immediately.
+	err = service.EnqueueVpnInboundRemove(ib, false)
 	jsonMsg(c, fmt.Sprintf("Inbound '%s' deleted", ib.Name), err)
 }
 
@@ -660,7 +667,7 @@ func (a *OpenVPNController) cloneInbound(c *gin.Context) {
 		jsonMsg(c, "Failed to clone inbound", err)
 		return
 	}
-	err = a.openvpnService.SyncOpenVPNInbound(clone)
+	err = service.EnqueueVpnInboundSync(clone)
 	jsonMsgObj(c, fmt.Sprintf("Inbound '%s' cloned successfully", clone.Name), clone, err)
 }
 

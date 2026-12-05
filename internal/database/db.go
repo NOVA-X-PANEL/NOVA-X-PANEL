@@ -99,6 +99,7 @@ func allModels() []any {
 		&model.L2TPSession{},
 		&model.VpnInbound{},
 		&model.VpnInboundTrafficBaseline{},
+		&model.VpnSyncTask{},
 	}
 }
 

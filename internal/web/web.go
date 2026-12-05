@@ -468,6 +468,12 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob(cadenceOpenVPN, ovpnJob)
 	go ovpnJob.Run()
 
+	// Durable VPN daemon-sync queue: drains tasks recorded before this
+	// start (e.g. an inbound create whose panel restarted before its
+	// daemon materialised) and keeps retrying failed syncs in the
+	// background. The write endpoints only enqueue + kick.
+	service.StartVpnSyncWorker()
+
 	// OpenConnect (ocserv) accounting + enforcement
 	ocJob := job.NewOpenConnectJob()
 	_, _ = s.cron.AddJob(cadenceOpenConnect, ocJob)

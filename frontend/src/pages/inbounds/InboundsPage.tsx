@@ -690,7 +690,12 @@ export default function InboundsPage() {
         cancelText: t('cancel'),
         onOk: async () => {
           const msg = await HttpUtil.post(`/panel/api/inbounds/del/${dbInbound.id}`);
-          if (msg?.success) await refresh();
+          if (msg?.success) {
+            messageApi.success(t('pages.inbounds.unified.msgDeleted'));
+            await refresh();
+          } else {
+            messageApi.error(msg?.msg || t('pages.inbounds.unified.msgFailed'));
+          }
         },
       });
     },

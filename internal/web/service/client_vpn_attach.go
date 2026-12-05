@@ -497,6 +497,53 @@ func (s *UnifiedClientService) SyncClientVpnAttachments(subId, email string, sel
 
 // --- delete cascade ---------------------------------------------------------
 
+// moduleRowsForDelete finds EVERY module row belonging to one client
+// identity, for the delete cascade. It deliberately differs from
+// moduleRowsForIdentity (the attach / hydrate / display resolver) in
+// two ways:
+//
+//   - It returns all matching rows per kind, not just the first: an
+//     identity can own several rows of one kind under different names
+//     (matched via different keys), and every one must go.
+//   - It includes module-scope OpenVPN rows. The display surfaces
+//     keep the two OpenVPN scopes strictly separate, but a delete is
+//     about the identity, not the surface: the unified-create name
+//     check counts OpenVPN rows across ALL scopes (the name column
+//     is unique table-wide), so a module-scope row left behind by a
+//     Clients-page delete permanently blocks re-creating that name
+//     ("client 'ksmrx' already exists in OpenVPN") and keeps a ghost
+//     account alive on the module surface.
+//
+// The matching keys are the identity rule's: sub_id equals the
+// identity's SubId, or name/email equals the SubId, the client's
+// email, or the derived module name.
+func moduleRowsForDelete(subId, email string) (ovpn []model.OpenVPNUser, oc []model.OpenConnectUser, l2tp []model.L2TPUser) {
+	db := database.GetDB()
+	if db == nil || subId == "" {
+		return nil, nil, nil
+	}
+	name := ModuleClientName(email, subId)
+	find := func(m any, dest any) {
+		_ = db.Model(m).
+			Where("sub_id = ?", subId).
+			Or("name IN ?", []string{subId, email, name}).
+			Or("email IN ?", []string{subId, email}).
+			Find(dest).Error
+	}
+	find(&model.OpenVPNUser{}, &ovpn)
+	find(&model.OpenConnectUser{}, &oc)
+	find(&model.L2TPUser{}, &l2tp)
+	return ovpn, oc, l2tp
+}
+
+// isModuleClientNotFound reports whether a module delete path failed
+// only because the row was already gone. Deletes are idempotent: a
+// row removed by an earlier partial cascade (or by the module's own
+// page) must not fail a retry of the whole delete.
+func isModuleClientNotFound(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not found")
+}
+
 // DeleteClientVpnAttachments removes every VPN module row belonging to
 // one client identity, through the module services' own delete paths
 // (so daemon-side state — OpenVPN cert/CCD, ocpasswd entries, the
@@ -507,11 +554,14 @@ func (s *UnifiedClientService) SyncClientVpnAttachments(subId, email string, sel
 // back into a subscription if the identity (subId / email) were ever
 // reused.
 //
-// Rows are resolved with the same identity rule as the attach /
-// hydrate code (moduleRowsForIdentity). A client with no module rows
-// is a no-op. Failures are collected per module and returned joined,
-// naming the module that failed; the other modules' rows are still
-// removed.
+// Rows are resolved with moduleRowsForDelete: every kind, every
+// OpenVPN scope. A client with no module rows is a no-op. A module
+// delete that reports the row already gone counts as success (the
+// cascade is idempotent, so a retry after a partial failure converges
+// instead of failing forever on the first module that already
+// deleted its row). Other failures are collected per module and
+// returned joined, naming the module that failed; the other modules'
+// rows are still removed.
 func (s *UnifiedClientService) DeleteClientVpnAttachments(subId, email string) error {
 	if subId == "" {
 		// Records always carry a SubId in practice, but a legacy record
@@ -523,21 +573,21 @@ func (s *UnifiedClientService) DeleteClientVpnAttachments(subId, email string) e
 	if subId == "" {
 		return nil
 	}
-	ovpnRow, ocRow, l2tpRow := moduleRowsForIdentity(subId, email)
+	ovpnRows, ocRows, l2tpRows := moduleRowsForDelete(subId, email)
 
 	var errs []error
-	if ovpnRow != nil {
-		if err := s.ops.deleteOpenVPN(ovpnRow.Name); err != nil {
+	for i := range ovpnRows {
+		if err := s.ops.deleteOpenVPN(ovpnRows[i].Name); err != nil && !isModuleClientNotFound(err) {
 			errs = append(errs, fmt.Errorf("OpenVPN: %w", err))
 		}
 	}
-	if ocRow != nil {
-		if err := s.ops.deleteOpenConnect(ocRow.Name); err != nil {
+	for i := range ocRows {
+		if err := s.ops.deleteOpenConnect(ocRows[i].Name); err != nil && !isModuleClientNotFound(err) {
 			errs = append(errs, fmt.Errorf("OpenConnect: %w", err))
 		}
 	}
-	if l2tpRow != nil {
-		if err := s.ops.deleteIPSec(l2tpRow.Name); err != nil {
+	for i := range l2tpRows {
+		if err := s.ops.deleteIPSec(l2tpRows[i].Name); err != nil && !isModuleClientNotFound(err) {
 			errs = append(errs, fmt.Errorf("L2TP/IPsec: %w", err))
 		}
 	}

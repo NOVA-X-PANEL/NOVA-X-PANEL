@@ -382,12 +382,42 @@ func (s *UnifiedClientService) SetModuleIdentityEnable(key string, enable bool) 
 
 // DeleteModuleIdentity removes every module row of an identity through
 // the cascade path. It reports whether any row existed.
+//
+// Existence is checked with the DELETE resolver (moduleRowsForDelete),
+// not the display resolver: an identity whose only remnant is a
+// module-scope OpenVPN row — e.g. an orphan re-adopted from a leftover
+// certificate, with an empty entitlement that never folds into the
+// Clients list — is invisible to resolveModuleIdentity, and the old
+// code answered "client not found" for it, leaving the row (and its
+// table-wide unique name) in place forever.
 func (s *UnifiedClientService) DeleteModuleIdentity(key string) (bool, error) {
-	rows := resolveModuleIdentity(key)
-	if len(rows) == 0 {
+	ovpnRows, ocRows, l2tpRows := moduleRowsForDelete(key, key)
+	if len(ovpnRows)+len(ocRows)+len(l2tpRows) == 0 {
 		return false, nil
 	}
-	subId := moduleIdentity{Users: rows}.SubId()
+	subId := ""
+	for i := range ovpnRows {
+		if ovpnRows[i].SubId != "" {
+			subId = ovpnRows[i].SubId
+			break
+		}
+	}
+	if subId == "" {
+		for i := range ocRows {
+			if ocRows[i].SubId != "" {
+				subId = ocRows[i].SubId
+				break
+			}
+		}
+	}
+	if subId == "" {
+		for i := range l2tpRows {
+			if l2tpRows[i].SubId != "" {
+				subId = l2tpRows[i].SubId
+				break
+			}
+		}
+	}
 	if err := s.DeleteClientVpnAttachments(subId, key); err != nil {
 		return true, err
 	}

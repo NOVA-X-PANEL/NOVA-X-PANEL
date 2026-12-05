@@ -410,8 +410,14 @@ export function useClients(options: UseClientsOptions = {}) {
         : `/panel/api/clients/del/${encodeURIComponent(email)}`;
       return HttpUtil.post(url);
     },
-    onSuccess: (msg) => {
-      if (msg?.success) invalidateAll();
+    // Deletes invalidate on SETTLE, not only on success: a delete can
+    // commit server-side while its response still reports a partial
+    // failure (e.g. a downstream cleanup step), and gating the refetch
+    // on msg.success left the already-deleted row on screen until a
+    // manual refresh. Refetching after a genuinely failed delete is
+    // harmless — the row simply comes back from the server.
+    onSettled: () => {
+      invalidateAll();
     },
   });
 
@@ -423,8 +429,11 @@ export function useClients(options: UseClientsOptions = {}) {
       const raw = await HttpUtil.post('/panel/api/clients/bulkDel', payload, JSON_HEADERS);
       return parseMsg(raw, BulkDeleteResultSchema, 'clients/bulkDel');
     },
-    onSuccess: (msg) => {
-      if (msg?.success) invalidateAll();
+    // Same settle-always rule as the single delete above: bulk deletes
+    // report per-item skips inside a success envelope, and a partial
+    // failure must still refresh the list to what the server holds.
+    onSettled: () => {
+      invalidateAll();
     },
   });
 

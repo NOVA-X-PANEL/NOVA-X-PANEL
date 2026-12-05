@@ -240,47 +240,14 @@ func NewOpenVPNService() *OpenVPNService {
 }
 
 func (s *OpenVPNService) execPrivileged(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-		sdArgs := append([]string{"--quiet", "--pipe", "--wait", name}, args...)
-		cmd := exec.CommandContext(ctx, systemdRun, sdArgs...)
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return out, nil
-		}
-	}
-	cmd := exec.CommandContext(ctx, name, args...)
-	return cmd.CombinedOutput()
+	// Shared engine with the other VPN modules (module_common.go): the
+	// systemd-run attempt is probe-bounded so a degraded dbus can no
+	// longer consume the caller's whole context before the fallback.
+	return execModulePrivileged(ctx, name, args...)
 }
 
 func (s *OpenVPNService) execPrivilegedBash(ctx context.Context, script string) ([]byte, error) {
-	tmpFile, err := os.CreateTemp("", "ovpn_script_*.sh")
-	if err == nil {
-		defer os.Remove(tmpFile.Name())
-		if _, err := tmpFile.WriteString(script); err == nil {
-			_ = tmpFile.Close()
-			_ = os.Chmod(tmpFile.Name(), 0755)
-
-			if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-				cmd := exec.CommandContext(ctx, systemdRun, "--quiet", "--pipe", "--wait", "bash", tmpFile.Name())
-				out, err := cmd.CombinedOutput()
-				if err == nil {
-					return out, nil
-				}
-			}
-			cmd := exec.CommandContext(ctx, "bash", tmpFile.Name())
-			return cmd.CombinedOutput()
-		}
-	}
-
-	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-		cmd := exec.CommandContext(ctx, systemdRun, "--quiet", "--pipe", "--wait", "bash", "-c", script)
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return out, nil
-		}
-	}
-	cmd := exec.CommandContext(ctx, "bash", "-c", script)
-	return cmd.CombinedOutput()
+	return execModuleBash(ctx, script)
 }
 
 // FormatBytes formats byte counts into human-readable strings (MB/GB).
@@ -2209,6 +2176,7 @@ func (s *OpenVPNService) DeleteClientBySubOrEmail(subId string, email string) er
 		db.Delete(&user)
 		ccdPath := filepath.Join("/etc/openvpn/ccd", user.Name)
 		_ = os.Remove(ccdPath)
+		removeOpenVPNClientCertFiles(user.Name)
 	}
 	return nil
 }
@@ -2354,6 +2322,24 @@ func (s *OpenVPNService) ResetClientTraffic(name string) error {
 	return nil
 }
 
+// removeOpenVPNClientCertFiles deletes a client's easy-rsa material
+// (issued certificate, private key, request, inline file) directly
+// from the panel process. It is the deletion guarantee behind
+// DeleteClient: the privileged revoke script is best-effort, but the
+// status endpoint's cert adoption (adoptIssuedCertUsers) resurrects a
+// module-scope user row for any issued certificate that still exists
+// on disk, so the files must go even when the shell path cannot run.
+func removeOpenVPNClientCertFiles(name string) {
+	for _, rel := range []string{
+		filepath.Join("pki", "issued", name+".crt"),
+		filepath.Join("pki", "private", name+".key"),
+		filepath.Join("pki", "reqs", name+".req"),
+		filepath.Join("pki", "inline", name+".inline"),
+	} {
+		_ = os.Remove(filepath.Join(defaultEasyRsaDir, rel))
+	}
+}
+
 // DeleteClient revokes and deletes a client certificate and removes it from DB.
 func (s *OpenVPNService) DeleteClient(name string) error {
 	s.lock.Lock()
@@ -2369,6 +2355,14 @@ func (s *OpenVPNService) DeleteClient(name string) error {
 	_ = setClientBlocked(name, false)
 
 	s.revokeClientCert(name)
+	// The revoke above runs through a privileged shell whose result is
+	// best-effort: on a host with a degraded systemd/dbus the script
+	// may never execute at all, and any issued certificate it leaves
+	// behind is re-adopted as a fresh module-scope user row by the
+	// next GetStatus — the deleted client resurrects forever. Removing
+	// the certificate material in-process is what actually guarantees
+	// the deletion sticks.
+	removeOpenVPNClientCertFiles(name)
 
 	db := database.GetDB()
 	_ = db.Where("LOWER(name) = ?", strings.ToLower(name)).Delete(&model.OpenVPNSession{}).Error

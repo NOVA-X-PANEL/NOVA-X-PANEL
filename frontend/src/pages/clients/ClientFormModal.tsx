@@ -761,6 +761,7 @@ export default function ClientFormModal({
         `/panel/api/clients/clearIps/${encodeURIComponent(client.email)}`,
       )) as ApiMsg;
       if (msg?.success) setClientIps([]);
+      else messageApi.error(msg?.msg || t('somethingWentWrong'));
     } finally {
       setIpsClearing(false);
     }
@@ -976,6 +977,7 @@ export default function ClientFormModal({
         );
       }
       if (msg?.success) close();
+      else messageApi.error(msg?.msg || t('somethingWentWrong'));
     } finally {
       setSubmitting(false);
     }

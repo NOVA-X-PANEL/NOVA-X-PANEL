@@ -322,7 +322,9 @@ func (a *OpenConnectController) addInbound(c *gin.Context) {
 		jsonMsg(c, "Failed to create OpenConnect inbound", err)
 		return
 	}
-	err := a.openconnectService.SyncOpenConnectInbound(ib)
+	// Registry committed; daemon materialisation is queued durably
+	// instead of running inline (see the sync-queue design notes).
+	err := service.EnqueueVpnInboundSync(ib)
 	jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' created successfully", ib.Name), err)
 }
 
@@ -354,7 +356,7 @@ func (a *OpenConnectController) updateInbound(c *gin.Context) {
 		jsonMsg(c, "OpenConnect inbound not found", err)
 		return
 	}
-	err = a.openconnectService.SyncOpenConnectInbound(updated)
+	err = service.EnqueueVpnInboundSync(updated)
 	jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' updated successfully", updated.Name), err)
 }
 
@@ -374,30 +376,20 @@ func (a *OpenConnectController) delInbound(c *gin.Context) {
 	wasDefault := ib.IsDefault
 	// Registry first: DeleteInbound promotes the oldest successor when
 	// the row was the kind's default, and deletes a sole default too —
-	// either way the runtime handling below runs against the final
-	// registry state. (Previously the teardown ran first, so a refused
-	// registry delete could still leave a torn-down runtime behind.)
+	// either way the runtime handling runs against the final registry
+	// state. (Previously the teardown ran first, so a refused registry
+	// delete could still leave a torn-down runtime behind.)
 	if err := svc.DeleteInbound(form.Id); err != nil {
 		jsonMsg(c, "Failed to delete OpenConnect inbound", err)
 		return
 	}
-	if wasDefault {
-		// The default's runtime is a ROLE — the shared main ocserv
-		// layout — which the promoted successor has just assumed.
-		// Tearing anything down here would kill the successor's
-		// daemon; re-sync the successor into the main layout instead.
-		// With NO successor the kind is gone entirely: stop the shared
-		// daemon so the deleted inbound's profile stops being served.
-		successor, err := svc.DefaultInbound(model.VpnInboundKindOpenConnect)
-		if err == nil && successor != nil {
-			err = a.openconnectService.SyncOpenConnectInbound(successor)
-		} else if err == nil {
-			err = a.openconnectService.TeardownOpenConnectDefault()
-		}
-		jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' deleted", ib.Name), err)
-		return
-	}
-	err = a.openconnectService.RemoveOpenConnectInbound(ib)
+	// The runtime handling is queued durably with the row snapshot and
+	// the wasDefault flag: for a default, the drain syncs the promoted
+	// successor into the shared main ocserv layout (or tears the
+	// shared daemon down when no successor remains); for any other
+	// row it removes that inbound's own runtime. Same semantics as
+	// the old inline path, none of its request latency.
+	err = service.EnqueueVpnInboundRemove(ib, wasDefault)
 	jsonMsg(c, fmt.Sprintf("OpenConnect inbound '%s' deleted", ib.Name), err)
 }
 
@@ -432,6 +424,6 @@ func (a *OpenConnectController) cloneInbound(c *gin.Context) {
 		jsonMsg(c, "Failed to clone inbound", err)
 		return
 	}
-	err = a.openconnectService.SyncOpenConnectInbound(clone)
+	err = service.EnqueueVpnInboundSync(clone)
 	jsonMsgObj(c, fmt.Sprintf("OpenConnect inbound '%s' cloned successfully", clone.Name), clone, err)
 }

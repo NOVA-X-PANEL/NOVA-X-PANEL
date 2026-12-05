@@ -1407,22 +1407,31 @@ func (s *OpenVPNService) issueClientCert(name string) error {
 			return nil
 		}
 	}
+	// The openssl fallback signs with the SHARED PKI's CA — the CA
+	// every issued certificate chains to. The server directory's copies
+	// are only a fallback for deployments whose PKI was never synced;
+	// signing with a server-dir CA the PKI does not hold would produce
+	// certificates no daemon (verifying against the PKI CA) accepts.
 	opensslCmd := fmt.Sprintf(`
-mkdir -p /etc/openvpn/easy-rsa/pki/reqs /etc/openvpn/easy-rsa/pki/issued /etc/openvpn/easy-rsa/pki/private /etc/openvpn/easy-rsa/pki/inline
-[ -f /etc/openvpn/easy-rsa/vars ] || touch /etc/openvpn/easy-rsa/vars
+mkdir -p %[1]s/pki/reqs %[1]s/pki/issued %[1]s/pki/private %[1]s/pki/inline
+[ -f %[1]s/vars ] || touch %[1]s/vars
+CA_CRT=%[1]s/pki/ca.crt
+CA_KEY=%[1]s/pki/private/ca.key
+[ -f "$CA_CRT" ] || CA_CRT=%[2]s/ca.crt
+[ -f "$CA_KEY" ] || CA_KEY=%[2]s/ca.key
 openssl req -new -nodes -newkey rsa:2048 \
-    -keyout /etc/openvpn/easy-rsa/pki/private/%s.key \
-    -out /tmp/%s.csr -subj "/CN=%s" >/dev/null 2>&1
-cat << 'EOF_EXT' > /tmp/%s.ext
+    -keyout %[1]s/pki/private/%[3]s.key \
+    -out /tmp/%[3]s.csr -subj "/CN=%[3]s" >/dev/null 2>&1
+cat << 'EOF_EXT' > /tmp/%[3]s.ext
 basicConstraints = CA:FALSE
 keyUsage = digitalSignature
 extendedKeyUsage = clientAuth
 EOF_EXT
-openssl x509 -req -in /tmp/%s.csr \
-    -CA /etc/openvpn/server/ca.crt -CAkey /etc/openvpn/server/ca.key \
-    -CAcreateserial -out /etc/openvpn/easy-rsa/pki/issued/%s.crt -days 3650 -extfile /tmp/%s.ext >/dev/null 2>&1
-rm -f /tmp/%s.csr /tmp/%s.ext
-`, name, name, name, name, name, name, name, name, name)
+openssl x509 -req -in /tmp/%[3]s.csr \
+    -CA "$CA_CRT" -CAkey "$CA_KEY" \
+    -CAcreateserial -out %[1]s/pki/issued/%[3]s.crt -days 3650 -extfile /tmp/%[3]s.ext >/dev/null 2>&1
+rm -f /tmp/%[3]s.csr /tmp/%[3]s.ext
+`, defaultEasyRsaDir, defaultServerDir, name)
 	if outOss, errOss := s.execPrivilegedBash(ctx, opensslCmd); errOss != nil {
 		return fmt.Errorf("failed to create client: %v (output: %s / openssl: %s)", err, string(out), string(outOss))
 	}
@@ -1445,25 +1454,47 @@ rm -f /tmp/%s.csr /tmp/%s.ext
 
 // openVPNCrlPath is where the CA's current CRL is published for the
 // daemons. It lives next to the CA certificate every server config
-// already references.
-const openVPNCrlPath = "/etc/openvpn/server/crl.pem"
+// already references. A var (with the production default) so tests can
+// publish into a synthetic stack tree.
+var openVPNCrlPath = "/etc/openvpn/server/crl.pem"
+
+// openVPNEasyRSACADBScaffold returns shell lines that create the
+// easy-rsa CA-database files a PKI built OUTSIDE easy-rsa is missing.
+// The panel's own installer (and any hand-assembled PKI) creates the
+// CA with raw openssl: that yields ca.crt/ca.key, index.txt and
+// crlnumber, but NOT index.txt.attr, serial or the certs_by_serial
+// directory — and easy-rsa's verify_ca_init (run by gen-crl, revoke
+// and build-*-full) refuses to operate without all of them, so CRL
+// regeneration failed on exactly the deployments that predate CRL
+// support. The lines are pure scaffolding: existing files are never
+// touched, and the initial serial continues from openssl's ca.srl
+// counter when one exists so the two issuance paths cannot hand out
+// the same serial twice.
+func openVPNEasyRSACADBScaffold() string {
+	return fmt.Sprintf(`[ -f %[1]s/pki/index.txt ] || touch %[1]s/pki/index.txt
+[ -f %[1]s/pki/index.txt.attr ] || printf 'unique_subject = no\n' > %[1]s/pki/index.txt.attr
+[ -f %[1]s/pki/serial ] || cp -f %[1]s/pki/ca.srl %[1]s/pki/serial 2>/dev/null || printf '01\n' > %[1]s/pki/serial
+[ -f %[1]s/pki/crlnumber ] || printf '01\n' > %[1]s/pki/crlnumber
+mkdir -p %[1]s/pki/certs_by_serial`, defaultEasyRsaDir)
+}
 
 // openVPNGenCRLScript builds the shell script that (re)generates the
 // CRL from the easy-rsa index and publishes it at openVPNCrlPath. The
 // scaffolding lines make it work on deployments whose PKI predates CRL
 // support (no index.txt / crlnumber yet, CA material only in the server
-// directory): gen-crl then produces a valid, initially empty CRL.
+// directory): gen-crl then produces a valid, initially empty CRL. A
+// missing crl.pem is the NORMAL starting state, never an input: the
+// script creates it via gen-crl and only then copies it out.
 func openVPNGenCRLScript() string {
 	return fmt.Sprintf(`mkdir -p %[1]s/pki/issued %[1]s/pki/private %[1]s/pki/reqs
 [ -f %[1]s/vars ] || touch %[1]s/vars
 [ -f %[1]s/pki/ca.crt ] || cp -f /etc/openvpn/server/ca.crt %[1]s/pki/ca.crt
 [ -f %[1]s/pki/private/ca.key ] || cp -f /etc/openvpn/server/ca.key %[1]s/pki/private/ca.key
-[ -f %[1]s/pki/index.txt ] || touch %[1]s/pki/index.txt
-[ -f %[1]s/pki/crlnumber ] || printf '01\n' > %[1]s/pki/crlnumber
+%[3]s
 cd %[1]s && ./easyrsa --batch gen-crl
 cp -f %[1]s/pki/crl.pem %[2]s
 chmod 644 %[2]s
-`, defaultEasyRsaDir, openVPNCrlPath)
+`, defaultEasyRsaDir, openVPNCrlPath, openVPNEasyRSACADBScaffold())
 }
 
 // regenerateOpenVPNCRL regenerates and publishes the CRL now. A failure
@@ -1523,7 +1554,12 @@ func ensureOpenVPNCRLDirective(confPath string) error {
 func (s *OpenVPNService) revokeClientCert(name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := fmt.Sprintf("mkdir -p %s/pki/reqs %s/pki/inline && [ -f %s/vars ] || touch %s/vars && cd %s && (./easyrsa --batch revoke %s >/dev/null 2>&1 || true) && rm -f pki/issued/%s.crt pki/private/%s.key pki/reqs/%s.req pki/inline/%s.inline",
+	// The CA-database scaffolding comes first: without index.txt.attr /
+	// serial / certs_by_serial, easy-rsa's revoke dies in verify_ca_init
+	// on a PKI built by the openssl installer path, the index never
+	// records the revocation, and the regenerated CRL would not list
+	// the certificate at all.
+	cmd := openVPNEasyRSACADBScaffold() + "\n" + fmt.Sprintf("mkdir -p %s/pki/reqs %s/pki/inline && [ -f %s/vars ] || touch %s/vars && cd %s && (./easyrsa --batch revoke %s >/dev/null 2>&1 || true) && rm -f pki/issued/%s.crt pki/private/%s.key pki/reqs/%s.req pki/inline/%s.inline",
 		defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, name, name, name, name, name)
 	_, _ = s.execPrivilegedBash(ctx, cmd)
 	if err := s.regenerateOpenVPNCRL(ctx); err != nil {
@@ -1561,8 +1597,8 @@ func (s *OpenVPNService) ReplaceOpenVPNCertificate(name string) (string, error) 
 	_ = s.KillClient(name)
 	s.revokeClientCert(name)
 
-	if err := s.ensureEasyRSALocked(); err != nil {
-		return "", fmt.Errorf("failed to initialize openvpn easy-rsa environment: %w", err)
+	if err := s.requireOpenVPNStackLocked(); err != nil {
+		return "", err
 	}
 	if err := s.issueClientCert(name); err != nil {
 		return "", err

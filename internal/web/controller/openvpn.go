@@ -480,8 +480,14 @@ type openVPNInstallForm struct {
 func (a *OpenVPNController) install(c *gin.Context) {
 	var form openVPNInstallForm
 	_ = c.ShouldBind(&form)
-	err := a.openvpnService.AutoInstallOpenVPN(form.Port, form.Proto)
-	jsonMsg(c, "OpenVPN installed and initialized successfully", err)
+	// The install is long-running (package installation + PKI build):
+	// it is enqueued on the durable VPN sync queue and executed by the
+	// background worker, so this request returns immediately and a
+	// panel restart mid-install resumes it. The page polls the status
+	// endpoint until the stack reports installed. This endpoint is the
+	// ONLY way installation starts — client operations never install.
+	err := service.EnqueueOpenVPNInstall(form.Port, form.Proto)
+	jsonMsg(c, "OpenVPN installation started in the background", err)
 }
 
 func (a *OpenVPNController) log(c *gin.Context) {

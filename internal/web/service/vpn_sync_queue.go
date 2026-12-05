@@ -36,6 +36,10 @@ import (
 type vpnSyncPayload struct {
 	Inbound    *model.VpnInbound `json:"inbound,omitempty"`
 	WasDefault bool              `json:"wasDefault,omitempty"`
+	// Install requests (VpnSyncActionInstall): the endpoint's
+	// requested daemon port/proto for the explicit stack install.
+	InstallPort  int    `json:"installPort,omitempty"`
+	InstallProto string `json:"installProto,omitempty"`
 }
 
 // EnqueueVpnInboundSync records a "materialise this inbound's current
@@ -74,6 +78,22 @@ func EnqueueVpnInboundRemove(ib *model.VpnInbound, wasDefault bool) error {
 // whole registry rather than a per-inbound materialisation.
 func EnqueueVpnDaemonResync(kind string, inboundId int) error {
 	return enqueueVpnSyncTask(kind, inboundId, model.VpnSyncActionSync, "")
+}
+
+// EnqueueOpenVPNInstall records the explicit, admin-triggered OpenVPN
+// stack installation as a durable queue task (inbound id 0 — the stack
+// is global, not an inbound). Installation is the ONE provisioning
+// operation that may install packages and build the CA, and it is
+// only ever started from the OpenVPN page's install endpoint; running
+// it through the queue keeps a minutes-long apt-get/PKI build out of
+// the HTTP request while the durability contract (survives restarts,
+// retried until it succeeds) still applies.
+func EnqueueOpenVPNInstall(port int, proto string) error {
+	payload, err := json.Marshal(vpnSyncPayload{InstallPort: port, InstallProto: proto})
+	if err != nil {
+		return err
+	}
+	return enqueueVpnSyncTask(model.VpnInboundKindOpenVPN, 0, model.VpnSyncActionInstall, string(payload))
 }
 
 func enqueueVpnSyncTask(kind string, inboundId int, action string, payload string) error {
@@ -188,6 +208,13 @@ func defaultExecuteVpnSyncTask(task *model.VpnSyncTask) error {
 	switch task.Kind {
 	case model.VpnInboundKindOpenVPN:
 		svc := NewOpenVPNService()
+		if task.Action == model.VpnSyncActionInstall {
+			// The explicit stack installation: the only task that
+			// installs packages / builds the shared CA. Started by
+			// the install endpoint, executed here so the request
+			// never waits on it.
+			return svc.AutoInstallOpenVPN(payload.InstallPort, payload.InstallProto)
+		}
 		if task.Action == model.VpnSyncActionRemove {
 			if payload.Inbound == nil {
 				return errors.New("remove task carries no inbound snapshot")

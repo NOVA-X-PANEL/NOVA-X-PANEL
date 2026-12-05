@@ -347,11 +347,11 @@ func TestOpenVPNAddClientWithSubIgnoresModuleRows(t *testing.T) {
 		t.Fatalf("create module row: %v", err)
 	}
 	// Make the create tail fail fast and deterministically: with no
-	// easy-rsa present, AddClientWithSub falls into the auto-install
-	// guard, which refuses because an enabled Xray inbound already
-	// holds the OpenVPN port. What matters is that the module row was
-	// NOT treated as the existing user along the way (a refresh would
-	// have succeeded and rewritten it).
+	// usable easy-rsa PKI present, AddClientWithSub stops at the
+	// stack-readiness gate (errOpenVPNStackNotInstalled — client
+	// operations never install implicitly). What matters is that the
+	// module row was NOT treated as the existing user along the way (a
+	// refresh would have succeeded and rewritten it).
 	if err := db.Create(&model.Setting{Key: "openvpn_server_port", Value: "1194"}).Error; err != nil {
 		t.Fatalf("seed setting: %v", err)
 	}

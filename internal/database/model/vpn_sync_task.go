@@ -33,4 +33,11 @@ type VpnSyncTask struct {
 const (
 	VpnSyncActionSync   = "sync"
 	VpnSyncActionRemove = "remove"
+	// VpnSyncActionInstall is the explicit, admin-triggered OpenVPN
+	// stack installation (Kind "openvpn", InboundId 0, Payload carries
+	// the requested port/proto). It rides the same durable queue so
+	// the one long-running provisioning operation never blocks an HTTP
+	// request: the install endpoint enqueues and responds, the worker
+	// runs the installer, and a panel restart mid-install resumes it.
+	VpnSyncActionInstall = "install"
 )

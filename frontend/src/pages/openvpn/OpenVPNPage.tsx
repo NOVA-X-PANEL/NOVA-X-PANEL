@@ -321,15 +321,42 @@ export default function OpenVPNPage() {
         port: finalPort,
         proto: 'tcp',
       });
-      if (res && res.success) {
+      if (!res || !res.success) {
+        messageApi.error({
+          content: res?.msg || 'خطا در نصب OpenVPN',
+          key: 'ovpn-install',
+        });
+        return;
+      }
+      // The endpoint only ENQUEUES the installation on the panel's
+      // durable background queue (package installation + PKI build can
+      // take minutes and must not block a request). Poll the status
+      // endpoint until the stack reports installed; the install keeps
+      // running server-side even if this page is closed.
+      const deadline = Date.now() + 5 * 60 * 1000;
+      let installedNow = false;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 3000));
+        try {
+          const st = await HttpUtil.get<OpenVPNStatus>('/panel/api/openvpn/status');
+          if (st && st.obj && st.obj.installed) {
+            installedNow = true;
+            break;
+          }
+        } catch {
+          // A transient status failure must not abandon the wait:
+          // the installation itself is still running in the panel.
+        }
+      }
+      if (installedNow) {
         messageApi.success({
           content: 'هسته و مخزن گواهی‌های OpenVPN با موفقیت نصب و فعال شد',
           key: 'ovpn-install',
         });
         fetchStatus();
       } else {
-        messageApi.error({
-          content: res?.msg || 'خطا در نصب OpenVPN',
+        messageApi.warning({
+          content: 'نصب OpenVPN در پس‌زمینه سرور ادامه دارد؛ چند لحظه دیگر وضعیت را تازه کنید',
           key: 'ovpn-install',
         });
       }

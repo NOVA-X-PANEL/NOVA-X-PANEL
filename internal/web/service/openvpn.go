@@ -29,12 +29,18 @@ import (
 )
 
 const (
+	defaultCcdDir   = "/etc/openvpn/ccd"
+	openvpnUnitName = "openvpn-server@server.service"
+	mgmtAddress     = "127.0.0.1:7505"
+)
+
+// The OpenVPN filesystem layout. These are vars (not consts) so tests
+// can point the service at a synthetic stack tree; production always
+// uses the defaults below.
+var (
 	defaultEasyRsaDir = "/etc/openvpn/easy-rsa"
 	defaultServerDir  = "/etc/openvpn/server"
 	defaultServerConf = "/etc/openvpn/server/server.conf"
-	defaultCcdDir     = "/etc/openvpn/ccd"
-	openvpnUnitName   = "openvpn-server@server.service"
-	mgmtAddress       = "127.0.0.1:7505"
 )
 
 var (
@@ -1930,8 +1936,8 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		return fmt.Errorf("client '%s' already exists in database", name)
 	}
 
-	if err := s.ensureEasyRSALocked(); err != nil {
-		return fmt.Errorf("failed to initialize openvpn easy-rsa environment: %w", err)
+	if err := s.requireOpenVPNStackLocked(); err != nil {
+		return err
 	}
 
 	crtFile := filepath.Join(defaultEasyRsaDir, "pki", "issued", name+".crt")
@@ -2090,35 +2096,14 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 		name = SanitizeOpenVPNClientName(prefix+"_"+suffix, subId)
 	}
 
-	if err := s.ensureEasyRSALocked(); err != nil {
-		return fmt.Errorf("failed to initialize openvpn easy-rsa environment: %w", err)
+	if err := s.requireOpenVPNStackLocked(); err != nil {
+		return err
 	}
 
 	crtFile := filepath.Join(defaultEasyRsaDir, "pki", "issued", name+".crt")
 	if _, err := os.Stat(crtFile); err != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-
-		cmd := fmt.Sprintf("cd %s && ./easyrsa --batch build-client-full %s nopass", defaultEasyRsaDir, name)
-		_, err := s.execPrivilegedBash(ctx, cmd)
-		if err != nil || func() bool { _, e := os.Stat(crtFile); return e != nil }() {
-			opensslCmd := fmt.Sprintf(`
-mkdir -p /etc/openvpn/easy-rsa/pki/reqs /etc/openvpn/easy-rsa/pki/issued /etc/openvpn/easy-rsa/pki/private /etc/openvpn/easy-rsa/pki/inline
-[ -f /etc/openvpn/easy-rsa/vars ] || touch /etc/openvpn/easy-rsa/vars
-openssl req -new -nodes -newkey rsa:2048 \
-    -keyout /etc/openvpn/easy-rsa/pki/private/%s.key \
-    -out /tmp/%s.csr -subj "/CN=%s" >/dev/null 2>&1
-cat << 'EOF_EXT' > /tmp/%s.ext
-basicConstraints = CA:FALSE
-keyUsage = digitalSignature
-extendedKeyUsage = clientAuth
-EOF_EXT
-openssl x509 -req -in /tmp/%s.csr \
-    -CA /etc/openvpn/easy-rsa/pki/ca.crt -CAkey /etc/openvpn/easy-rsa/pki/private/ca.key \
-    -CAcreateserial -out /etc/openvpn/easy-rsa/pki/issued/%s.crt -days 3650 -extfile /tmp/%s.ext >/dev/null 2>&1
-rm -f /tmp/%s.csr /tmp/%s.ext
-`, name, name, name, name, name, name, name, name, name)
-			_, _ = s.execPrivilegedBash(ctx, opensslCmd)
+		if err := s.issueClientCert(name); err != nil {
+			return err
 		}
 	}
 
@@ -2541,7 +2526,7 @@ func (s *OpenVPNService) RestartService() error {
 	defer s.lock.Unlock()
 
 	// Ensure the shared PKI exists BEFORE attempting restart.
-	if err := s.ensureEasyRSALocked(); err != nil {
+	if err := s.requireOpenVPNStackLocked(); err != nil {
 		return fmt.Errorf("failed to prepare OpenVPN configuration: %w", err)
 	}
 	if _, err := s.ensureModuleDefaultInbound(); err != nil {
@@ -2616,30 +2601,64 @@ func (s *OpenVPNService) SaveSettings(remoteHost string, remotePort int, serverP
 	return nil
 }
 
-func (s *OpenVPNService) ensureEasyRSALocked() error {
-	serverConf := defaultServerConf
-	caCrt := filepath.Join(defaultServerDir, "ca.crt")
-	serverCrt := filepath.Join(defaultServerDir, "server.crt")
-	serverKey := filepath.Join(defaultServerDir, "server.key")
+// errOpenVPNStackNotInstalled is the ONE failure every OpenVPN client
+// operation returns when the shared stack is absent. Installing or
+// rebuilding the stack is an explicit, admin-triggered action (the
+// OpenVPN page's install flow, queued via EnqueueOpenVPNInstall); a
+// client add/update, a daemon restart or a profile render must never
+// install packages or rebuild the CA as a side effect — on a host
+// whose package/system layer is slow that turned a one-second client
+// create into a minutes-long inline apt-get that then failed the whole
+// attach, and a completed run would have rebuilt the shared CA and
+// invalidated every existing client.
+var errOpenVPNStackNotInstalled = errors.New("OpenVPN stack is not installed: the shared easy-rsa PKI was not found (missing " +
+	"/etc/openvpn/easy-rsa/pki/ca.crt or /etc/openvpn/easy-rsa/pki/private/ca.key). " +
+	"Install OpenVPN from the panel's OpenVPN page first; client operations never install it implicitly")
 
-	if _, err1 := os.Stat(serverConf); err1 == nil {
-		if _, err2 := os.Stat(caCrt); err2 == nil {
-			if _, err3 := os.Stat(serverCrt); err3 == nil {
-				if _, err4 := os.Stat(serverKey); err4 == nil {
-					return nil
-				}
-			}
-		}
+// openVPNStackReady reports whether the shared OpenVPN stack can serve
+// CLIENT operations. Readiness is judged on what those operations
+// actually need — the shared easy-rsa PKI (its CA certificate and key)
+// plus a working issuance path (easy-rsa itself, or the openssl
+// fallback in issueClientCert). It deliberately does NOT look at any
+// daemon's server config or per-daemon certificate copies: on a
+// multi-inbound host the per-daemon configs live next to the PKI
+// (open.conf, open-udp.conf, mod-*.conf) and the legacy
+// server/server.conf may legitimately not exist at all, while the PKI
+// is complete — the old readiness check mistook exactly that state for
+// "not installed" and ran a full reinstall inside every client create.
+func openVPNStackReady() bool {
+	if !fileExists(filepath.Join(defaultEasyRsaDir, "pki", "ca.crt")) {
+		return false
 	}
+	if !fileExists(filepath.Join(defaultEasyRsaDir, "pki", "private", "ca.key")) {
+		return false
+	}
+	if fileExists(filepath.Join(defaultEasyRsaDir, "easyrsa")) {
+		return true
+	}
+	_, err := exec.LookPath("openssl")
+	return err == nil
+}
 
-	savedPort, _ := strconv.Atoi(getOpenVPNSetting("openvpn_server_port", "1194"))
-	if savedPort <= 0 {
-		savedPort = 1194
+// requireOpenVPNStackLocked is the readiness gate for every operation
+// that issues or revokes certificates (callers hold s.lock). It never
+// installs anything: a missing PKI yields errOpenVPNStackNotInstalled.
+func (s *OpenVPNService) requireOpenVPNStackLocked() error {
+	if openVPNStackReady() {
+		return nil
 	}
-	return s.autoInstallOpenVPNInternal(savedPort, "tcp")
+	return errOpenVPNStackNotInstalled
 }
 
 // AutoInstallOpenVPN performs a one-click automated installation of OpenVPN and Easy-RSA on fresh servers.
+//
+// This is the ONLY path that installs packages or builds the shared
+// CA, and it is reached exclusively from the explicit install flow:
+// the OpenVPN page's install endpoint enqueues it on the durable VPN
+// sync queue (EnqueueOpenVPNInstall) and the queue worker runs it
+// here. Client operations never call it — they gate on
+// requireOpenVPNStackLocked and fail with errOpenVPNStackNotInstalled
+// when the stack is absent.
 func (s *OpenVPNService) AutoInstallOpenVPN(port int, proto string) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
@@ -2737,7 +2756,10 @@ cp -f /etc/openvpn/server/server.key /etc/openvpn/easy-rsa/pki/private/server.ke
 # against it (crl-verify), and the daemon refuses to start when the
 # file is missing. The panel regenerates it after every revocation.
 [ -f /etc/openvpn/easy-rsa/pki/index.txt ] || touch /etc/openvpn/easy-rsa/pki/index.txt
+[ -f /etc/openvpn/easy-rsa/pki/index.txt.attr ] || printf 'unique_subject = no\n' > /etc/openvpn/easy-rsa/pki/index.txt.attr
+[ -f /etc/openvpn/easy-rsa/pki/serial ] || cp -f /etc/openvpn/easy-rsa/pki/ca.srl /etc/openvpn/easy-rsa/pki/serial 2>/dev/null || printf '01\n' > /etc/openvpn/easy-rsa/pki/serial
 [ -f /etc/openvpn/easy-rsa/pki/crlnumber ] || printf '01\n' > /etc/openvpn/easy-rsa/pki/crlnumber
+mkdir -p /etc/openvpn/easy-rsa/pki/certs_by_serial
 if [ -f /etc/openvpn/easy-rsa/easyrsa ]; then
     (cd /etc/openvpn/easy-rsa && ./easyrsa --batch gen-crl >/dev/null 2>&1 || true)
 fi

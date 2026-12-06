@@ -97,7 +97,7 @@ func GetPanelVersion() string {
 	if len(commit) > 8 {
 		commit = commit[:8]
 	}
-	return "dev+" + commit
+	return "dev-xmas+" + commit
 }
 
 // GetLogLevel returns the current logging level based on environment variables or defaults to Info.

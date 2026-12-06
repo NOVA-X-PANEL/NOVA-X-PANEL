@@ -5,11 +5,11 @@
    Light reuses the same shapes on light surfaces. */
 
 :root {
-  --nc-blue: #2563ff;
-  --nc-cyan: #00bfff;
-  --nc-teal: #13d6b0;
-  --nc-violet: #7140ff;
-  --nc-pink: #f13b96;
+  --nc-blue: #d7263d;
+  --nc-cyan: #f2c14e;
+  --nc-teal: #35c26e;
+  --nc-violet: #d4a017;
+  --nc-pink: #ff5d73;
   --nc-amber: #ffd15c;
 
   --nc-grad: linear-gradient(100deg, var(--nc-blue) 0%, var(--nc-violet) 100%);
@@ -18,8 +18,8 @@
     color-mix(in srgb, var(--nc-blue) 26%, transparent),
     color-mix(in srgb, var(--nc-violet) 22%, transparent)
   );
-  --nc-glow: 0 0 22px rgba(36, 85, 255, 0.45);
-  --nc-halo: rgba(37, 99, 255, 0.55);
+  --nc-glow: 0 0 22px rgba(215, 38, 61, 0.45);
+  --nc-halo: rgba(215, 38, 61, 0.55);
   --nc-on-accent: #ffffff;
   --nc-radius: 12px;
 }
@@ -41,14 +41,14 @@
   .admin-roles-page
 ) {
   --nc-card: #ffffff;
-  --nc-card-2: #f7f9ff;
-  --nc-border: rgba(37, 99, 255, 0.22);
-  --nc-divider: rgba(60, 100, 180, 0.16);
-  --nc-field: #eef3ff;
-  --nc-text: #0f1830;
-  --nc-text-2: #48587a;
-  --nc-shadow: 0 12px 30px rgba(20, 40, 90, 0.12);
-  --bg-page: #f4f7ff;
+  --nc-card-2: #fdf8ec;
+  --nc-border: rgba(178, 35, 42, 0.25);
+  --nc-divider: rgba(120, 90, 40, 0.18);
+  --nc-field: #fdf3e0;
+  --nc-text: #251a10;
+  --nc-text-2: #5d5342;
+  --nc-shadow: 0 12px 30px rgba(90, 50, 20, 0.12);
+  --bg-page: #faf5ec;
   --bg-card: #ffffff;
   background: var(--bg-page);
 }
@@ -67,20 +67,20 @@
   .admins-page,
   .admin-roles-page
 ).is-dark {
-  --nc-card: rgba(15, 20, 32, 0.85);
-  --nc-card-2: rgba(22, 29, 46, 0.95);
-  --nc-border: rgba(56, 189, 248, 0.18);
+  --nc-card: rgba(13, 26, 17, 0.88);
+  --nc-card-2: rgba(18, 34, 23, 0.95);
+  --nc-border: rgba(212, 175, 55, 0.20);
   --nc-divider: rgba(255, 255, 255, 0.08);
-  --nc-field: rgba(11, 14, 23, 0.85);
-  --nc-text: #f1f5f9;
-  --nc-text-2: #94a3b8;
+  --nc-field: rgba(8, 17, 11, 0.85);
+  --nc-text: #f7f3e8;
+  --nc-text-2: #b9c6b4;
   --nc-shadow: 0 12px 35px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --bg-page: #07090e;
-  --bg-card: rgba(15, 20, 32, 0.85);
-  background-color: #07090e;
+  --bg-page: #08130c;
+  --bg-card: rgba(13, 26, 17, 0.88);
+  background-color: #08130c;
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(120, 50, 220, 0.16), transparent),
-    radial-gradient(circle at 10% 20%, rgba(34, 211, 238, 0.05), transparent 40%),
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(215, 38, 61, 0.16), transparent),
+    radial-gradient(circle at 10% 20%, rgba(242, 193, 78, 0.06), transparent 40%),
     linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
   background-size:
@@ -352,7 +352,7 @@
   )
   .ant-btn-primary:not(:disabled) {
   border: none !important;
-  background: linear-gradient(135deg, #0ea5e9, #8b5cf6) !important;
+  background: linear-gradient(135deg, #d7263d, #d4a017) !important;
   color: #fff !important;
   box-shadow: 0 0 18px rgba(14, 165, 233, 0.4) !important;
   font-family: 'Rajdhani', sans-serif !important;
@@ -375,10 +375,10 @@
     .admin-roles-page
   )
   .ant-btn-primary:not(:disabled):hover {
-  background: linear-gradient(135deg, #0ea5e9, #8b5cf6) !important;
+  background: linear-gradient(135deg, #d7263d, #d4a017) !important;
   color: #fff !important;
   filter: brightness(1.1) !important;
-  box-shadow: 0 0 28px rgba(168, 85, 247, 0.6) !important;
+  box-shadow: 0 0 28px rgba(227, 179, 65, 0.6) !important;
   transform: translateY(-1px);
 }
 
@@ -698,7 +698,7 @@ body:not(.dark)
   .ant-table-tbody
   > tr.ant-table-row:hover
   > td:first-child {
-  border-left: 3px solid #c084fc !important;
+  border-left: 3px solid #e3b341 !important;
 }
 
 :is(
@@ -847,7 +847,7 @@ body.dark .ant-drawer .ant-drawer-content {
   -webkit-backdrop-filter: blur(16px);
   box-shadow:
     0 24px 60px rgba(0, 0, 0, 0.65),
-    0 0 25px rgba(168, 85, 247, 0.25) !important;
+    0 0 25px rgba(227, 179, 65, 0.25) !important;
   position: relative;
   overflow: hidden;
 }
@@ -859,7 +859,7 @@ body.dark .ant-modal .ant-modal-content::before {
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(90deg, transparent, #22d3ee, #c084fc, transparent);
+  background: linear-gradient(90deg, transparent, #f2c14e, #e3b341, transparent);
   z-index: 2;
 }
 
@@ -911,12 +911,12 @@ body.dark .ant-select-item {
 
 body.dark .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
   background: rgba(34, 211, 238, 0.12) !important;
-  color: #22d3ee !important;
+  color: #f2c14e !important;
 }
 
 body.dark .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
   background: rgba(34, 211, 238, 0.2) !important;
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   font-weight: 700 !important;
 }
 
@@ -1199,7 +1199,7 @@ body:not(.dark) .nc-hero .nc-landscape {
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(90deg, transparent, #22d3ee, #c084fc, transparent);
+  background: linear-gradient(90deg, transparent, #f2c14e, #e3b341, transparent);
   z-index: 2;
 }
 
@@ -1211,14 +1211,14 @@ body:not(.dark) .nc-hero .nc-landscape {
   flex: none;
   border-radius: 12px;
   font-size: 22px;
-  color: #22d3ee;
+  color: #f2c14e;
   background: linear-gradient(
     135deg,
     rgba(56, 189, 248, 0.15),
-    rgba(168, 85, 247, 0.25)
+    rgba(227, 179, 65, 0.25)
   ) !important;
-  border: 1px solid rgba(168, 85, 247, 0.4);
-  box-shadow: 0 0 16px rgba(168, 85, 247, 0.3) !important;
+  border: 1px solid rgba(227, 179, 65, 0.4);
+  box-shadow: 0 0 16px rgba(227, 179, 65, 0.3) !important;
 }
 
 .nc-hero-title {
@@ -1254,7 +1254,7 @@ body:not(.dark) .nc-hero .nc-landscape {
   font-size: 28px !important;
   font-weight: 800 !important;
   line-height: 1.1;
-  color: #22d3ee !important;
+  color: #f2c14e !important;
 }
 
 /* — icon-tile stat cards — */
@@ -1326,13 +1326,13 @@ body:not(.dark) .nc-stat-foot {
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(90deg, transparent, #22d3ee, transparent);
+  background: linear-gradient(90deg, transparent, #f2c14e, transparent);
 }
 
 .nc-stat:hover {
   transform: translateY(-2px);
-  border-color: rgba(168, 85, 247, 0.4) !important;
-  box-shadow: 0 0 25px rgba(168, 85, 247, 0.25) !important;
+  border-color: rgba(227, 179, 65, 0.4) !important;
+  box-shadow: 0 0 25px rgba(227, 179, 65, 0.25) !important;
   background: rgba(22, 29, 46, 0.95) !important;
 }
 
@@ -1347,8 +1347,8 @@ body:not(.dark) .nc-stat-foot {
 }
 
 .nc-tint-blue {
-  background: linear-gradient(145deg, #2563ff, #1b3ed8);
-  box-shadow: 0 0 16px rgba(37, 99, 255, 0.45);
+  background: linear-gradient(145deg, #d7263d, #8f1d2c);
+  box-shadow: 0 0 16px rgba(215, 38, 61, 0.45);
 }
 
 .nc-tint-teal {
@@ -1977,7 +1977,7 @@ body:not(.dark) .drawer-menu .ant-menu-item-selected {
   background: linear-gradient(
     90deg,
     rgba(2, 132, 199, 0.12) 0%,
-    rgba(168, 85, 247, 0.1) 100%
+    rgba(227, 179, 65, 0.1) 100%
   ) !important;
   border-left: 3px solid #0284c7 !important;
   border-inline-start: 3px solid #0284c7 !important;
@@ -2017,8 +2017,8 @@ body:not(.dark) .sider-footer {
 }
 
 body:not(.dark) .sider-footer .sider-version {
-  background: rgba(168, 85, 247, 0.08) !important;
-  border: 1px solid rgba(168, 85, 247, 0.25) !important;
+  background: rgba(227, 179, 65, 0.08) !important;
+  border: 1px solid rgba(227, 179, 65, 0.25) !important;
   color: #7e22ce !important;
 }
 
@@ -2073,10 +2073,10 @@ body.dark .drawer-menu .ant-menu-item-selected {
   background: linear-gradient(
     90deg,
     rgba(34, 211, 238, 0.18) 0%,
-    rgba(168, 85, 247, 0.22) 100%
+    rgba(227, 179, 65, 0.22) 100%
   ) !important;
-  border-left: 3px solid #22d3ee !important;
-  border-inline-start: 3px solid #22d3ee !important;
+  border-left: 3px solid #f2c14e !important;
+  border-inline-start: 3px solid #f2c14e !important;
   box-shadow:
     inset 0 0 16px rgba(34, 211, 238, 0.15),
     0 0 14px rgba(34, 211, 238, 0.22) !important;
@@ -2087,7 +2087,7 @@ body.dark .drawer-menu .ant-menu-item-selected {
 body.dark .sider-nav .ant-menu-item-selected .anticon,
 body.dark .sider-utility .ant-menu-item-selected .anticon,
 body.dark .drawer-menu .ant-menu-item-selected .anticon {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.85)) !important;
 }
 
@@ -2167,7 +2167,7 @@ body.light .cyber-action-dropdown .ant-dropdown-menu-item:hover {
 
 body.dark .ant-dropdown .ant-dropdown-menu-item .anticon,
 .cyber-action-dropdown .ant-dropdown-menu-item .anticon {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   font-size: 14px !important;
   filter: drop-shadow(0 0 5px rgba(34, 211, 238, 0.55)) !important;
   transition:
@@ -2182,10 +2182,10 @@ body.dark .ant-dropdown .ant-dropdown-menu-item-active,
   background: linear-gradient(
     90deg,
     rgba(34, 211, 238, 0.18) 0%,
-    rgba(168, 85, 247, 0.15) 100%
+    rgba(227, 179, 65, 0.15) 100%
   ) !important;
   color: #ffffff !important;
-  border-left: 2px solid #22d3ee !important;
+  border-left: 2px solid #f2c14e !important;
   box-shadow:
     inset 0 0 12px rgba(34, 211, 238, 0.15),
     0 0 8px rgba(34, 211, 238, 0.2) !important;
@@ -2264,8 +2264,8 @@ body.dark .cyber-action-btn:hover,
 body.dark .ant-table-tbody .row-action-trigger:hover,
 body.dark .ant-table-tbody .ant-btn-icon-only:hover {
   background: rgba(34, 211, 238, 0.14) !important;
-  border-color: #22d3ee !important;
-  color: #22d3ee !important;
+  border-color: #f2c14e !important;
+  color: #f2c14e !important;
   box-shadow: 0 0 12px rgba(34, 211, 238, 0.45) !important;
   transform: translateY(-1px);
 }
@@ -2283,8 +2283,8 @@ body.dark .action-buttons .ant-btn:hover .anticon,
 body.dark .cyber-action-btn:hover .anticon,
 body.dark .ant-table-tbody .row-action-trigger:hover .anticon,
 body.dark .ant-table-tbody .ant-btn-icon-only:hover .anticon {
-  color: #22d3ee !important;
-  filter: drop-shadow(0 0 6px #22d3ee) !important;
+  color: #f2c14e !important;
+  filter: drop-shadow(0 0 6px #f2c14e) !important;
 }
 
 /* 3-dots specific button styling */
@@ -2298,16 +2298,16 @@ body.dark .ant-table-tbody .ant-dropdown-trigger .anticon-more {
 body.dark .action-buttons .cyber-more-btn:hover,
 body.dark .action-buttons .ant-dropdown-trigger:hover,
 body.dark .ant-table-tbody .ant-dropdown-trigger:hover {
-  border-color: #c084fc !important;
-  background: rgba(168, 85, 247, 0.16) !important;
-  box-shadow: 0 0 14px rgba(168, 85, 247, 0.5) !important;
+  border-color: #e3b341 !important;
+  background: rgba(227, 179, 65, 0.16) !important;
+  box-shadow: 0 0 14px rgba(227, 179, 65, 0.5) !important;
 }
 
 body.dark .action-buttons .cyber-more-btn:hover .anticon-more,
 body.dark .action-buttons .ant-dropdown-trigger:hover .anticon-more,
 body.dark .ant-table-tbody .ant-dropdown-trigger:hover .anticon-more {
-  color: #c084fc !important;
-  filter: drop-shadow(0 0 8px #c084fc) !important;
+  color: #e3b341 !important;
+  filter: drop-shadow(0 0 8px #e3b341) !important;
 }
 
 /* Edit pencil button specific styling */
@@ -2316,8 +2316,8 @@ body.dark .action-buttons .cyber-edit-btn .anticon-edit {
 }
 
 body.dark .action-buttons .cyber-edit-btn:hover .anticon-edit {
-  color: #22d3ee !important;
-  filter: drop-shadow(0 0 6px #22d3ee) !important;
+  color: #f2c14e !important;
+  filter: drop-shadow(0 0 6px #f2c14e) !important;
 }
 
 /* 6. Mobile Drawer Strict Obsidian Background */
@@ -2357,7 +2357,7 @@ body.dark .ant-modal .ant-modal-header {
   background: linear-gradient(
     90deg,
     rgba(34, 211, 238, 0.1) 0%,
-    rgba(168, 85, 247, 0.06) 100%
+    rgba(227, 179, 65, 0.06) 100%
   ) !important;
   border-bottom: 1px solid rgba(56, 189, 248, 0.18) !important;
   padding: 16px 24px !important;
@@ -2372,8 +2372,8 @@ body.dark .ant-modal .ant-modal-header::before {
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(90deg, #22d3ee 0%, #c084fc 50%, #22d3ee 100%);
-  box-shadow: 0 0 10px #22d3ee;
+  background: linear-gradient(90deg, #f2c14e 0%, #e3b341 50%, #f2c14e 100%);
+  box-shadow: 0 0 10px #f2c14e;
 }
 
 body.dark .ant-modal .ant-modal-title {
@@ -2429,16 +2429,16 @@ body.dark .ant-modal .ant-tabs-tab:hover {
 }
 
 body.dark .ant-modal .ant-tabs-tab-active .ant-tabs-tab-btn {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   font-weight: 700 !important;
   text-shadow: 0 0 10px rgba(34, 211, 238, 0.6) !important;
 }
 
 body.dark .ant-modal .ant-tabs-ink-bar {
   height: 2.5px !important;
-  background: linear-gradient(90deg, #22d3ee, #c084fc) !important;
+  background: linear-gradient(90deg, #f2c14e, #e3b341) !important;
   box-shadow:
-    0 0 10px #22d3ee,
+    0 0 10px #f2c14e,
     0 0 20px rgba(34, 211, 238, 0.6) !important;
   border-radius: 2px !important;
 }
@@ -2494,7 +2494,7 @@ body.dark .ant-modal .ant-input-affix-wrapper-focused,
 body.dark .ant-modal .ant-input-number-focused,
 body.dark .ant-modal .ant-picker-focused,
 body.dark .ant-modal .ant-select-focused .ant-select-selector {
-  border-color: #22d3ee !important;
+  border-color: #f2c14e !important;
   box-shadow:
     0 0 12px rgba(34, 211, 238, 0.4),
     inset 0 1px 3px rgba(0, 0, 0, 0.45) !important;
@@ -2516,8 +2516,8 @@ body.dark .ant-modal .ant-input-suffix .anticon {
 }
 
 body.dark .ant-modal .ant-input-suffix .anticon:hover {
-  color: #22d3ee !important;
-  filter: drop-shadow(0 0 6px #22d3ee);
+  color: #f2c14e !important;
+  filter: drop-shadow(0 0 6px #f2c14e);
 }
 
 /* 7. Switches Inside Modals */
@@ -2527,7 +2527,7 @@ body.dark .ant-modal .ant-switch {
 }
 
 body.dark .ant-modal .ant-switch.ant-switch-checked {
-  background: linear-gradient(135deg, #0ea5e9, #8b5cf6) !important;
+  background: linear-gradient(135deg, #d7263d, #d4a017) !important;
   border-color: #38bdf8 !important;
   box-shadow: 0 0 12px rgba(14, 165, 233, 0.5) !important;
 }
@@ -2536,7 +2536,7 @@ body.dark .ant-modal .ant-switch.ant-switch-checked {
 body.dark .ant-modal .ant-btn-sm:not(.ant-btn-primary):not(.ant-btn-dangerous) {
   background: rgba(34, 211, 238, 0.08) !important;
   border: 1px solid rgba(56, 189, 248, 0.28) !important;
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   border-radius: 6px !important;
   font-family: 'JetBrains Mono', monospace !important;
   font-size: 11px !important;
@@ -2547,7 +2547,7 @@ body.dark
   .ant-modal
   .ant-btn-sm:not(.ant-btn-primary):not(.ant-btn-dangerous):hover:not(:disabled) {
   background: rgba(34, 211, 238, 0.2) !important;
-  border-color: #22d3ee !important;
+  border-color: #f2c14e !important;
   box-shadow: 0 0 10px rgba(34, 211, 238, 0.35) !important;
   color: #ffffff !important;
 }
@@ -2587,7 +2587,7 @@ body.dark
 
 body.dark .ant-modal .ant-modal-footer .ant-btn-primary,
 body.dark .ant-modal .ant-btn-primary {
-  background: linear-gradient(135deg, #0ea5e9 0%, #8b5cf6 100%) !important;
+  background: linear-gradient(135deg, #d7263d 0%, #d4a017 100%) !important;
   border: none !important;
   border-radius: 8px !important;
   color: #ffffff !important;
@@ -2617,7 +2617,7 @@ body.dark .advanced-panel {
 }
 
 body.dark .advanced-panel__title {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   font-family: 'Rajdhani', sans-serif !important;
   font-weight: 700 !important;
   letter-spacing: 0.5px !important;
@@ -2644,7 +2644,7 @@ body.dark .ant-select .ant-select-arrow {
 
 body.dark .ant-select-open .ant-select-arrow {
   transform: translateY(-50%) rotate(180deg) !important;
-  color: #22d3ee !important;
+  color: #f2c14e !important;
 }
 
 /* 2. Number Input Stepper Arrows */
@@ -2675,12 +2675,12 @@ body.dark .ant-input-number-handler-down-inner {
 }
 
 body.dark .ant-input-number-handler:hover .ant-input-number-handler-up-inner {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   transform: translateY(-1px) !important;
 }
 
 body.dark .ant-input-number-handler:hover .ant-input-number-handler-down-inner {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   transform: translateY(1px) !important;
 }
 
@@ -2704,7 +2704,7 @@ body.dark .ant-collapse > .ant-collapse-item > .ant-collapse-header .ant-collaps
 }
 
 body.dark .ant-collapse > .ant-collapse-item > .ant-collapse-header:hover .ant-collapse-arrow {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
 }
 
 /* 5. Tooltip & Help Icons Near Labels */
@@ -2731,8 +2731,8 @@ body.dark .ant-form-item-tooltip {
 
 body.dark .ant-form-item-tooltip:hover,
 body.dark .anticon-question-circle:hover {
-  color: #22d3ee !important;
-  filter: drop-shadow(0 0 6px #22d3ee) !important;
+  color: #f2c14e !important;
+  filter: drop-shadow(0 0 6px #f2c14e) !important;
 }
 
 /* 6. Form Item Row Alignment & Spacing */
@@ -2759,8 +2759,8 @@ body.dark .ant-pagination .ant-pagination-next .ant-pagination-item-link {
 
 body.dark .ant-pagination .ant-pagination-prev:hover .ant-pagination-item-link,
 body.dark .ant-pagination .ant-pagination-next:hover .ant-pagination-item-link {
-  border-color: #22d3ee !important;
-  color: #22d3ee !important;
+  border-color: #f2c14e !important;
+  color: #f2c14e !important;
   box-shadow: 0 0 10px rgba(34, 211, 238, 0.3) !important;
 }
 
@@ -2829,7 +2829,7 @@ body.light .nx-row-btn:hover,
 .nx-btn-qr:hover {
   color: #fff !important;
   background: rgba(34, 211, 238, 0.2) !important;
-  border-color: #22d3ee !important;
+  border-color: #f2c14e !important;
   box-shadow: 0 0 10px rgba(34, 211, 238, 0.5) !important;
 }
 
@@ -2857,12 +2857,12 @@ body.light .nx-row-btn:hover,
 
 /* Edit Button */
 .nx-btn-edit {
-  color: #c084fc !important;
+  color: #e3b341 !important;
 }
 .nx-btn-edit:hover {
   color: #fff !important;
   background: rgba(192, 132, 252, 0.2) !important;
-  border-color: #c084fc !important;
+  border-color: #e3b341 !important;
   box-shadow: 0 0 10px rgba(192, 132, 252, 0.5) !important;
 }
 
@@ -2946,7 +2946,7 @@ body.dark .nx-btn-ghost-cyber,
 body.dark .nx-btn-ghost-cyber:hover,
 .dark .nx-btn-ghost-cyber:hover {
   background: rgba(34, 211, 238, 0.18) !important;
-  border-color: #22d3ee !important;
+  border-color: #f2c14e !important;
   color: #fff !important;
   box-shadow: 0 0 12px rgba(34, 211, 238, 0.45) !important;
   transform: translateY(-1px);
@@ -2974,9 +2974,9 @@ body.light .nx-btn-ghost-cyber:hover,
 
 body.dark .nx-btn-kebab-cyber,
 .dark .nx-btn-kebab-cyber {
-  border: 1px solid rgba(168, 85, 247, 0.25) !important;
+  border: 1px solid rgba(227, 179, 65, 0.25) !important;
   background: rgba(15, 23, 42, 0.6) !important;
-  color: #c084fc !important;
+  color: #e3b341 !important;
   border-radius: 8px !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -2985,10 +2985,10 @@ body.dark .nx-btn-kebab-cyber,
 }
 body.dark .nx-btn-kebab-cyber:hover,
 .dark .nx-btn-kebab-cyber:hover {
-  background: rgba(168, 85, 247, 0.22) !important;
-  border-color: #a855f7 !important;
+  background: rgba(227, 179, 65, 0.22) !important;
+  border-color: #e3b341 !important;
   color: #fff !important;
-  box-shadow: 0 0 12px rgba(168, 85, 247, 0.5) !important;
+  box-shadow: 0 0 12px rgba(227, 179, 65, 0.5) !important;
   transform: translateY(-1px);
 }
 
@@ -2996,7 +2996,7 @@ body.light .nx-btn-kebab-cyber,
 .light .nx-btn-kebab-cyber {
   border: 1px solid #e2e8f0 !important;
   background: #ffffff !important;
-  color: #7c3aed !important;
+  color: #b4232a !important;
   border-radius: 8px !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -3005,10 +3005,10 @@ body.light .nx-btn-kebab-cyber,
 }
 body.light .nx-btn-kebab-cyber:hover,
 .light .nx-btn-kebab-cyber:hover {
-  background: #faf5ff !important;
-  border-color: #7c3aed !important;
-  color: #6d28d9 !important;
-  box-shadow: 0 2px 6px rgba(124, 58, 237, 0.2) !important;
+  background: #fdf8ec !important;
+  border-color: #b4232a !important;
+  color: #8f1d2c !important;
+  box-shadow: 0 2px 6px rgba(180, 35, 42, 0.2) !important;
   transform: translateY(-1px);
 }
 
@@ -3111,7 +3111,7 @@ body.light [data-radix-portal] button:has(> svg.lucide-x):hover {
 
 .dark button:has(> svg.lucide-copy):hover {
   background: rgba(34, 211, 238, 0.2) !important;
-  border-color: #22d3ee !important;
+  border-color: #f2c14e !important;
   color: #fff !important;
   box-shadow: 0 0 10px rgba(34, 211, 238, 0.45) !important;
 }
@@ -3165,7 +3165,7 @@ body.light button:has(> svg.lucide-copy):hover {
 }
 
 .dark [data-radix-accordion-item][data-state='open'] [data-radix-accordion-trigger] {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   text-shadow: 0 0 10px rgba(34, 211, 238, 0.4) !important;
 }
 
@@ -3257,7 +3257,7 @@ body.dark .client-count-tag:not(.is-sub),
 
 body.dark .client-count-tag:not(.is-sub):hover,
 .dark .client-count-tag:not(.is-sub):hover {
-  border-color: #22d3ee !important;
+  border-color: #f2c14e !important;
   color: #fff !important;
   box-shadow: 0 0 8px rgba(34, 211, 238, 0.4) !important;
 }

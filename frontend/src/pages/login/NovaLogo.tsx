@@ -29,9 +29,9 @@ export default function NovaLogo({ size = 64, idSuffix = 'a', className }: NovaL
     >
       <defs>
         <linearGradient id={gradOuter} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#38bdf8" />
-          <stop offset="55%" stopColor="#2563eb" />
-          <stop offset="100%" stopColor="#7c3aed" />
+          <stop offset="0%" stopColor="#f2c14e" />
+          <stop offset="55%" stopColor="#d7263d" />
+          <stop offset="100%" stopColor="#1f7a4d" />
         </linearGradient>
         <linearGradient id={gradN} x1="0" y1="1" x2="1" y2="0">
           <stop offset="0%" stopColor="#e0f2fe" />

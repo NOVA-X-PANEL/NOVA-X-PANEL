@@ -34,20 +34,20 @@
   /* ---- design tokens ---------------------------------------------------- */
   /* The panel's own neon tokens, so the sign-in screen and the panel are one
      product. Kept as --nx-* names because the rest of this file reads them. */
-  --nx-bg: #07090e;
-  --nx-bg-2: #0b0e17;
-  --nx-panel: rgba(15, 20, 32, 0.85);
-  --nx-line: rgba(56, 189, 248, 0.18);
-  --nx-line-strong: rgba(168, 85, 247, 0.4);
-  --nx-text: #f1f5f9;
-  --nx-muted: #94a3b8;
-  --nx-faint: #64748b;
-  --nx-blue: #0ea5e9;
-  --nx-blue-2: #0284c7;
-  --nx-violet: #8b5cf6;
-  --nx-cyan: #22d3ee;
-  --nx-teal: #10b981;
-  --nx-success: #10b981;
+  --nx-bg: #08130c;
+  --nx-bg-2: #0a1a0f;
+  --nx-panel: rgba(13, 26, 17, 0.88);
+  --nx-line: rgba(212, 175, 55, 0.22);
+  --nx-line-strong: rgba(227, 179, 65, 0.45);
+  --nx-text: #f7f3e8;
+  --nx-muted: #b9c6b4;
+  --nx-faint: #7e8f7c;
+  --nx-blue: #e5484d;
+  --nx-blue-2: #b4232a;
+  --nx-violet: #e3b341;
+  --nx-cyan: #f2c14e;
+  --nx-teal: #35c26e;
+  --nx-success: #35c26e;
   --nx-radius: 14px;
   /* Latin first, Persian next. Inter carries the Latin glyphs, and Vazirmatn
      picks up the Persian ones through fallback — so an English panel does not
@@ -58,10 +58,10 @@
   display: grid;
   grid-template-columns: 1.05fr 0.95fr;
   min-height: 100vh;
-  background-color: #07090e;
+  background-color: #08130c;
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(120, 50, 220, 0.18), transparent),
-    radial-gradient(circle at 10% 20%, rgba(34, 211, 238, 0.08), transparent 40%),
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(215, 38, 61, 0.18), transparent),
+    radial-gradient(circle at 10% 20%, rgba(242, 193, 78, 0.09), transparent 40%),
     linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
   background-size:
@@ -142,12 +142,12 @@
   letter-spacing: 0.14em !important;
   background: linear-gradient(
     90deg,
-    #00f0ff 0%,
-    #3b82f6 20%,
-    #8b5cf6 40%,
-    #ec4899 60%,
-    #f43f5e 75%,
-    #00f0ff 100%
+    #d7263d 0%,
+    #f2c14e 22%,
+    #35c26e 45%,
+    #e07a2f 68%,
+    #d7263d 82%,
+    #d7263d 100%
   ) !important;
   background-size: 200% auto !important;
   -webkit-background-clip: text !important;
@@ -166,11 +166,11 @@
   letter-spacing: 0.42em !important;
   background: linear-gradient(
     90deg,
-    #c084fc 0%,
-    #f472b6 25%,
-    #38bdf8 50%,
-    #22d3ee 75%,
-    #c084fc 100%
+    #f2c14e 0%,
+    #d7263d 25%,
+    #35c26e 50%,
+    #f2c14e 75%,
+    #f2c14e 100%
   ) !important;
   background-size: 200% auto !important;
   -webkit-background-clip: text !important;
@@ -192,12 +192,12 @@
   letter-spacing: 0.03em !important;
   background: linear-gradient(
     90deg,
-    #00f0ff 0%,
-    #3b82f6 20%,
-    #8b5cf6 40%,
-    #ec4899 60%,
-    #f43f5e 75%,
-    #00f0ff 100%
+    #d7263d 0%,
+    #f2c14e 22%,
+    #35c26e 45%,
+    #e07a2f 68%,
+    #d7263d 82%,
+    #d7263d 100%
   ) !important;
   background-size: 200% auto !important;
   -webkit-background-clip: text !important;
@@ -421,12 +421,12 @@
   letter-spacing: 0.16em !important;
   background: linear-gradient(
     90deg,
-    #00f0ff 0%,
-    #3b82f6 20%,
-    #8b5cf6 40%,
-    #ec4899 60%,
-    #f43f5e 75%,
-    #00f0ff 100%
+    #d7263d 0%,
+    #f2c14e 22%,
+    #35c26e 45%,
+    #e07a2f 68%,
+    #d7263d 82%,
+    #d7263d 100%
   ) !important;
   background-size: 200% auto !important;
   -webkit-background-clip: text !important;
@@ -556,7 +556,7 @@
   margin-top: 6px;
   border: 0;
   border-radius: 10px;
-  background: linear-gradient(135deg, #0ea5e9, #8b5cf6) !important;
+  background: linear-gradient(135deg, #d7263d, #d4a017) !important;
   color: #ffffff;
   font-family: inherit;
   font-size: 15px;
@@ -897,7 +897,7 @@
   background-color: var(--nx-bg);
   background-image:
     radial-gradient(ellipse 80% 50% at 50% -20%, rgba(120, 50, 220, 0.1), transparent),
-    radial-gradient(circle at 10% 20%, rgba(34, 211, 238, 0.08), transparent 40%),
+    radial-gradient(circle at 10% 20%, rgba(242, 193, 78, 0.09), transparent 40%),
     linear-gradient(rgba(30, 64, 120, 0.035) 1px, transparent 1px),
     linear-gradient(90deg, rgba(30, 64, 120, 0.035) 1px, transparent 1px);
 }

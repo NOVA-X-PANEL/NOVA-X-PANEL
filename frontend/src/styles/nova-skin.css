@@ -9,10 +9,10 @@
 
 /* One glow behind every page, so no screen is a flat black rectangle. */
 body.dark {
-  background-color: #07090e;
+  background-color: #08130c;
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(120, 50, 220, 0.16), transparent),
-    radial-gradient(circle at 10% 20%, rgba(34, 211, 238, 0.05), transparent 40%),
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(215, 38, 61, 0.16), transparent),
+    radial-gradient(circle at 10% 20%, rgba(242, 193, 78, 0.06), transparent 40%),
     linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
   background-size:
@@ -24,10 +24,10 @@ body.dark {
 }
 
 body.light {
-  background-color: #eef2fb;
+  background-color: #faf5ec;
   background-image:
-    radial-gradient(900px 520px at 88% -8%, rgba(23, 107, 255, 0.1), transparent 62%),
-    radial-gradient(760px 520px at 4% 4%, rgba(113, 52, 240, 0.08), transparent 64%);
+    radial-gradient(900px 520px at 88% -8%, rgba(215, 38, 61, 0.10), transparent 62%),
+    radial-gradient(760px 520px at 4% 4%, rgba(212, 160, 23, 0.10), transparent 64%);
   background-attachment: fixed;
 }
 
@@ -36,11 +36,11 @@ body.light {
    they live in the two per-theme blocks below. */
 body.dark,
 body.light {
-  --nc-blue: #176bff;
-  --nc-violet: #7134f0;
-  --nc-teal: #00c9a8;
-  --nc-green: #00e1b0;
-  --nc-pink: #c41d63;
+  --nc-blue: #d7263d;
+  --nc-violet: #d4a017;
+  --nc-teal: #2fbf71;
+  --nc-green: #35c26e;
+  --nc-pink: #e5484d;
   --nv-on-accent: #ffffff;
 }
 
@@ -56,49 +56,49 @@ body.light {
    panels are white. Each theme now carries its own. */
 
 body.dark {
-  --nc-card: rgba(15, 20, 32, 0.85);
-  --nc-card-2: rgba(22, 29, 46, 0.95);
-  --nc-border: rgba(56, 189, 248, 0.18);
+  --nc-card: rgba(13, 26, 17, 0.88);
+  --nc-card-2: rgba(18, 34, 23, 0.95);
+  --nc-border: rgba(212, 175, 55, 0.20);
   --nc-divider: rgba(255, 255, 255, 0.08);
-  --nc-field: rgba(11, 14, 23, 0.85);
-  --nc-text: #f1f5f9;
-  --nc-text-2: #94a3b8;
-  --nc-text-3: #64748b;
-  --nv-card: rgba(15, 20, 32, 0.85);
-  --nv-border: rgba(56, 189, 248, 0.18);
+  --nc-field: rgba(8, 17, 11, 0.85);
+  --nc-text: #f7f3e8;
+  --nc-text-2: #b9c6b4;
+  --nc-text-3: #7e8f7c;
+  --nv-card: rgba(13, 26, 17, 0.88);
+  --nv-border: rgba(212, 175, 55, 0.20);
   --nv-shadow: 0 12px 35px rgba(0, 0, 0, 0.5);
-  --nv-accent: #22d3ee;
-  --nv-blue: #0ea5e9;
-  --nv-violet: #a855f7;
-  --nv-cyan: #22d3ee;
-  --nv-teal: #10b981;
-  --nv-grad: linear-gradient(135deg, rgba(15, 20, 32, 0.9) 0%, rgba(22, 29, 46, 0.95) 100%);
-  --nv-topbar-bg: #07090e;
+  --nv-accent: #f2c14e;
+  --nv-blue: #e5484d;
+  --nv-violet: #e3b341;
+  --nv-cyan: #f2c14e;
+  --nv-teal: #35c26e;
+  --nv-grad: linear-gradient(135deg, rgba(13, 26, 17, 0.9) 0%, rgba(18, 34, 23, 0.95) 100%);
+  --nv-topbar-bg: #08130c;
 }
 
 /* Light surfaces, mirroring the light palette nova-glass.css sets on the page
    elements. The sidebar is not a page element, so it reads these instead. */
 body.light {
   --nc-card: #ffffff;
-  --nc-card-2: #f7f9ff;
-  --nc-border: rgba(37, 99, 255, 0.22);
-  --nc-divider: rgba(60, 100, 180, 0.16);
-  --nc-field: #eef3ff;
-  --nc-text: #0f1830;
-  --nc-text-2: #48587a;
+  --nc-card-2: #fdf8ec;
+  --nc-border: rgba(178, 35, 42, 0.25);
+  --nc-divider: rgba(120, 90, 40, 0.18);
+  --nc-field: #fdf3e0;
+  --nc-text: #251a10;
+  --nc-text-2: #5d5342;
   /* The dark block defines a third text tone; without it here every
      var(--nc-text-3) would be undefined and drop its declaration. */
-  --nc-text-3: #6b7c9c;
-  --nc-blue: #2563ff;
+  --nc-text-3: #8a7d68;
+  --nc-blue: #d7263d;
   --nv-card: #ffffff;
-  --nv-border: rgba(37, 99, 255, 0.22);
-  --nv-shadow: 0 12px 30px rgba(20, 40, 90, 0.12);
-  --nv-accent: #2563ff;
-  --nv-blue: #2563ff;
-  --nv-violet: #7140ff;
-  --nv-cyan: #00bfff;
-  --nv-teal: #13d6b0;
-  --nv-grad: linear-gradient(135deg, #ffffff 0%, #eef3ff 100%);
+  --nv-border: rgba(178, 35, 42, 0.25);
+  --nv-shadow: 0 12px 30px rgba(90, 50, 20, 0.12);
+  --nv-accent: #b4232a;
+  --nv-blue: #b4232a;
+  --nv-violet: #d4a017;
+  --nv-cyan: #f2c14e;
+  --nv-teal: #2fbf71;
+  --nv-grad: linear-gradient(135deg, #ffffff 0%, #fdf3e0 100%);
   --nv-topbar-bg: #ffffff;
 }
 
@@ -1490,8 +1490,8 @@ body.dark .ant-sidebar > .ant-layout-sider {
     rgba(34, 211, 238, 0.18) 0%,
     rgba(168, 85, 247, 0.22) 100%
   ) !important;
-  border-left: 3px solid #22d3ee !important;
-  border-inline-start: 3px solid #22d3ee !important;
+  border-left: 3px solid #f2c14e !important;
+  border-inline-start: 3px solid #f2c14e !important;
   box-shadow:
     inset 0 0 16px rgba(34, 211, 238, 0.15),
     0 0 14px rgba(34, 211, 238, 0.22) !important;
@@ -1500,7 +1500,7 @@ body.dark .ant-sidebar > .ant-layout-sider {
 }
 
 .sider-nav .ant-menu-item-selected .anticon {
-  color: #22d3ee !important;
+  color: #f2c14e !important;
   filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.85)) !important;
 }
 
@@ -2030,8 +2030,8 @@ body.dark .ant-command-palette,
   font-size: 12.5px;
   font-weight: 700;
   color: #fff;
-  background: linear-gradient(100deg, #1548e9, #7134f0);
-  box-shadow: 0 0 16px rgba(23, 107, 255, 0.45);
+  background: linear-gradient(100deg, #b4232a, #d4a017);
+  box-shadow: 0 0 16px rgba(180, 35, 42, 0.45);
 }
 
 /* ---------------------------------------------------------- table accents */

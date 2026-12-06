@@ -15,13 +15,13 @@ func TestGetPanelVersion(t *testing.T) {
 	}
 
 	buildCommit = "1d1128cf"
-	if got := GetPanelVersion(); got != "dev+1d1128cf" {
-		t.Fatalf("dev build: GetPanelVersion = %q, want %q", got, "dev+1d1128cf")
+	if got := GetPanelVersion(); got != "dev-xmas+1d1128cf" {
+		t.Fatalf("dev build: GetPanelVersion = %q, want %q", got, "dev-xmas+1d1128cf")
 	}
 
 	buildCommit = "1d1128cf945c4615efa05cf41ba7fa766e2ee428"
-	if got := GetPanelVersion(); got != "dev+1d1128cf" {
-		t.Fatalf("dev build (full sha): GetPanelVersion = %q, want %q", got, "dev+1d1128cf")
+	if got := GetPanelVersion(); got != "dev-xmas+1d1128cf" {
+		t.Fatalf("dev build (full sha): GetPanelVersion = %q, want %q", got, "dev-xmas+1d1128cf")
 	}
 }
 

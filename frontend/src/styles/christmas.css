@@ -1,0 +1,125 @@
+/* NOVA X PANEL — Christmas edition decorations.
+   Purely decorative: every rule here is either scoped to the overlay's own
+   classes or a soft accent on existing chrome. Nothing here changes layout
+   metrics or hides content. */
+
+/* ---------------------------------------------------------- overlay root */
+
+.xmas-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.xmas-snow {
+  position: absolute;
+  inset: 0;
+}
+
+/* ---------------------------------------------------------- light string */
+
+/* A wire across the very top of the viewport with bulbs hanging at slightly
+   varied drops, each glowing its own colour and twinkling out of phase. */
+.xmas-lights {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 10px;
+  border-top: 2px solid rgba(20, 40, 24, 0.55);
+}
+
+.xmas-bulb {
+  position: relative;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 10px;
+  margin-top: var(--drop, 8px);
+  border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%;
+  background: var(--bulb, #f2c14e);
+  box-shadow:
+    0 0 8px 2px var(--bulb, #f2c14e),
+    0 0 18px 4px color-mix(in srgb, var(--bulb, #f2c14e) 45%, transparent);
+  animation: xmas-twinkle 2.8s ease-in-out infinite;
+  animation-delay: var(--delay, 0s);
+}
+
+/* the little wire segment each bulb hangs from */
+.xmas-bulb::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  width: 1px;
+  height: var(--drop, 8px);
+  background: rgba(20, 40, 24, 0.55);
+  transform: translateX(-50%);
+}
+
+/* the bulb cap */
+.xmas-bulb::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - 1px);
+  width: 4px;
+  height: 3px;
+  border-radius: 1px;
+  background: #2c3a2e;
+  transform: translateX(-50%);
+}
+
+@keyframes xmas-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+    filter: brightness(1.15);
+  }
+  50% {
+    opacity: 0.55;
+    filter: brightness(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xmas-bulb {
+    animation: none;
+  }
+}
+
+/* On narrow screens the full string crowds the header; keep every other bulb. */
+@media (max-width: 640px) {
+  .xmas-bulb:nth-child(even) {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------- festive chrome */
+
+/* Warm candle-glow behind the sidebar brand, in both themes. */
+.sider-brand {
+  background:
+    radial-gradient(120px 60px at 18% 0%, rgba(242, 193, 78, 0.22), transparent 70%),
+    radial-gradient(160px 70px at 90% 0%, rgba(224, 52, 47, 0.14), transparent 70%);
+}
+
+/* The brand mark becomes a holly-crimson tile with a gold ring. */
+.brand-mark {
+  background: linear-gradient(145deg, #d7263d, #8f1d2c) !important;
+  box-shadow:
+    0 0 0 1px rgba(242, 193, 78, 0.65),
+    0 4px 14px rgba(215, 38, 61, 0.45) !important;
+  color: #fff7ea !important;
+}
+
+/* The little tree beside the brand wordmark. */
+.xmas-tree {
+  flex: 0 0 auto;
+  margin-inline-start: 8px;
+  filter: drop-shadow(0 0 5px rgba(53, 194, 110, 0.45));
+}

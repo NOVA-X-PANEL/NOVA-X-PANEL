@@ -33,6 +33,7 @@ import '@/pg-ui/styles/pasarguard.css';
 // the rule that keeps a long dialog scrollable instead of running off the top of
 // a phone viewport.
 import '@/styles/pg-admin-mobile.css';
+import '@/styles/christmas.css';
 
 import { setupHttp } from '@/api/http-init';
 import { readyI18n } from '@/i18n/react';
@@ -41,6 +42,7 @@ import { readyI18n } from '@/i18n/react';
 // this import the whole bundle is tree-shaken away and every pg-ui string
 // renders as a raw key ("admins.createAdmin").
 import '@/pg-ui/i18n/admin-pages-bridge';
+import ChristmasOverlay from '@/components/christmas/ChristmasOverlay';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { QueryProvider } from '@/api/QueryProvider';
 import { router } from '@/routes';
@@ -86,6 +88,7 @@ readyI18n().then(() => {
       <ThemeProvider>
         <QueryProvider>
           <RouterProvider router={router} />
+          <ChristmasOverlay />
           <Toaster richColors closeButton />
         </QueryProvider>
       </ThemeProvider>,

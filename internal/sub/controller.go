@@ -1238,6 +1238,17 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		}
 		if identity.l2tp != nil && identity.l2tp.Enable {
 			l2tpHost, l2tpPSK := service.L2TPSubEndpoint()
+			// fixed12: the legacy IKEv2 block resolves through the
+			// IKEv2 inbound's own chain (Host override -> inbound
+			// remoteHost -> module host), not the L2TP endpoint.
+			ikev2Host, ikev2RemoteId := l2tpHost, l2tpHost
+			for i := range allInbounds {
+				if allInbounds[i].Kind == model.VpnInboundKindIKEv2 && allInbounds[i].IsDefault {
+					ib := allInbounds[i]
+					ikev2Host, ikev2RemoteId = service.NewL2TPService().IKEv2ServerFor(&ib)
+					break
+				}
+			}
 			mcUrl := base + "/l2tp.mobileconfig"
 			l2tpMap = map[string]any{
 				"enabled":         true,
@@ -1247,10 +1258,10 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 				"psk":             l2tpPSK,
 				"mobileconfigUrl": mcUrl,
 				"ikev2": map[string]any{
-					"server":   l2tpHost,
+					"server":   ikev2Host,
 					"username": identity.l2tp.Name,
 					"password": identity.l2tp.Password,
-					"remoteId": l2tpHost,
+					"remoteId": ikev2RemoteId,
 				},
 			}
 			vpnMap["l2tp"] = map[string]any{

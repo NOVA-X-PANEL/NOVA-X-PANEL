@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +48,10 @@ type vpnSyncPayload struct {
 	// certificate (regenerating the CRL) before the CCD convergence.
 	ClientName string `json:"clientName,omitempty"`
 	Revoke     bool   `json:"revoke,omitempty"`
+	// Kill marks a module client-sync (OpenConnect / IPsec) whose
+	// worker pass must also terminate the client's live sessions
+	// (the delete / disable paths' deferred half).
+	Kill bool `json:"kill,omitempty"`
 }
 
 // EnqueueVpnInboundSync records a "materialise this inbound's current
@@ -128,6 +134,25 @@ func EnqueueOpenVPNClientRevoke(name string) error {
 	return enqueueOpenVPNClientSyncTask(vpnSyncPayload{ClientName: name, Revoke: true})
 }
 
+// EnqueueModuleClientSync records a client convergence task for one
+// OpenConnect or IPsec (IKEv2/L2TP) client — the fixed12 extension of
+// the fixed10 treatment. Client create/update/delete paths for those
+// kinds used to run ocpasswd / ipsec.secrets+chap-secrets sync /
+// rereadsecrets inline; on a host with dead systemd/dbus each of
+// those execs burned its whole deadline, so a create whose DB row had
+// already landed reported failure (and OC creates rolled back
+// entirely). Now the paths commit the row, enqueue this task and
+// respond; the worker materialises the daemon-side state. kill marks
+// the delete/disable paths: the worker also terminates the client's
+// live sessions. IPsec client syncs are recorded under the L2TP kind
+// (the two kinds share one user table and one secrets render).
+func EnqueueModuleClientSync(kind, name string, kill bool) error {
+	if kind == model.VpnInboundKindIKEv2 {
+		kind = model.VpnInboundKindL2TP
+	}
+	return enqueueClientSyncTask(kind, vpnSyncPayload{ClientName: name, Kill: kill})
+}
+
 // enqueueOpenVPNClientSyncTask inserts a client-sync task with a
 // payload-aware supersede. The generic (kind, inbound) supersede
 // cannot be used here: client-sync shares its (openvpn, 0) slot with
@@ -139,6 +164,18 @@ func EnqueueOpenVPNClientRevoke(name string) error {
 //   - nothing here ever touches install tasks or other clients'
 //     revokes.
 func enqueueOpenVPNClientSyncTask(payload vpnSyncPayload) error {
+	return enqueueClientSyncTask(model.VpnInboundKindOpenVPN, payload)
+}
+
+// enqueueClientSyncTask is the shared payload-aware client-sync
+// insert. Supersede discipline (per kind): a plain convergence
+// supersedes queued plain convergences (the convergence is
+// idempotent and reads current DB state, so one pending copy covers
+// any number of edits); a per-client deferred task (an OpenVPN
+// revoke, a module kill) supersedes only the same kind of task for
+// the SAME client; nothing here touches install tasks, inbound
+// syncs/removes, or other clients' deferred work.
+func enqueueClientSyncTask(kind string, payload vpnSyncPayload) error {
 	db := database.GetDB()
 	if db == nil {
 		return errors.New("db not initialized")
@@ -149,20 +186,22 @@ func enqueueOpenVPNClientSyncTask(payload vpnSyncPayload) error {
 	}
 	var existing []model.VpnSyncTask
 	if err := db.Where("kind = ? AND inbound_id = ? AND action = ?",
-		model.VpnInboundKindOpenVPN, 0, model.VpnSyncActionClientSync).
+		kind, 0, model.VpnSyncActionClientSync).
 		Find(&existing).Error; err != nil {
 		return fmt.Errorf("load queued client syncs: %w", err)
 	}
+	perClient := payload.Revoke || payload.Kill
 	for i := range existing {
 		var queued vpnSyncPayload
 		if existing[i].Payload != "" {
 			_ = json.Unmarshal([]byte(existing[i].Payload), &queued)
 		}
+		queuedPerClient := queued.Revoke || queued.Kill
 		superseded := false
-		if payload.Revoke {
-			superseded = queued.Revoke && queued.ClientName == payload.ClientName
+		if perClient {
+			superseded = queuedPerClient && queued.ClientName == payload.ClientName
 		} else {
-			superseded = !queued.Revoke
+			superseded = !queuedPerClient
 		}
 		if superseded {
 			if err := db.Where("id = ?", existing[i].Id).
@@ -172,7 +211,7 @@ func enqueueOpenVPNClientSyncTask(payload vpnSyncPayload) error {
 		}
 	}
 	task := &model.VpnSyncTask{
-		Kind:      model.VpnInboundKindOpenVPN,
+		Kind:      kind,
 		InboundId: 0,
 		Action:    model.VpnSyncActionClientSync,
 		Payload:   string(data),
@@ -337,6 +376,9 @@ func defaultExecuteVpnSyncTask(task *model.VpnSyncTask) error {
 		return svc.SyncOpenVPNInbound(ib)
 	case model.VpnInboundKindOpenConnect:
 		svc := NewOpenConnectService()
+		if task.Action == model.VpnSyncActionClientSync {
+			return executeOpenConnectClientSyncTask(svc, payload)
+		}
 		if task.Action == model.VpnSyncActionRemove {
 			if payload.Inbound == nil {
 				return errors.New("remove task carries no inbound snapshot")
@@ -366,6 +408,9 @@ func defaultExecuteVpnSyncTask(task *model.VpnSyncTask) error {
 		}
 		return svc.SyncOpenConnectInbound(ib)
 	case model.VpnInboundKindIKEv2, model.VpnInboundKindL2TP:
+		if task.Action == model.VpnSyncActionClientSync {
+			return executeIPSecClientSyncTask(payload)
+		}
 		// One shared strongSwan stack: every registry change is the
 		// same global re-render, for syncs and removals alike.
 		return NewL2TPService().ResyncDaemon()
@@ -392,6 +437,59 @@ func executeOpenVPNClientSyncTask(svc *OpenVPNService, payload vpnSyncPayload) e
 		return err
 	}
 	svc.EnforceDeviceLimits()
+	return nil
+}
+
+// executeOpenConnectClientSyncTask converges one OC client's
+// daemon-side state from the DB: a live row gets its ocpasswd entry,
+// lock state and per-user config on its entitled inbounds (stale
+// entries elsewhere removed); a vanished row gets its entries removed
+// everywhere. A kill payload (delete / disable) also terminates the
+// client's live sessions — after the entitlement pass, so a disabled
+// user is locked in ocpasswd before the kill lands.
+func executeOpenConnectClientSyncTask(svc *OpenConnectService, payload vpnSyncPayload) error {
+	name := payload.ClientName
+	if name == "" {
+		return errors.New("openconnect client-sync task carries no client name")
+	}
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	var user model.OpenConnectUser
+	err := db.Where("name = ?", name).First(&user).Error
+	switch {
+	case err == nil:
+		if syncErr := svc.syncClientEntitlement(&user); syncErr != nil {
+			return syncErr
+		}
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		for _, rt := range svc.allOcRuntimes() {
+			_ = svc.ocpasswdDeleteFor(rt, name)
+			svc.ocpasswdForgetLockFor(rt, name)
+			_ = os.Remove(filepath.Join(rt.PerUserDir, name))
+		}
+	default:
+		return err
+	}
+	if payload.Kill {
+		_ = svc.KillClient(name)
+	}
+	return nil
+}
+
+// executeIPSecClientSyncTask converges the shared IPsec secrets from
+// the DB (SyncSecrets re-renders chap-secrets + ipsec.secrets from
+// current rows and reloads strongSwan). A kill payload (delete /
+// disable) also terminates the client's live PPP sessions.
+func executeIPSecClientSyncTask(payload vpnSyncPayload) error {
+	svc := NewL2TPService()
+	if err := svc.SyncSecrets(); err != nil {
+		return err
+	}
+	if payload.Kill && payload.ClientName != "" {
+		_ = svc.KillClient(payload.ClientName)
+	}
 	return nil
 }
 

@@ -144,7 +144,14 @@ func (st L2TPSettings) remoteHost() string {
 func L2TPSubEndpoint() (host string, psk string) {
 	st := loadL2TPSettings()
 	_, l2tpInbound := loadIPSecInbounds()
+	// Shared chain (fixed12): module remote host -> the L2TP inbound's
+	// own remoteHost -> attached Host override. The inbound step was
+	// missing, so the subscription /info blocks advertised the raw
+	// server IP whenever the module setting was unset.
 	host = st.remoteHost()
+	if l2tpInbound != nil && strings.TrimSpace(l2tpInbound.RemoteHost) != "" {
+		host = strings.TrimSpace(l2tpInbound.RemoteHost)
+	}
 	if addr, _, _, ok := VpnInboundHostOverride(l2tpInbound); ok {
 		host = addr
 	}
@@ -811,7 +818,7 @@ func (s *L2TPService) AddClientWithSub(name string, password string, totalGB int
 		if err := db.Save(&existing).Error; err != nil {
 			return err
 		}
-		return s.SyncSecrets()
+		return EnqueueModuleClientSync(model.VpnInboundKindL2TP, existing.Name, false)
 	}
 	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, subId, email, ownerAdminId...)
 }
@@ -869,7 +876,10 @@ func (s *L2TPService) addClientInternal(name string, password string, totalGB in
 	}
 	// Fresh user: baseline the entitled set at zero.
 	initVpnUserBaselines(vpnBaselineUserIPsec, "", user.Name, user.InboundIds)
-	return s.SyncSecrets()
+	// fixed12: secrets convergence (incl. the rereadsecrets reload)
+	// moves to the durable client-sync queue; the row already landed,
+	// so a wedged reload must not fail the create.
+	return EnqueueModuleClientSync(model.VpnInboundKindL2TP, user.Name, false)
 }
 
 // UpdateClient updates limits/password/enable state and re-renders secrets.
@@ -899,10 +909,9 @@ func (s *L2TPService) UpdateClient(name string, password string, totalGB int64, 
 	if err := db.Save(&user).Error; err != nil {
 		return err
 	}
-	if !enable {
-		_ = s.KillClient(name)
-	}
-	return s.SyncSecrets()
+	// fixed12: secrets convergence + the disable path's session kill
+	// move to the durable client-sync queue.
+	return EnqueueModuleClientSync(model.VpnInboundKindL2TP, user.Name, !enable)
 }
 
 // ResetClientTraffic zeroes the user's counters and session bookkeeping.
@@ -938,12 +947,13 @@ func (s *L2TPService) DeleteClient(name string) error {
 	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
 		return fmt.Errorf("client '%s' not found", name)
 	}
-	_ = s.KillClient(name)
 	_ = db.Where("name = ?", name).Delete(&model.L2TPSession{}).Error
 	if err := db.Delete(&user).Error; err != nil {
 		return err
 	}
-	return s.SyncSecrets()
+	// fixed12: the session kill + secrets re-render (which drops the
+	// user's lines) are the queued task's job.
+	return EnqueueModuleClientSync(model.VpnInboundKindL2TP, name, true)
 }
 
 // FindUserBySubIdOrEmail resolves a subscription identity to the L2TP user.
@@ -969,6 +979,9 @@ func (s *L2TPService) GenerateMobileConfig(user *model.L2TPUser) (string, error)
 		return "", errors.New("L2TP PSK is not configured")
 	}
 	server := st.remoteHost()
+	if l2tpInbound != nil && strings.TrimSpace(l2tpInbound.RemoteHost) != "" {
+		server = strings.TrimSpace(l2tpInbound.RemoteHost)
+	}
 	if addr, _, _, ok := VpnInboundHostOverride(l2tpInbound); ok {
 		server = addr
 	}

@@ -170,11 +170,14 @@ func OpenConnectSubEndpoint() (host string, port int, certPin string) {
 	svc := NewOpenConnectService()
 	host, port = st.remoteHost(), st.RemotePort
 	if def, err := NewVpnInboundService().DefaultInbound(model.VpnInboundKindOpenConnect); err == nil && def != nil {
-		if addr, hostPort, _, ok := VpnInboundHostOverride(def); ok {
-			host = addr
-			if hostPort > 0 {
-				port = hostPort
-			}
+		// fixed12: resolve through the same chain as the per-inbound
+		// profile (ConnectHostPort): Host override -> inbound
+		// remoteHost -> module remote host -> server IP. The legacy
+		// code skipped the inbound remoteHost step.
+		h, p := svc.ConnectHostPort(def)
+		host = h
+		if n, err := strconv.Atoi(p); err == nil && n > 0 {
+			port = n
 		}
 	}
 	return host, port, svc.CertPin()
@@ -726,7 +729,7 @@ func (s *OpenConnectService) AddClientWithSub(name string, password string, tota
 		if err := db.Save(&existing).Error; err != nil {
 			return err
 		}
-		return s.syncClientEntitlement(&existing)
+		return EnqueueModuleClientSync(model.VpnInboundKindOpenConnect, existing.Name, false)
 	}
 	return s.addClientInternal(name, password, totalGB, expiryTime, limitIP, subId, email, "", 0, ownerAdminId...)
 }
@@ -786,23 +789,19 @@ func (s *OpenConnectService) addClientInternal(name string, password string, tot
 		InboundIds:   inboundIds,
 		SpeedLimit:   speedLimit,
 	}
-	// Create the ocpasswd entries on the entitled inbounds first (legacy
-	// ordering: a daemon-side failure leaves no DB row behind).
-	for _, rt := range s.entitledOcRuntimes(user) {
-		if err := s.ocpasswdSetFor(rt, name, password); err != nil {
-			return err
-		}
-		s.ocpasswdForgetLockFor(rt, name)
-	}
 	if user.SubId == "" {
 		user.SubId = RandomOpenVPNSubId()
 	}
+	// fixed12: the DB row commits FIRST and the ocpasswd materialisation
+	// moves to the durable client-sync queue. The old ordering ran
+	// ocpasswd inline before the insert, so on a host with dead dbus
+	// the create burned the whole exec deadline and rolled back.
 	if err := db.Create(user).Error; err != nil {
-		return fmt.Errorf("ocpasswd entry created but failed to save to database: %w", err)
+		return fmt.Errorf("failed to save client to database: %w", err)
 	}
 	// Fresh user: baseline the entitled set at zero.
 	initVpnUserBaselines(vpnBaselineUserOpenConnect, "", user.Name, user.InboundIds)
-	return s.syncClientEntitlement(user)
+	return EnqueueModuleClientSync(model.VpnInboundKindOpenConnect, user.Name, false)
 }
 
 // UpdateClient updates limits/password/enable state and re-syncs ocserv.
@@ -861,13 +860,10 @@ func (s *OpenConnectService) updateClientInternal(name string, password string, 
 			oldStored, user.InboundIds, user.Up, user.Down)
 	}
 
-	// Full entitlement re-sync: password + lock state + per-user config on
-	// the entitled inbounds, stale entries removed everywhere else.
-	syncErr := s.syncClientEntitlement(&user)
-	if !enable {
-		_ = s.KillClient(name)
-	}
-	return syncErr
+	// fixed12: the entitlement re-sync (ocpasswd + lock state +
+	// per-user config) and the disable path's session kill move to
+	// the durable client-sync queue; the request only commits the row.
+	return EnqueueModuleClientSync(model.VpnInboundKindOpenConnect, user.Name, !enable)
 }
 
 // ResetClientTraffic zeroes the user's counters and session bookkeeping.
@@ -902,14 +898,15 @@ func (s *OpenConnectService) DeleteClient(name string) error {
 	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
 		return fmt.Errorf("client '%s' not found", name)
 	}
-	_ = s.KillClient(name)
-	for _, rt := range s.allOcRuntimes() {
-		_ = s.ocpasswdDeleteFor(rt, name)
-		s.ocpasswdForgetLockFor(rt, name)
-		_ = os.Remove(filepath.Join(rt.PerUserDir, name))
-	}
+	// fixed12: row + session bookkeeping go inline (cheap, and the row
+	// disappearing first is the anti-resurrection guarantee); the
+	// ocpasswd removal, per-user cleanup and session kill are the
+	// queued task's job.
 	_ = db.Where("name = ?", name).Delete(&model.OpenConnectSession{}).Error
-	return db.Delete(&user).Error
+	if err := db.Delete(&user).Error; err != nil {
+		return err
+	}
+	return EnqueueModuleClientSync(model.VpnInboundKindOpenConnect, name, true)
 }
 
 // FindUserBySubIdOrEmail resolves a subscription identity to the OC user.

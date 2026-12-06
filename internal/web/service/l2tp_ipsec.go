@@ -616,7 +616,8 @@ func (s *L2TPService) SetClientInbounds(name string, ids []int) error {
 	// change (gains baseline at current counters, losses drop).
 	syncVpnUserBaselines(vpnBaselineUserIPsec, "", user.Name,
 		oldStored, model.FormatInboundIds(ids), user.Up, user.Down)
-	return s.SyncSecrets()
+	// fixed12: secrets convergence moves to the durable client-sync queue.
+	return EnqueueModuleClientSync(model.VpnInboundKindL2TP, user.Name, false)
 }
 
 // --- service-level artifact builders (used by the controller) --------------

@@ -1397,6 +1397,59 @@ func (s *OpenVPNService) BuildAllInOneProfile(user *model.OpenVPNUser) (profile 
 	return MergeOpenVPNRemotes(profile, extraRemotes), skipped, nil
 }
 
+// ErrNoEntitledOpenVPNInbound reports that a user has no entitled,
+// enabled OpenVPN inbound in their own scope, so no combined profile
+// can be built for them. Subscription handlers map it to 404, exactly
+// like the per-inbound and all-in-one downloads do when nothing is
+// available.
+var ErrNoEntitledOpenVPNInbound = errors.New("user is not entitled to any enabled OpenVPN inbound")
+
+// BuildCombinedProfile builds the subscription's headline OpenVPN
+// download (/{subid}/openvpn.ovpn): the user's entitled, enabled
+// OpenVPN inbounds of their OWN scope, each rendered in full by
+// GetClientConfigForInbound (so remote host/port/proto, tls-crypt and
+// auth mode match the per-inbound downloads byte for byte) and
+// concatenated into one file. This is the same set /info exposes as
+// openvpn.profiles for an inbound-scope user.
+//
+// The legacy GetClientConfig it replaces was scope-blind in effect:
+// it always rendered the module settings' endpoint (server IP, port
+// 1194, proto tcp), so an identity entitled only to a named inbound
+// received a profile for a server they were never entitled to.
+//
+// When the user's scope has no registry rows at all (a pre-registry
+// install), the historic settings-driven profile is served unchanged.
+func (s *OpenVPNService) BuildCombinedProfile(user *model.OpenVPNUser) (string, error) {
+	if user == nil {
+		return "", errors.New("user is nil")
+	}
+	inbounds := s.listOpenVPNInboundsScoped(user.EffectiveScope())
+	if len(inbounds) == 0 {
+		return s.GetClientConfig(user.Name, "", 0, false)
+	}
+	entitled := EntitledInboundIds(user.InboundIds, model.VpnInboundKindOpenVPN, inbounds)
+	entitledSet := make(map[int]bool, len(entitled))
+	for _, id := range entitled {
+		entitledSet[id] = true
+	}
+	var profiles []string
+	for i := range inbounds {
+		ib := &inbounds[i]
+		if !entitledSet[ib.Id] || !ib.Enable {
+			continue
+		}
+		profile, err := s.GetClientConfigForInbound(user, ib)
+		if err != nil {
+			return "", err
+		}
+		profiles = append(profiles, strings.TrimSpace(profile))
+	}
+	if len(profiles) == 0 {
+		return "", ErrNoEntitledOpenVPNInbound
+	}
+	return strings.Join(profiles, "\n\n") + "\n", nil
+}
+
 // --- certificate replacement ------------------------------------------------
 
 // issueClientCert issues a fresh client certificate for name via

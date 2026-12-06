@@ -14,9 +14,10 @@ import (
 
 // Multi-inbound subscription delivery: per-inbound OpenVPN profiles, the
 // all-in-one OpenVPN profile, the OpenConnect connect-URL QR, and the IKEv2
-// delivery artifacts. The legacy endpoints (/{subid}/openvpn.ovpn,
-// /{subid}/l2tp.mobileconfig, /{subid}/info) are untouched and keep serving
-// the DEFAULT inbound exactly as before.
+// delivery artifacts. The legacy endpoints (/{subid}/l2tp.mobileconfig,
+// /{subid}/info) are untouched and keep serving the DEFAULT inbound exactly
+// as before; /{subid}/openvpn.ovpn serves the combined profile built from
+// the identity's entitled inbounds (see OpenVPNService.BuildCombinedProfile).
 
 // resolveOpenVPNUserForSub mirrors subOpenVPN's identity chain (sub_id,
 // then name/email, then Xray client emails, then the client record).

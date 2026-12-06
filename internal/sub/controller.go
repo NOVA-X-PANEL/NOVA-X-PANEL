@@ -802,9 +802,16 @@ func (a *SUBController) subOpenVPN(c *gin.Context) {
 	}
 
 	ovpnService := service.NewOpenVPNService()
-	// Keep account credentials out of subscription downloads. OpenVPN clients
-	// will prompt the user for username and password when the tunnel connects.
-	conf, err := ovpnService.GetClientConfig(ovpnUser.Name, "", 0, false)
+	// The headline download is the combined profile: one full profile
+	// per entitled, enabled OpenVPN inbound of the user's own scope —
+	// the same set /info lists as openvpn.profiles. (It used to render
+	// the legacy settings-driven profile here, which always pointed at
+	// the module endpoint regardless of the user's entitlements.)
+	conf, err := ovpnService.BuildCombinedProfile(&ovpnUser)
+	if errors.Is(err, service.ErrNoEntitledOpenVPNInbound) {
+		c.String(http.StatusNotFound, "OpenVPN profile not found for this subscription")
+		return
+	}
 	if err != nil {
 		c.String(http.StatusInternalServerError, "failed to generate configuration: "+err.Error())
 		return

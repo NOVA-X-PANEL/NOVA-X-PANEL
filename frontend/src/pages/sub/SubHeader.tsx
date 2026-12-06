@@ -62,6 +62,23 @@ export default function SubHeader({ title, sId, email, lang, onLangChange }: Sub
         <span className="sub-brand-mark" aria-hidden="true">
           {initial ?? <WifiOutlined />}
         </span>
+        {/* Same Christmas tree the panel sidebar carries (AppSidebar). */}
+        <svg
+          className="xmas-tree"
+          width="22"
+          height="30"
+          viewBox="0 0 24 32"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="M12 1l1.4 2.8L16.5 4l-2.2 2.2.5 3.1L12 7.8l-2.8 1.5.5-3.1L7.5 4l3.1-.2z" fill="#f2c14e" />
+          <path d="M12 6l5 6h-3.4L18 18h-3.2l4 6H5.2l4-6H6l4.4-6H7z" fill="#2f9e5f" />
+          <rect x="10.6" y="24" width="2.8" height="4" rx="0.6" fill="#8a5a33" />
+          <circle cx="9.4" cy="14.6" r="1.05" fill="#e0342f" />
+          <circle cx="14.8" cy="17.4" r="1.05" fill="#f2c14e" />
+          <circle cx="10.2" cy="20.6" r="1.05" fill="#f5f1e6" />
+          <circle cx="15.4" cy="22.4" r="0.9" fill="#e0342f" />
+        </svg>
         <div className="sub-brand-text">
           <div
             className="sub-brand-title"
@@ -69,7 +86,7 @@ export default function SubHeader({ title, sId, email, lang, onLangChange }: Sub
             style={{ display: 'flex', alignItems: 'center', gap: 8 }}
           >
             <span>{title || t('subscription.title')}</span>
-            <Tag color="purple" className="sub-pro-tunnel-tag">
+            <Tag color="red" className="sub-pro-tunnel-tag">
               PRO TUNNEL
             </Tag>
           </div>

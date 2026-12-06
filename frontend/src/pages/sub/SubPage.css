@@ -818,3 +818,119 @@ a.sub-row-title:hover {
   border-color: #c4b5fd;
   color: #5b21b6;
 }
+
+/* ---------------------------------------------------------- Christmas edition
+   Same pine / crimson / gold palette as the panel's Christmas theme
+   (frontend/src/styles/christmas.css). Only the page's own --sub-* variables
+   and a few decorative accents are re-pointed; no layout metrics change.
+   Snowfall + the top light string come from the shared ChristmasOverlay. */
+
+.subscription-page {
+  --sub-grad-from: #d7263d;
+  --sub-grad-to: #b45309;
+  --sub-ink-from: #9f1239;
+  --sub-ink-to: #166534;
+  --sub-accent: #177245;
+  --bg-page: linear-gradient(135deg, #fdf3e0 0%, #e6f2e2 52%, #fbe7e4 100%);
+  --sub-card-bg: rgba(255, 253, 247, 0.78);
+  --sub-card-border: rgba(242, 193, 78, 0.55);
+  --sub-card-shadow: 0 1px 3px rgba(20, 40, 24, 0.06), 0 20px 56px rgba(23, 114, 69, 0.18);
+  --sub-card-sheen: linear-gradient(
+    135deg,
+    rgba(242, 193, 78, 0.5),
+    rgba(255, 255, 255, 0) 42%,
+    rgba(215, 38, 61, 0.2) 88%
+  );
+  --sub-blob-1: rgba(47, 158, 95, 0.5);
+  --sub-blob-2: rgba(215, 38, 61, 0.38);
+  --sub-grid: rgba(23, 114, 69, 0.07);
+  --sub-hairline: linear-gradient(90deg, rgba(215, 38, 61, 0.45), rgba(242, 193, 78, 0.55), rgba(47, 158, 95, 0.45));
+  --sub-tile-bg: rgba(23, 114, 69, 0.05);
+  --sub-tile-border: rgba(23, 114, 69, 0.13);
+  --sub-row-bg: rgba(23, 114, 69, 0.045);
+  --sub-row-border: rgba(23, 114, 69, 0.12);
+  --sub-row-bg-hover: rgba(23, 114, 69, 0.09);
+  --sub-row-border-hover: rgba(23, 114, 69, 0.32);
+  --sub-row-glow: rgba(215, 38, 61, 0.25);
+  --sub-glass-bg: rgba(255, 253, 247, 0.65);
+}
+
+.subscription-page.is-dark {
+  --sub-grad-from: #35c26e;
+  --sub-grad-to: #f2c14e;
+  --sub-ink-from: #5fd68d;
+  --sub-ink-to: #f5cf6e;
+  --sub-accent: #35c26e;
+  --bg-page: #07130c;
+  --sub-card-bg: rgba(10, 22, 14, 0.88);
+  --sub-card-border: rgba(242, 193, 78, 0.35);
+  --sub-card-shadow: 0 16px 48px rgba(0, 0, 0, 0.75), 0 0 28px rgba(215, 38, 61, 0.22);
+  --sub-card-sheen: linear-gradient(
+    135deg,
+    rgba(242, 193, 78, 0.28),
+    rgba(255, 255, 255, 0) 42%,
+    rgba(47, 158, 95, 0.3) 88%
+  );
+  --sub-blob-1: rgba(47, 158, 95, 0.35);
+  --sub-blob-2: rgba(215, 38, 61, 0.3);
+  --sub-grid: rgba(53, 194, 110, 0.06);
+  --sub-hairline: linear-gradient(90deg, #e0342f, #f2c14e, #35c26e, #e0342f);
+  --sub-tile-bg: rgba(16, 32, 20, 0.85);
+  --sub-tile-border: rgba(53, 194, 110, 0.2);
+  --sub-row-bg: rgba(10, 22, 14, 0.8);
+  --sub-row-border: rgba(53, 194, 110, 0.22);
+  --sub-row-bg-hover: rgba(16, 32, 20, 0.95);
+  --sub-row-border-hover: rgba(242, 193, 78, 0.5);
+  --sub-row-glow: rgba(215, 38, 61, 0.5);
+  --sub-glass-bg: rgba(10, 22, 14, 0.78);
+}
+
+.subscription-page.is-dark.is-ultra {
+  --bg-page: #030604;
+  --sub-card-bg: rgba(6, 12, 8, 0.94);
+  --sub-card-border: rgba(242, 193, 78, 0.4);
+  --sub-card-shadow: 0 20px 60px rgba(0, 0, 0, 0.9), 0 0 32px rgba(47, 158, 95, 0.28);
+  --sub-blob-1: rgba(47, 158, 95, 0.25);
+  --sub-blob-2: rgba(215, 38, 61, 0.2);
+  --sub-grid: rgba(53, 194, 110, 0.045);
+  --sub-glass-bg: rgba(6, 12, 8, 0.88);
+}
+
+/* Garland strip along the card's top edge, in the light-string colours. */
+.subscription-page .sub-card::after {
+  background: linear-gradient(90deg, #e0342f, #f2c14e, #35c26e, #ff8a5c, #e0342f);
+  box-shadow: 0 0 16px rgba(242, 193, 78, 0.75);
+}
+
+/* The brand mark becomes a holly-crimson tile with a gold ring, like the
+   panel's .brand-mark. */
+.subscription-page .sub-brand-mark {
+  background: linear-gradient(145deg, #d7263d, #8f1d2c);
+  box-shadow:
+    0 0 0 1px rgba(242, 193, 78, 0.65),
+    0 4px 14px rgba(215, 38, 61, 0.45);
+  color: #fff7ea;
+}
+
+/* PRO TUNNEL tag: crimson on gold-tinted glass instead of violet. */
+.subscription-page .sub-pro-tunnel-tag {
+  background: rgba(215, 38, 61, 0.22);
+  border-color: #d7263d;
+  color: #f5cf6e;
+}
+.subscription-page:not(.is-dark) .sub-pro-tunnel-tag {
+  background: #fdeeda;
+  border-color: #f2c14e;
+  color: #9f1239;
+}
+
+/* OpenVPN nested panels on the light theme: deep pine instead of dark cyan. */
+.subscription-page:not(.is-dark) .sub-openvpn-detail,
+.subscription-page:not(.is-dark) .sub-openvpn-link-panel {
+  color: #14532d;
+}
+.subscription-page:not(.is-dark) .sub-openvpn-credential,
+.subscription-page:not(.is-dark) .sub-openvpn-url {
+  background: rgba(230, 242, 226, 0.9);
+  color: #14532d;
+}

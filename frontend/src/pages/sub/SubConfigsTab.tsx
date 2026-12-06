@@ -60,7 +60,7 @@ export default function SubConfigsTab({ links, onCopy }: SubConfigsTabProps) {
                 text={wireguardConfigFromLink(link, rowTitle)}
                 fileName={`${rowTitle || 'peer'}.conf`}
                 qrRemark={rowTitle}
-                tagColor="cyan"
+                tagColor="green"
               />
             )}
             {isAmneziawgLink && (

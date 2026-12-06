@@ -92,8 +92,8 @@ interface SubLinksTabProps {
 const appendRawView = (url: string) => `${url}${url.includes('?') ? '&' : '?'}view=raw`;
 
 const neonStyle = {
-  borderColor: 'rgba(8, 145, 178, 0.5)',
-  boxShadow: '0 0 10px rgba(8, 145, 178, 0.2)',
+  borderColor: 'rgba(29, 122, 74, 0.5)',
+  boxShadow: '0 0 10px rgba(29, 122, 74, 0.2)',
 };
 
 export default function SubLinksTab({
@@ -127,12 +127,12 @@ export default function SubLinksTab({
 
   const ovpnCardStyle = {
     background:
-      'linear-gradient(145deg, rgba(8, 145, 178, 0.06) 0%, rgba(8, 145, 178, 0.12) 100%)',
-    border: '1px solid rgba(8, 145, 178, 0.4)',
+      'linear-gradient(145deg, rgba(29, 122, 74, 0.06) 0%, rgba(29, 122, 74, 0.12) 100%)',
+    border: '1px solid rgba(29, 122, 74, 0.4)',
     borderRadius: '16px',
     padding: '28px',
     marginTop: '16px',
-    boxShadow: '0 0 25px rgba(8, 145, 178, 0.12), inset 0 1px 0 rgba(8, 145, 178, 0.1)',
+    boxShadow: '0 0 25px rgba(29, 122, 74, 0.12), inset 0 1px 0 rgba(29, 122, 74, 0.1)',
     position: 'relative',
     overflow: 'hidden',
   } as const;
@@ -146,7 +146,7 @@ export default function SubLinksTab({
         right: 0,
         height: '2px',
         background:
-          'linear-gradient(90deg, transparent, #0891b2, #00e5ff, #0891b2, transparent)',
+          'linear-gradient(90deg, transparent, #1d7a4a, #f2c14e, #1d7a4a, transparent)',
         animation: 'sub-openvpn-scanline 3s linear infinite',
       }}
     />
@@ -159,11 +159,11 @@ export default function SubLinksTab({
           width: '44px',
           height: '44px',
           borderRadius: '12px',
-          background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
+          background: 'linear-gradient(135deg, #1d7a4a 0%, #f2c14e 100%)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          boxShadow: '0 0 20px rgba(8, 145, 178, 0.4)',
+          boxShadow: '0 0 20px rgba(29, 122, 74, 0.4)',
         }}
       >
         <LockOutlined style={{ color: '#000', fontSize: '20px', fontWeight: 900 }} />
@@ -172,7 +172,7 @@ export default function SubLinksTab({
         <h3
           style={{
             margin: 0,
-            color: '#0891b2',
+            color: '#1d7a4a',
             fontSize: '20px',
             fontWeight: 700,
             letterSpacing: '0.5px',
@@ -183,7 +183,7 @@ export default function SubLinksTab({
         <p
           style={{
             margin: '4px 0 0',
-            color: 'rgba(8, 145, 178, 0.7)',
+            color: 'rgba(29, 122, 74, 0.7)',
             fontSize: '13px',
             fontFamily: 'monospace',
           }}
@@ -212,7 +212,7 @@ export default function SubLinksTab({
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
-            color: 'rgba(8, 145, 178, 0.8)',
+            color: 'rgba(29, 122, 74, 0.8)',
             fontSize: '12px',
             textTransform: 'uppercase',
             letterSpacing: '1px',
@@ -236,10 +236,10 @@ export default function SubLinksTab({
               fontSize: '16px',
               fontWeight: 700,
               fontFamily: 'monospace',
-              background: 'rgba(0, 229, 255, 0.1)',
+              background: 'rgba(242, 193, 78, 0.12)',
               padding: '8px 12px',
               borderRadius: '8px',
-              border: '1px solid rgba(8, 145, 178, 0.3)',
+              border: '1px solid rgba(29, 122, 74, 0.3)',
             }}
           >
             {value}
@@ -249,7 +249,7 @@ export default function SubLinksTab({
             type="text"
             icon={<CopyOutlined />}
             onClick={() => onCopy(value)}
-            style={{ color: '#0891b2' }}
+            style={{ color: '#1d7a4a' }}
           />
         </div>
       </div>
@@ -299,7 +299,7 @@ export default function SubLinksTab({
           display: 'flex',
           alignItems: 'center',
           gap: '8px',
-          color: 'rgba(8, 145, 178, 0.8)',
+          color: 'rgba(29, 122, 74, 0.8)',
           fontSize: '12px',
           textTransform: 'uppercase',
           letterSpacing: '1px',
@@ -317,7 +317,7 @@ export default function SubLinksTab({
               fontFamily: 'monospace',
               padding: '10px 12px',
               borderRadius: '8px',
-              border: '1px solid rgba(8, 145, 178, 0.2)',
+              border: '1px solid rgba(29, 122, 74, 0.2)',
               display: 'block',
               wordBreak: 'break-all',
             }}
@@ -329,7 +329,7 @@ export default function SubLinksTab({
           <Button
             icon={<CopyOutlined />}
             onClick={() => onCopy(url)}
-            style={{ color: '#0891b2' }}
+            style={{ color: '#1d7a4a' }}
           />
           {withDownloadAction && (
             <Button
@@ -338,9 +338,9 @@ export default function SubLinksTab({
               rel="noopener noreferrer"
               icon={<DownloadOutlined />}
               style={{
-                color: '#00e5ff',
-                background: 'rgba(8, 145, 178, 0.1)',
-                borderColor: 'rgba(8, 145, 178, 0.3)',
+                color: '#f2c14e',
+                background: 'rgba(29, 122, 74, 0.1)',
+                borderColor: 'rgba(29, 122, 74, 0.3)',
               }}
             />
           )}
@@ -355,7 +355,7 @@ export default function SubLinksTab({
       className="sub-openvpn-footer"
       style={{
         paddingTop: '16px',
-        borderTop: '1px solid rgba(8, 145, 178, 0.15)',
+        borderTop: '1px solid rgba(29, 122, 74, 0.15)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -580,7 +580,7 @@ export default function SubLinksTab({
                     <h3
                       style={{
                         margin: 0,
-                        color: '#0891b2',
+                        color: '#1d7a4a',
                         fontSize: '20px',
                         fontWeight: 700,
                         letterSpacing: '0.5px',
@@ -591,7 +591,7 @@ export default function SubLinksTab({
                     <p
                       style={{
                         margin: '4px 0 0',
-                        color: 'rgba(8, 145, 178, 0.7)',
+                        color: 'rgba(29, 122, 74, 0.7)',
                         fontSize: '13px',
                         fontFamily: 'monospace',
                       }}
@@ -607,12 +607,12 @@ export default function SubLinksTab({
                     rel="noopener noreferrer"
                     size="large"
                     style={{
-                      background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
+                      background: 'linear-gradient(135deg, #1d7a4a 0%, #f2c14e 100%)',
                       border: 'none',
                       borderRadius: '10px',
                       fontWeight: 600,
                       padding: '10px 20px',
-                      boxShadow: '0 0 20px rgba(8, 145, 178, 0.4)',
+                      boxShadow: '0 0 20px rgba(29, 122, 74, 0.4)',
                       transition: 'all 0.3s ease',
                     }}
                   >
@@ -629,7 +629,7 @@ export default function SubLinksTab({
               <div
                 className="sub-openvpn-cyber-card sub-openvpn-allinone-card"
                 style={{
-                  border: '1px solid rgba(8, 145, 178, 0.4)',
+                  border: '1px solid rgba(29, 122, 74, 0.4)',
                   borderRadius: '16px',
                   padding: '16px 20px',
                   marginTop: '16px',
@@ -640,7 +640,7 @@ export default function SubLinksTab({
                   gap: '12px',
                 }}
               >
-                <span style={{ fontWeight: 700, fontSize: '15px', color: '#0891b2' }}>
+                <span style={{ fontWeight: 700, fontSize: '15px', color: '#1d7a4a' }}>
                   {t('subscription.allInOneProfile')}
                 </span>
                 <Button
@@ -649,9 +649,9 @@ export default function SubLinksTab({
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{
-                    color: '#00e5ff',
-                    background: 'rgba(8, 145, 178, 0.1)',
-                    borderColor: 'rgba(8, 145, 178, 0.3)',
+                    color: '#f2c14e',
+                    background: 'rgba(29, 122, 74, 0.1)',
+                    borderColor: 'rgba(29, 122, 74, 0.3)',
                     borderRadius: '10px',
                     fontWeight: 600,
                   }}
@@ -686,12 +686,12 @@ export default function SubLinksTab({
                   rel="noopener noreferrer"
                   size="large"
                   style={{
-                    background: 'linear-gradient(135deg, #0891b2 0%, #00e5ff 100%)',
+                    background: 'linear-gradient(135deg, #1d7a4a 0%, #f2c14e 100%)',
                     border: 'none',
                     borderRadius: '10px',
                     fontWeight: 600,
                     padding: '10px 20px',
-                    boxShadow: '0 0 20px rgba(8, 145, 178, 0.4)',
+                    boxShadow: '0 0 20px rgba(29, 122, 74, 0.4)',
                     transition: 'all 0.3s ease',
                   }}
                 >

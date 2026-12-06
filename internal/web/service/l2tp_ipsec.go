@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 // Multi-inbound IPsec support for the L2TP module (Ovira study §2.4/§2.5):
@@ -459,6 +461,15 @@ type IPSecLiveSession struct {
 
 var (
 	ipsecSAHeaderRe = regexp.MustCompile(`^([A-Za-z0-9_.-]+)\[(\d+)\]:`)
+	// The remote endpoint of an ESTABLISHED SA header:
+	// "local[local-id]...remote[remote-id]". For EAP conns the remote-id
+	// IS the user's EAP identity — real strongSwan statusall output has
+	// no separate identity line (verified live, strongSwan 5.9.13).
+	ipsecSAHeaderRemoteRe = regexp.MustCompile(`\.\.\.\S+?\[([^\]]+)\]`)
+	// Conn-definition lines in the "Connections:" section ("IKEv2-EAP:"
+	// and its repeated-name sub-lines). SA/CHILD lines never match: a
+	// "[n]:"/"{n}:" suffix intervenes before the colon.
+	ipsecConnDefRe  = regexp.MustCompile(`^([A-Za-z0-9_.-]+):(\s|$)`)
 	ipsecEAPIdentRe = regexp.MustCompile(`Remote EAP identity:\s*(\S+)`)
 	ipsecBytesInRe  = regexp.MustCompile(`(\d+)\s+bytes_i|bytes_i\s*\(\s*(\d+)`)
 	ipsecBytesOutRe = regexp.MustCompile(`(\d+)\s+bytes_o|bytes_o\s*\(\s*(\d+)`)
@@ -479,17 +490,40 @@ func ipsecByteCount(re *regexp.Regexp, line string) (int64, bool) {
 }
 
 // ParseIPSecStatusAll parses `ipsec statusall` output into live IKE SAs.
-// Tolerant, regex-based: IKE SA header lines ("IKEv2-ikev2[3]: ESTABLISHED
-// …") open a session, "Remote EAP identity:" lines name its user, and the
-// CHILD_SA counter lines ("… N bytes_i …, M bytes_o …") fill the counters.
-// SAs without an EAP identity are returned with an empty Identity. Pure
+// Tolerant, regex-based: IKE SA header lines ("IKEv2-EAP[6]: ESTABLISHED
+// …") open a session and name its user — for EAP conns the identity is
+// the bracketed remote ID in the header itself ("…10.10.1.2[alice]"),
+// which is the ONLY place real strongSwan statusall prints it (there is
+// no "Remote EAP identity:" line in statusall; that line is still
+// honoured when present). The CHILD_SA counter lines ("… N bytes_i …,
+// M bytes_o …") fill the counters. SAs whose identity cannot be
+// attributed to a user are returned with an empty Identity. Pure
 // function — unit tested.
+//
+// Header identities are harvested only for conns the "Connections:"
+// section marks as EAP ("remote: uses EAP… authentication") — a cert or
+// PSK conn's remote ID is not a panel username, and mistaking it for one
+// would make the sync tear down healthy non-EAP SAs as "ineligible".
+// When the output carries no Connections section at all, identities are
+// harvested for every conn (truncated-output fallback). IP-shaped and
+// DN-shaped ("C=…, CN=…") remote IDs are never treated as identities.
 func ParseIPSecStatusAll(output string) []IPSecLiveSession {
 	var sessions []IPSecLiveSession
 	idx := map[string]int{} // conn|unique -> position in sessions
 	var cur *IPSecLiveSession
+	eapConns := map[string]bool{}
+	curConnDef := ""
+	sawConnDef := false
 	for _, line := range strings.Split(output, "\n") {
-		if m := ipsecSAHeaderRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+		trimmed := strings.TrimSpace(line)
+		if m := ipsecConnDefRe.FindStringSubmatch(trimmed); m != nil {
+			curConnDef = m[1]
+			sawConnDef = true
+			if strings.Contains(trimmed, "remote:") && strings.Contains(trimmed, "uses EAP") {
+				eapConns[curConnDef] = true
+			}
+		}
+		if m := ipsecSAHeaderRe.FindStringSubmatch(trimmed); m != nil {
 			key := m[1] + "|" + m[2]
 			if pos, ok := idx[key]; ok {
 				cur = &sessions[pos]
@@ -497,6 +531,13 @@ func ParseIPSecStatusAll(output string) []IPSecLiveSession {
 				sessions = append(sessions, IPSecLiveSession{ConnName: m[1], UniqueId: m[2]})
 				idx[key] = len(sessions) - 1
 				cur = &sessions[len(sessions)-1]
+			}
+			if cur.Identity == "" && (!sawConnDef || eapConns[cur.ConnName]) {
+				if rm := ipsecSAHeaderRemoteRe.FindStringSubmatch(trimmed); rm != nil {
+					if id := strings.TrimSpace(rm[1]); id != "" && net.ParseIP(id) == nil && !strings.Contains(id, "=") {
+						cur.Identity = id
+					}
+				}
 			}
 		}
 		if cur == nil {
@@ -526,12 +567,19 @@ func ParseIPSecStatusAll(output string) []IPSecLiveSession {
 // record (unlike pppd's ip-down hook). Counters are only exact for SAs
 // that stay up across polls. Do not present these numbers as precise.
 func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// 15s, not 5s: the privileged-exec systemd-run probe alone budgets
+	// 8s (systemdRunProbeTimeout), so a 5s caller context lets a slow
+	// probe starve the direct-exec fallback entirely.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	out, err := execModulePrivileged(ctx, "ipsec", "statusall")
 	if err != nil {
-		return // strongSwan not running/installed: nothing to fold, and no
+		// strongSwan not running/installed: nothing to fold, and no
 		// basis for dropping rows (the failure proves nothing about SAs).
+		// Logged, not swallowed: a silent return here is indistinguishable
+		// from "no live SAs" and hid a total IKEv2 accounting outage.
+		logger.Warningf("l2tp: ipsec statusall failed, IKEv2 traffic not folded: %v", err)
+		return
 	}
 	sessions := ParseIPSecStatusAll(string(out))
 	nowMs := time.Now().UnixMilli()
@@ -569,14 +617,18 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 				LastRx: sess.BytesIn, LastTx: sess.BytesOut, UpdatedAt: nowMs,
 			}
 			if sess.BytesIn > 0 || sess.BytesOut > 0 {
-				_ = db.Model(&model.L2TPUser{}).
+				if err := db.Model(&model.L2TPUser{}).
 					Where("LOWER(name) = ?", strings.ToLower(sess.Identity)).
 					Updates(map[string]any{
 						"up":   gorm.Expr("up + ?", sess.BytesIn),
 						"down": gorm.Expr("down + ?", sess.BytesOut),
-					}).Error
+					}).Error; err != nil {
+					logger.Errorf("l2tp: folding IKEv2 counters for %s failed: %v", sess.Identity, err)
+				}
 			}
-			_ = db.Create(&row).Error
+			if err := db.Create(&row).Error; err != nil {
+				logger.Errorf("l2tp: creating IKEv2 session row for %s failed: %v", sess.Identity, err)
+			}
 			continue
 		}
 		// A different UniqueId under the same row key means a NEW SA: its
@@ -585,27 +637,35 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 		dRx := counterDelta(row.LastRx, sess.BytesIn)
 		dTx := counterDelta(row.LastTx, sess.BytesOut)
 		if dRx > 0 || dTx > 0 {
-			_ = db.Model(&model.L2TPUser{}).
+			if err := db.Model(&model.L2TPUser{}).
 				Where("LOWER(name) = ?", strings.ToLower(sess.Identity)).
 				Updates(map[string]any{
 					"up":   gorm.Expr("up + ?", dRx),
 					"down": gorm.Expr("down + ?", dTx),
-				}).Error
+				}).Error; err != nil {
+				logger.Errorf("l2tp: folding IKEv2 counters for %s failed: %v", sess.Identity, err)
+			}
 		}
-		_ = db.Model(&row).Updates(map[string]any{
+		if err := db.Model(&row).Updates(map[string]any{
 			"last_rx": sess.BytesIn, "last_tx": sess.BytesOut,
 			"remote_ip": sess.UniqueId, "updated_at": nowMs, "ended": false,
-		}).Error
+		}).Error; err != nil {
+			logger.Errorf("l2tp: updating IKEv2 session row for %s failed: %v", sess.Identity, err)
+		}
 	}
 
 	// Drop bookkeeping rows whose SA vanished from statusall (its final
 	// bytes after the last sighting are lost — see the limits note above).
 	var rows []model.L2TPSession
-	_ = db.Where("ended = ? AND interface LIKE ?", false, "ikev2:%").Find(&rows).Error
+	if err := db.Where("ended = ? AND interface LIKE ?", false, "ikev2:%").Find(&rows).Error; err != nil {
+		logger.Errorf("l2tp: listing IKEv2 session rows for sweep failed: %v", err)
+	}
 	for i := range rows {
 		key := rows[i].Interface + "|" + strings.ToLower(rows[i].Name)
 		if !liveKeys[key] {
-			_ = db.Model(&rows[i]).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error
+			if err := db.Model(&rows[i]).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error; err != nil {
+				logger.Errorf("l2tp: ending stale IKEv2 session row for %s failed: %v", rows[i].Name, err)
+			}
 		}
 	}
 }

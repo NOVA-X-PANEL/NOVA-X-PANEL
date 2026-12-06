@@ -516,6 +516,15 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 			break
 		}
 	}
+	if ovpnUser.Id == 0 {
+		// Defect #4: a row linked to the identity only by its derived
+		// module name matches none of the direct keys above; resolve
+		// it through the shared identity fold so an OpenVPN-only
+		// identity gets its traffic/plan from the row as well.
+		if id := resolveModuleIdentity(subId, nil); id.ovpn != nil {
+			ovpnUser = *id.ovpn
+		}
+	}
 	if ovpnUser.Id > 0 && len(subs) == 0 {
 		// Fold sibling modules (OpenConnect / L2TP) into the module totals.
 		identity := resolveModuleIdentity(subId, []string{ovpnUser.Name, ovpnUser.Email})
@@ -1128,6 +1137,16 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 			if db.Where("name = ? OR email = ?", clientRec.Email, clientRec.Email).First(&ovpnUser).Error == nil && ovpnUser.Id > 0 {
 				hasOvpn = true
 			}
+		}
+	}
+	if !hasOvpn {
+		// Defect #4: a row linked to the identity only by its derived
+		// module name (see resolveModuleIdentity) matches none of the
+		// direct lookups above; resolve it through the shared identity
+		// fold so the OpenVPN block renders for it too.
+		if id := resolveModuleIdentity(page.SId, page.Emails); id.ovpn != nil {
+			ovpnUser = *id.ovpn
+			hasOvpn = true
 		}
 	}
 	// The subscription page/info is a unified surface: only an

@@ -651,6 +651,267 @@ func syntheticClientRow(id moduleIdentity, registry []model.VpnInbound) ClientSl
 	return row
 }
 
+// foldModuleIdentityIntoRow folds a module identity's usage and plan
+// into a clients-list record row, with the SAME semantics the
+// subscription layer applies (internal/sub foldModuleUsage): usage is
+// the SUM of the Xray counters and every module row's counters, the
+// combined limit is the largest positive limit (module rows replicate
+// one purchased plan, so limits never sum), and the combined expiry is
+// the earliest positive one. Before this fold existed, the merged list
+// attached only the VPN badges to a matched record and left its
+// Traffic at the Xray-only counters — so a customer whose traffic was
+// all OpenVPN showed zero usage in the Clients view while the
+// subscription page and /info reported it (and the SQL summary judged
+// the record's bucket by the Xray counters alone).
+func foldModuleIdentityIntoRow(row *ClientSlim, users []moduleUserRow) {
+	var up, down int64
+	for _, u := range users {
+		up += u.Up
+		down += u.Down
+		if b := u.TotalGB * (1024 * 1024 * 1024); b > row.TotalGB {
+			row.TotalGB = b
+		}
+		if u.ExpiryTime > 0 && (row.ExpiryTime == 0 || u.ExpiryTime < row.ExpiryTime) {
+			row.ExpiryTime = u.ExpiryTime
+		}
+	}
+	if up == 0 && down == 0 {
+		return
+	}
+	if row.Traffic == nil {
+		row.Traffic = &xray.ClientTraffic{Email: row.Email}
+	}
+	row.Traffic.Up += up
+	row.Traffic.Down += down
+}
+
+// adjustSummaryForFoldedRecords re-judges the summary buckets of the
+// records folded with module identities. The SQL summary saw only the
+// Xray counters, so a record depleted (or near depletion) through
+// module usage alone was counted as active. Only records an identity
+// actually folds onto are re-judged, using moduleBucket — the same
+// expressions the SQL summary uses — before and after the fold.
+func adjustSummaryForFoldedRecords(q clientQuery, summary ClientsSummary, identities []moduleIdentity, expireDiffMs, trafficDiffBytes int64) ClientsSummary {
+	if len(identities) == 0 {
+		return summary
+	}
+	keySet := map[string]bool{}
+	for _, id := range identities {
+		for _, u := range id.Users {
+			for _, k := range []string{u.SubId, u.Name, u.Email} {
+				if k != "" {
+					keySet[k] = true
+				}
+			}
+		}
+	}
+	keys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	var records []model.ClientRecord
+	if err := applyClientAccessScope(q.db.Model(&model.ClientRecord{}), q.scope).
+		Where("sub_id IN ? OR email IN ?", keys, keys).Find(&records).Error; err != nil || len(records) == 0 {
+		return summary
+	}
+	emails := make([]string, 0, len(records))
+	for _, r := range records {
+		if r.Email != "" {
+			emails = append(emails, r.Email)
+		}
+	}
+	trafficByEmail := map[string]*xray.ClientTraffic{}
+	if len(emails) > 0 {
+		var stats []xray.ClientTraffic
+		if err := q.db.Where("email IN ?", emails).Find(&stats).Error; err == nil {
+			overlayGlobalTrafficValues(q.db, stats)
+			for i := range stats {
+				trafficByEmail[stats[i].Email] = &stats[i]
+			}
+		}
+	}
+	move := func(email, from, to string) {
+		if from == to {
+			return
+		}
+		dec := func(bucket string) {
+			switch bucket {
+			case "active":
+				summary.Active--
+			case "depleted":
+				summary.DepletedCount--
+			case "expiring":
+				summary.ExpiringCount--
+			case "deactive":
+				summary.DeactiveCount--
+			}
+		}
+		inc := func(bucket string) {
+			switch bucket {
+			case "active":
+				summary.Active++
+			case "depleted":
+				summary.DepletedCount++
+			case "expiring":
+				summary.ExpiringCount++
+			case "deactive":
+				summary.DeactiveCount++
+			}
+		}
+		removeFrom := func(list *[]string) {
+			l := *list
+			for i, e := range l {
+				if e == email {
+					*list = append(l[:i:i], l[i+1:]...)
+					return
+				}
+			}
+		}
+		appendTo := func(list *[]string) {
+			if len(*list) < clientSummaryEmailCap {
+				*list = append(*list, email)
+			}
+		}
+		dec(from)
+		switch from {
+		case "depleted":
+			removeFrom(&summary.Depleted)
+		case "expiring":
+			removeFrom(&summary.Expiring)
+		case "deactive":
+			removeFrom(&summary.Deactive)
+		}
+		inc(to)
+		switch to {
+		case "depleted":
+			appendTo(&summary.Depleted)
+		case "expiring":
+			appendTo(&summary.Expiring)
+		case "deactive":
+			appendTo(&summary.Deactive)
+		}
+	}
+	for _, rec := range records {
+		var matched *moduleIdentity
+		for j := range identities {
+			if identities[j].matchesRecord(rec.SubID, rec.Email) {
+				matched = &identities[j]
+				break
+			}
+		}
+		if matched == nil {
+			continue
+		}
+		row := toClientSlim(ClientWithAttachments{ClientRecord: rec, Traffic: trafficByEmail[rec.Email]})
+		before := moduleBucket(row, q.nowMs, expireDiffMs, trafficDiffBytes)
+		foldModuleIdentityIntoRow(&row, matched.Users)
+		after := moduleBucket(row, q.nowMs, expireDiffMs, trafficDiffBytes)
+		move(rec.Email, before, after)
+	}
+	return summary
+}
+
+// liveModuleSessionNames returns the module usernames with a live
+// session, keyed "kind:lower(name)". Two module families keep a
+// database session table the panel itself maintains: OpenVPN
+// (open_vpn_sessions — one row per live daemon session, pruned by
+// OpenVPNService.SyncTrafficAndEnforceLimits when the session ends)
+// and L2TP/IPsec (l2tp_sessions with ended = false — the same signal
+// the L2TP status page reads). OpenConnect keeps no such table; its
+// only live signal is an occtl exec per inbound, which the polled
+// clients list cannot afford, so OpenConnect online state is not
+// folded here.
+func liveModuleSessionNames(db *gorm.DB) map[string]bool {
+	out := map[string]bool{}
+	var ovpn []model.OpenVPNSession
+	if err := db.Find(&ovpn).Error; err == nil {
+		for _, s := range ovpn {
+			if s.Name != "" {
+				out["openvpn:"+strings.ToLower(s.Name)] = true
+			}
+		}
+	}
+	var l2tp []model.L2TPSession
+	if err := db.Where("ended = ?", false).Find(&l2tp).Error; err == nil {
+		for _, s := range l2tp {
+			if s.Name != "" {
+				out["ipsec:"+strings.ToLower(s.Name)] = true
+			}
+		}
+	}
+	return out
+}
+
+// moduleIdentityOnline reports whether any row of the identity has a
+// live session in the set liveModuleSessionNames returns.
+func moduleIdentityOnline(id moduleIdentity, sessions map[string]bool) bool {
+	for _, u := range id.Users {
+		if u.Name != "" && sessions[u.Kind+":"+strings.ToLower(u.Name)] {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveModuleOnlineKeys maps module identities with a live VPN
+// session onto clients-list row keys: a folded identity contributes
+// its Xray record's email (the row the Clients page renders for it),
+// a module-only identity contributes its module key. The record emails
+// are returned separately because ListPaged feeds them into the SQL
+// online set, while module-only keys are matched against the synthetic
+// rows the merged path appends in Go.
+func resolveModuleOnlineKeys(db *gorm.DB, rows []moduleUserRow) (recordEmails, rowKeys []string) {
+	sessions := liveModuleSessionNames(db)
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+	identities := foldModuleIdentities(rows)
+	online := make([]moduleIdentity, 0, len(identities))
+	for _, id := range identities {
+		if moduleIdentityOnline(id, sessions) {
+			online = append(online, id)
+		}
+	}
+	if len(online) == 0 {
+		return nil, nil
+	}
+	var records []model.ClientRecord
+	_ = db.Model(&model.ClientRecord{}).Select("email", "sub_id").Find(&records).Error
+	for _, id := range online {
+		email := ""
+		for _, rec := range records {
+			if id.matchesRecord(rec.SubID, rec.Email) {
+				email = rec.Email
+				break
+			}
+		}
+		if email != "" {
+			recordEmails = append(recordEmails, email)
+		} else if key := id.Key(); key != "" {
+			rowKeys = append(rowKeys, key)
+		}
+	}
+	return recordEmails, rowKeys
+}
+
+// ModuleOnlineRowKeys returns the clients-list row keys of every
+// module identity with a live OpenVPN or L2TP session: the folded
+// record's email, or the module-only identity's key. It backs the
+// /clients/onlines endpoint, whose payload the Clients page checks
+// row-by-row for the online dot.
+func ModuleOnlineRowKeys() []string {
+	db := database.GetDB()
+	if db == nil {
+		return nil
+	}
+	rows, err := loadModuleUserRows(db)
+	if err != nil {
+		return nil
+	}
+	recordEmails, rowKeys := resolveModuleOnlineKeys(db, rows)
+	return append(recordEmails, rowKeys...)
+}
+
 // moduleBucket classifies a synthesized row with the same expressions
 // the SQL summary uses (depleted / expiring / deactive / active).
 func moduleBucket(row ClientSlim, nowMs, expireDiffMs, trafficDiffBytes int64) string {
@@ -678,7 +939,7 @@ func moduleBucket(row ClientSlim, nowMs, expireDiffMs, trafficDiffBytes int64) s
 // synthesized row in Go. Filters a module row cannot satisfy (group,
 // Xray protocol/inbound, telegram id, comment) exclude it, mirroring
 // how the SQL scope treats rows that cannot match.
-func moduleRowMatchesFilters(row ClientSlim, id moduleIdentity, params ClientPageParams, nowMs, expireDiffMs, trafficDiffBytes int64) bool {
+func moduleRowMatchesFilters(row ClientSlim, id moduleIdentity, params ClientPageParams, nowMs, expireDiffMs, trafficDiffBytes int64, onlineKeys map[string]bool) bool {
 	if needle := strings.ToLower(strings.TrimSpace(params.Search)); needle != "" {
 		hay := []string{strings.ToLower(row.Email), strings.ToLower(row.SubID)}
 		for _, u := range id.Users {
@@ -699,7 +960,14 @@ func moduleRowMatchesFilters(row ClientSlim, id moduleIdentity, params ClientPag
 		bucket := moduleBucket(row, nowMs, expireDiffMs, trafficDiffBytes)
 		matched := false
 		for _, f := range strings.Split(params.Filter, ",") {
-			if strings.TrimSpace(f) == bucket {
+			f = strings.TrimSpace(f)
+			if f == bucket {
+				matched = true
+			}
+			// The SQL online bucket is (enabled AND email IN onlines);
+			// a synthetic row is its identity's key in the module
+			// online set.
+			if f == "online" && row.Enable && onlineKeys[row.Email] {
 				matched = true
 			}
 		}
@@ -746,7 +1014,7 @@ func moduleRowMatchesFilters(row ClientSlim, id moduleIdentity, params ClientPag
 // rows, and the merged set is sorted and paged in Go. The summary —
 // computed over the whole visible set, like the SQL path — gains the
 // module-only identities so the header counters count every client.
-func (s *ClientService) listPagedMerged(q clientQuery, params ClientPageParams, onlines []string, total, filtered int64, summary ClientsSummary, groups []string, moduleRows []moduleUserRow, page, pageSize int, expireDiffMs, trafficDiffBytes int64) (*ClientPageResponse, error) {
+func (s *ClientService) listPagedMerged(q clientQuery, params ClientPageParams, onlines []string, total, filtered int64, summary ClientsSummary, groups []string, moduleRows []moduleUserRow, page, pageSize int, expireDiffMs, trafficDiffBytes int64, onlineModuleKeys map[string]bool) (*ClientPageResponse, error) {
 	records := []ClientSlim{}
 	if filtered > 0 {
 		var err error
@@ -760,6 +1028,10 @@ func (s *ClientService) listPagedMerged(q clientQuery, params ClientPageParams, 
 	identities := foldModuleIdentities(moduleRows)
 	nowMs := time.Now().UnixMilli()
 
+	// The SQL summary judged folded records by their Xray counters
+	// alone; re-judge their buckets on the combined counters.
+	summary = adjustSummaryForFoldedRecords(q, summary, identities, expireDiffMs, trafficDiffBytes)
+
 	consumed := make([]bool, len(identities))
 	for i := range records {
 		for j, id := range identities {
@@ -768,6 +1040,10 @@ func (s *ClientService) listPagedMerged(q clientQuery, params ClientPageParams, 
 			}
 			consumed[j] = true
 			records[i].VpnAttachments = append(records[i].VpnAttachments, moduleIdentityBadges(id.Users, registry)...)
+			// Fold the identity's module usage/plan into the record
+			// row, with the subscription fold's semantics — badges
+			// alone left the row showing Xray-only traffic.
+			foldModuleIdentityIntoRow(&records[i], id.Users)
 		}
 	}
 
@@ -802,7 +1078,17 @@ func (s *ClientService) listPagedMerged(q clientQuery, params ClientPageParams, 
 			}
 		}
 
-		if moduleRowMatchesFilters(row, id, params, nowMs, expireDiffMs, trafficDiffBytes) {
+		// A module-only identity with a live VPN session is online,
+		// like a record in the Xray online set (which the SQL summary
+		// already counted, via the augmented onlines ListPaged passes).
+		if row.Enable && onlineModuleKeys[row.Email] {
+			summary.OnlineCount++
+			if len(summary.Online) < clientSummaryEmailCap {
+				summary.Online = append(summary.Online, row.Email)
+			}
+		}
+
+		if moduleRowMatchesFilters(row, id, params, nowMs, expireDiffMs, trafficDiffBytes, onlineModuleKeys) {
 			syntheticFiltered = append(syntheticFiltered, row)
 		}
 	}

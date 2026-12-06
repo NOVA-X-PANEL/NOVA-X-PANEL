@@ -5,7 +5,9 @@ import 'antd/dist/reset.css';
 import { readyI18n } from '@/i18n/react';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { QueryProvider } from '@/api/QueryProvider';
+import ChristmasOverlay from '@/components/christmas/ChristmasOverlay';
 import SubPage from '@/pages/sub/SubPage';
+import '@/styles/christmas.css';
 
 const messageContainer = document.getElementById('message');
 if (messageContainer) {
@@ -19,6 +21,7 @@ readyI18n('subscription').then(() => {
       <ThemeProvider>
         <QueryProvider>
           <SubPage />
+          <ChristmasOverlay />
         </QueryProvider>
       </ThemeProvider>,
     );

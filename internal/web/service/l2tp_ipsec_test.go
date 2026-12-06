@@ -243,3 +243,46 @@ IKEv2-eu-west[7]: CHILD_SA IKEv2-eu-west{4} established with SPIs abcd0001_i abc
 		t.Fatalf("empty output must parse to zero sessions, got %v", got)
 	}
 }
+
+// TestParseIPSecStatusAllRealTurkeyOutput feeds the parser a verbatim
+// `ipsec statusall` capture from a production host (strongSwan 5.9.13,
+// 2026-12-06). Real statusall has NO "Remote EAP identity:" line — the
+// EAP identity appears only in the SA header, as the bracketed ID of the
+// remote endpoint: `10.10.1.1[85.9.106.174]...10.10.1.2[uja91acyy0]`.
+// Regression test: the parser used to return Identity="" for this shape,
+// so syncIKEv2Sessions skipped every live IKEv2 SA and no IKEv2 traffic
+// ever landed in user counters.
+func TestParseIPSecStatusAllRealTurkeyOutput(t *testing.T) {
+	fixture := `Connections:
+  L2TP-IPSec:  %any...%any  IKEv1, dpddelay=30s
+  L2TP-IPSec:   local:  uses pre-shared key authentication
+  L2TP-IPSec:   remote: uses pre-shared key authentication
+  L2TP-IPSec:   child:  dynamic[udp/l2f] === dynamic[udp] TRANSPORT, dpdaction=none
+   IKEv2-EAP:  %any...%any  IKEv2, dpddelay=30s
+   IKEv2-EAP:   local:  [85.9.106.174] uses public key authentication
+   IKEv2-EAP:   cert:  "CN=85.9.106.174"
+   IKEv2-EAP:   remote: uses EAP_MSCHAPV2 authentication
+   IKEv2-EAP:   child:  0.0.0.0/0 === dynamic TUNNEL, dpdaction=none
+Security Associations (1 up, 0 connecting):
+   IKEv2-EAP[6]: ESTABLISHED 3 minutes ago, 10.10.1.1[85.9.106.174]...10.10.1.2[uja91acyy0]
+   IKEv2-EAP[6]: IKEv2 SPIs: cfbebc4676a1de7f_i ac61fb15606f6be0_r*, public key reauthentication in 2 hours
+   IKEv2-EAP[6]: IKE proposal: AES_CBC_256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/MODP_2048
+   IKEv2-EAP{5}:  INSTALLED, TUNNEL, reqid 1, ESP in UDP SPIs: ccc8f4df_i 01ed8bee_o
+   IKEv2-EAP{5}:  AES_CBC_256/HMAC_SHA2_256_128, 398493 bytes_i (1957 pkts, 1s ago), 1725065 bytes_o (2215 pkts, 1s ago), rekeying in 39 minutes
+   IKEv2-EAP{5}:   0.0.0.0/0 === 10.12.0.2/32
+`
+	sessions := ParseIPSecStatusAll(fixture)
+	if len(sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d: %+v", len(sessions), sessions)
+	}
+	s := sessions[0]
+	if s.ConnName != "IKEv2-EAP" || s.UniqueId != "6" {
+		t.Fatalf("SA parsed wrong: %+v", s)
+	}
+	if s.Identity != "uja91acyy0" {
+		t.Fatalf("expected EAP identity uja91acyy0 from SA header, got %q", s.Identity)
+	}
+	if s.BytesIn != 398493 || s.BytesOut != 1725065 {
+		t.Fatalf("counters wrong: %+v", s)
+	}
+}

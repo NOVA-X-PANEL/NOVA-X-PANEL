@@ -429,6 +429,25 @@ func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *Settin
 	}
 
 	onlines := inboundSvc.GetOnlineClients()
+
+	// Module-only customers (VPN module users with no Xray record)
+	// belong in this list too, and module identities with a live VPN
+	// session are online even though the Xray process has never heard
+	// of them: resolve those identities up front so their record
+	// emails join the SQL online set (summary + the online bucket)
+	// and their module-only keys reach the merged path below.
+	moduleRows, moduleErr := visibleModuleUserRows(db, scope)
+	onlineModuleKeys := map[string]bool{}
+	if moduleErr == nil && len(moduleRows) > 0 {
+		recordEmails, rowKeys := resolveModuleOnlineKeys(db, moduleRows)
+		if len(recordEmails) > 0 {
+			onlines = mergeEmails(onlines, recordEmails)
+		}
+		for _, k := range rowKeys {
+			onlineModuleKeys[k] = true
+		}
+	}
+
 	q := newClientQuery(db, scope, time.Now().UnixMilli(), expireDiffMs, trafficDiffBytes)
 
 	var total int64
@@ -456,11 +475,10 @@ func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *Settin
 		return nil, err
 	}
 
-	// Module-only customers (VPN module users with no Xray record)
-	// belong in this list too: when any are visible under the scope,
-	// the merged path folds them in as first-class rows.
-	if moduleRows, merr := visibleModuleUserRows(db, scope); merr == nil && len(moduleRows) > 0 {
-		return s.listPagedMerged(q, params, onlines, total, filtered, summary, groups, moduleRows, page, pageSize, expireDiffMs, trafficDiffBytes)
+	// When any module users are visible under the scope, the merged
+	// path folds them in as first-class rows.
+	if moduleErr == nil && len(moduleRows) > 0 {
+		return s.listPagedMerged(q, params, onlines, total, filtered, summary, groups, moduleRows, page, pageSize, expireDiffMs, trafficDiffBytes, onlineModuleKeys)
 	}
 
 	items := []ClientSlim{}

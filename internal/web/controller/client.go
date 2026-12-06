@@ -1525,7 +1525,13 @@ func (a *ClientController) onlines(c *gin.Context) {
 	// The online list is a list of client emails, so it is scoped like every other
 	// list of client emails.
 	scope := a.clientScope(c, "view")
-	jsonObj(c, service.FilterClientEmailsForScope(scope, a.inboundService.GetOnlineClients()), nil)
+	// Xray-connected clients plus module identities with a live VPN
+	// session (OpenVPN / L2TP), resolved to the same row keys the
+	// clients list renders — a folded identity's record email, a
+	// module-only identity's module key.
+	online := a.inboundService.GetOnlineClients()
+	online = append(online, service.ModuleOnlineRowKeys()...)
+	jsonObj(c, service.FilterClientEmailsForScope(scope, online), nil)
 }
 
 func (a *ClientController) onlinesByGuid(c *gin.Context) {

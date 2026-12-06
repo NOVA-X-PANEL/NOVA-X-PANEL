@@ -5,6 +5,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -31,15 +32,28 @@ type moduleIdentity struct {
 }
 
 // resolveModuleIdentity finds the module rows for a subscription identity.
-// Matching mirrors the lookup the sub server has always used for OpenVPN:
-// sub_id = subId, or the row's name/email equals the subId or one of the
-// identity's Xray client emails.
+// Matching mirrors the panel's identity rule (moduleRowsForIdentity in
+// internal/web/service/client_vpn_attach.go): sub_id = subId, or the
+// row's name/email equals the subId, one of the identity's client
+// emails, or the module name derived from a client email
+// (ModuleClientName — the sanitized email every module create uses as
+// the row name, with the row's own email left empty and, for rows that
+// predate the association, its own unrelated sub_id). The sub layer
+// previously omitted the derived name (and, for Xray-less identities,
+// the client-record emails), so such a row was recognised as the
+// client's VPN account everywhere in the panel yet invisible here:
+// the subscription reported enabled=false / "Inactive" and rendered
+// no per-kind blocks (defect #4). Client emails are therefore also
+// resolved from the identity's client records inside this shared
+// resolver, so every caller (status fold, module-only page, usage
+// fold, page context) sees the same identity.
 func resolveModuleIdentity(subId string, emails []string) moduleIdentity {
 	var id moduleIdentity
 	db := database.GetDB()
 	if db == nil || subId == "" {
 		return id
 	}
+	emails = moduleIdentityEmails(db, subId, emails)
 
 	// OpenVPN folds into a subscription identity only from the INBOUND
 	// scope: a module-scope user is the legacy module section's own
@@ -64,13 +78,49 @@ func resolveModuleIdentity(subId string, emails []string) moduleIdentity {
 	return id
 }
 
+// moduleIdentityEmails returns the identity's client emails: the ones
+// the caller supplied plus the emails of its client records. An
+// Xray-less identity (a client record attached to no Xray inbound)
+// yields no emails from getSubs, so without the record lookup its
+// module rows could only ever match by sub_id.
+func moduleIdentityEmails(db *gorm.DB, subId string, emails []string) []string {
+	out := append([]string{}, emails...)
+	seen := make(map[string]bool, len(out))
+	for _, e := range out {
+		seen[e] = true
+	}
+	var records []model.ClientRecord
+	if err := db.Model(&model.ClientRecord{}).Where("sub_id = ?", subId).Find(&records).Error; err == nil {
+		for _, r := range records {
+			if r.Email != "" && !seen[r.Email] {
+				seen[r.Email] = true
+				out = append(out, r.Email)
+			}
+		}
+	}
+	return out
+}
+
 // moduleIdentityQuery builds the identity match for one module table:
-// sub_id = subId, or name/email equal to the subId or one of the identity's
-// Xray client emails.
+// sub_id = subId, or name/email equal to the subId, one of the
+// identity's client emails, or the module name derived from one of
+// those emails (see resolveModuleIdentity).
 func moduleIdentityQuery(db *gorm.DB, subId string, emails []string) *gorm.DB {
 	q := db.Where("sub_id = ?", subId).Or("name = ?", subId).Or("email = ?", subId)
 	if len(emails) > 0 {
-		q = q.Or("email IN ?", emails).Or("name IN ?", emails)
+		keys := make([]string, 0, len(emails)*2)
+		for _, e := range emails {
+			if e == "" {
+				continue
+			}
+			keys = append(keys, e)
+			if derived := service.SanitizeOpenVPNClientName(e, subId); derived != "" && derived != e {
+				keys = append(keys, derived)
+			}
+		}
+		if len(keys) > 0 {
+			q = q.Or("email IN ?", keys).Or("name IN ?", keys)
+		}
 	}
 	return q
 }

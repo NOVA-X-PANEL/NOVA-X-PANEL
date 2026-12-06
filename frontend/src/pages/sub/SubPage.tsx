@@ -60,20 +60,22 @@ const apps = buildSubApps({ subUrl, sId, subTitle });
 const initialPlatform = detectPlatform(navigator.userAgent);
 const RTL_LANGUAGES = new Set(['fa-IR', 'ar-EG']);
 
-// The sub page runs its own violet accent, so every antd control on it picks the
-// hue up instead of the panel blue useTheme pins. Mirrored in SubPage.css.
+// Christmas edition: the sub page runs its own pine-green accent, so every
+// antd control on it picks the hue up instead of the panel blue useTheme pins.
+// Mirrored in SubPage.css (the pine / crimson / gold palette of the panel's
+// Christmas theme).
 const ACCENT = {
   light: {
-    primary: '#2563ff',
-    hover: '#3b82f6',
-    active: '#1d4ed8',
-    rail: 'rgba(37, 99, 255, 0.16)',
+    primary: '#177245',
+    hover: '#1f9d5c',
+    active: '#0f5c33',
+    rail: 'rgba(23, 114, 69, 0.16)',
   },
   dark: {
-    primary: '#38bdf8',
-    hover: '#67e8f9',
-    active: '#0284c7',
-    rail: 'rgba(56, 189, 248, 0.2)',
+    primary: '#35c26e',
+    hover: '#5fd68d',
+    active: '#1f9d5c',
+    rail: 'rgba(53, 194, 110, 0.22)',
   },
 };
 

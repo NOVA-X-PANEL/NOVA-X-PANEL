@@ -772,8 +772,18 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		Handler:           engine,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		// The write timeout must outlast the slowest legitimate API
+		// handler, not the fastest: on hosts with slow storage or a
+		// degraded systemd, a save whose daemon convergence still has
+		// synchronous remnants (or a large backup/restore) can take
+		// minutes, and a 30 s cap made the server kill the response
+		// connection mid-handler — the change had landed but the UI
+		// reported failure, the exact "saved but looks unsaved" bug
+		// class the async sync queues exist to remove. Handlers are
+		// expected to queue long work (see the VPN sync queue) and
+		// answer fast; this ceiling is the safety net, not the budget.
+		WriteTimeout: 10 * time.Minute,
+		IdleTimeout:  120 * time.Second,
 	}
 
 	go network.ServeHTTP(s.httpServer, listener, "Web server")

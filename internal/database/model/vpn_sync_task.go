@@ -40,4 +40,15 @@ const (
 	// request: the install endpoint enqueues and responds, the worker
 	// runs the installer, and a panel restart mid-install resumes it.
 	VpnSyncActionInstall = "install"
+	// VpnSyncActionClientSync is an OpenVPN client convergence
+	// (Kind "openvpn", InboundId 0, Payload names the client and may
+	// carry a revoke marker). Client create/update/delete commit
+	// their DB state and enqueue this instead of converging daemon
+	// state inline: the convergence (CCD sync, session kills, cert
+	// revocation + CRL regeneration) polls every inbound's
+	// management socket and runs privileged shell work, which on a
+	// host with dead daemons or a degraded systemd burned the whole
+	// HTTP write timeout and made landed saves look failed. The
+	// worker runs it where slowness is harmless.
+	VpnSyncActionClientSync = "client-sync"
 )

@@ -2192,9 +2192,14 @@ func (s *OpenVPNService) UpdateClient(name string, password string, totalGB int6
 		}
 	}
 
-	// Commit any pending session bytes before updating limits or kicking
-	_ = s.SyncTraffic()
+	// Re-read the row so the save below cannot clobber traffic
+	// counters the periodic job committed since the load above (the
+	// old inline code re-read after its SyncTraffic pre-read for the
+	// same reason), then re-apply the submitted password.
 	_ = db.Where("name = ?", name).First(&user)
+	if password != "" {
+		user.Password = password
+	}
 
 	user.TotalGB = totalGB
 	user.ExpiryTime = expiryTime
@@ -2205,57 +2210,23 @@ func (s *OpenVPNService) UpdateClient(name string, password string, totalGB int6
 		return err
 	}
 
-	nowMs := time.Now().UnixMilli()
-	totalUsed := user.Up + user.Down
-	isExpired := user.ExpiryTime > 0 && nowMs >= user.ExpiryTime
-	isTrafficExceeded := user.TotalGB > 0 && totalUsed >= (user.TotalGB*1024*1024*1024)
-
-	shouldBlock := !user.Enable || isExpired || isTrafficExceeded
-	_ = setClientBlocked(name, shouldBlock)
-
-	// If disabled, expired, or over traffic, kick active session immediately
-	if shouldBlock {
-		_ = s.KillClient(name)
-	} else if user.LimitIP > 0 {
-		// Enforce concurrent limit immediately on active sessions,
-		// counted across every entitled inbound.
-		type locatedSession struct {
-			addr string
-			sess OpenVPNLiveSession
-		}
-		var matching []locatedSession
-		for addr, sessions := range s.sessionsByMgmt() {
-			for _, sess := range sessions {
-				if strings.EqualFold(sess.CommonName, name) {
-					matching = append(matching, locatedSession{addr, sess})
-				}
-			}
-		}
-		if len(matching) > user.LimitIP {
-			conns := map[string]net.Conn{}
-			for i := user.LimitIP; i < len(matching); i++ {
-				ls := matching[i]
-				if ls.sess.RealAddress == "" {
-					continue
-				}
-				conn, ok := conns[ls.addr]
-				if !ok {
-					dialed, dialErr := net.DialTimeout("tcp", effectiveMgmtAddr(ls.addr), 1*time.Second)
-					if dialErr != nil {
-						continue
-					}
-					conns[ls.addr] = dialed
-					conn = dialed
-				}
-				_, _ = fmt.Fprintf(conn, "kill %s\n", ls.sess.RealAddress)
-			}
-			for _, conn := range conns {
-				_ = conn.Close()
-			}
-		}
-	}
-
-	return nil
+	// Everything past the save is daemon convergence, and none of it
+	// runs inline anymore: the old code committed pending session
+	// bytes (SyncTraffic — a poll of every inbound's management
+	// socket), rewrote the client's CCD block state and kicked live
+	// sessions before returning, so on a host with a dead daemon each
+	// of those polls burned its full dial+read deadline and the save
+	// blew the HTTP write timeout even though the row had landed.
+	// The durable client-sync queue performs the same convergence
+	// asynchronously: its CCD pass recomputes this client's block
+	// state from the saved row (openVPNUserBlocked covers disabled /
+	// expired / over-quota — plus the owning-admin limit and the
+	// combined cross-module block, a superset of the predicate the
+	// inline code applied) and kicks a blocked client that is still
+	// online; its device-limit pass applies a lowered LimitIP to live
+	// sessions. Traffic deltas keep flowing through the periodic
+	// OpenVPN job, as they did between edits before.
+	return EnqueueOpenVPNClientSync(name)
 }
 
 // ResetClientTraffic resets cumulative traffic (up & down) for a client.
@@ -2325,7 +2296,21 @@ func removeOpenVPNClientCertFiles(name string) {
 	}
 }
 
-// DeleteClient revokes and deletes a client certificate and removes it from DB.
+// DeleteClient deletes a client from the DB and removes its
+// certificate material; the revocation itself is queued. Inline, this
+// does ONLY the two things that must be atomic with the delete: the
+// DB rows go, and the cert files go (removeOpenVPNClientCertFiles is
+// the anti-resurrection guarantee — any issued certificate left on
+// disk is re-adopted as a fresh module-scope user row by the next
+// GetStatus). Everything privileged or polling — the session kick,
+// the easy-rsa revoke script, the CRL regeneration — moves to the
+// durable client-sync queue (EnqueueOpenVPNClientRevoke): on a host
+// with a degraded systemd/dbus the revoke script alone could burn a
+// minute of context per attempt, which hung the delete request long
+// past the HTTP write timeout even though the row had been deleted.
+// A failed enqueue is returned (not hidden): without the queued task
+// the revoked certificate would never reach the CRL, and a retry of
+// this delete is safe — every step above is idempotent.
 func (s *OpenVPNService) DeleteClient(name string) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
@@ -2335,27 +2320,14 @@ func (s *OpenVPNService) DeleteClient(name string) error {
 		return fmt.Errorf("invalid client name")
 	}
 
-	// Kick active connection
-	_ = s.KillClient(name)
-	_ = setClientBlocked(name, false)
-
-	s.revokeClientCert(name)
-	// The revoke above runs through a privileged shell whose result is
-	// best-effort: on a host with a degraded systemd/dbus the script
-	// may never execute at all, and any issued certificate it leaves
-	// behind is re-adopted as a fresh module-scope user row by the
-	// next GetStatus — the deleted client resurrects forever. Removing
-	// the certificate material in-process is what actually guarantees
-	// the deletion sticks.
-	removeOpenVPNClientCertFiles(name)
-
 	db := database.GetDB()
 	_ = db.Where("LOWER(name) = ?", strings.ToLower(name)).Delete(&model.OpenVPNSession{}).Error
 	if err := db.Where("name = ?", name).Delete(&model.OpenVPNUser{}).Error; err != nil {
 		return fmt.Errorf("failed to delete client from database: %w", err)
 	}
+	removeOpenVPNClientCertFiles(name)
 
-	return nil
+	return EnqueueOpenVPNClientRevoke(name)
 }
 
 func openVPNAuthPassBlock(username, password string, inlineAuth bool) string {

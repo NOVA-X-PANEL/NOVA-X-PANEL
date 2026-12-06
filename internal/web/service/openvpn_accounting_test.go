@@ -127,6 +127,10 @@ func TestOpenVPNTrafficDeltaSync(t *testing.T) {
 	if err := svc.UpdateClient("ramin", "", u3.TotalGB, u3.ExpiryTime, u3.LimitIP, false); err != nil {
 		t.Fatalf("UpdateClient disable failed: %v", err)
 	}
+	// fixed10: UpdateClient queues the daemon convergence instead of
+	// blocking inline; drain the client-sync queue to observe the
+	// converged CCD state this test asserts on.
+	DrainVpnSyncQueue()
 
 	// Verify CCD block exists
 	ccdPath := filepath.Join(tmpCcd, "ramin")
@@ -146,6 +150,7 @@ func TestOpenVPNTrafficDeltaSync(t *testing.T) {
 	if err := svc.UpdateClient("ramin", "", uDisabled.TotalGB, uDisabled.ExpiryTime, uDisabled.LimitIP, true); err != nil {
 		t.Fatalf("UpdateClient re-enable failed: %v", err)
 	}
+	DrainVpnSyncQueue()
 
 	// Verify CCD block is removed
 	if _, err := os.Stat(ccdPath); !os.IsNotExist(err) {

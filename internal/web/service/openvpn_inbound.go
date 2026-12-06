@@ -1103,7 +1103,8 @@ func (s *OpenVPNService) GetLogForInbound(ib *model.VpnInbound) (string, error) 
 
 // UpdateClientEntitlement persists a client's inbound entitlement and/or
 // static IP, validating the static IP against every entitled inbound's
-// subnet, then refreshes all CCD entries.
+// subnet, then queues the CCD convergence (see EnqueueOpenVPNClientSync)
+// instead of running it inline.
 func (s *OpenVPNService) UpdateClientEntitlement(name, storedIds, staticIp string, updateIds, updateIp bool) error {
 	db := database.GetDB()
 	if db == nil {
@@ -1158,7 +1159,13 @@ func (s *OpenVPNService) UpdateClientEntitlement(name, storedIds, staticIp strin
 		syncVpnUserBaselines(vpnBaselineUserOpenVPN, user.EffectiveScope(), user.Name,
 			oldStored, user.InboundIds, user.Up, user.Down)
 	}
-	return s.SyncAllCCD()
+	// The CCD refresh is NOT run inline: SyncAllCCD polls every
+	// inbound's management socket, and on a host with a dead daemon
+	// each poll burns its full dial+read deadline — an edit that had
+	// already committed its entitlement hung for tens of seconds and
+	// then reported failure. The durable client-sync queue converges
+	// the CCD entries (and the client's block state) asynchronously.
+	return EnqueueOpenVPNClientSync(user.Name)
 }
 
 // --- profiles ---------------------------------------------------------------
@@ -1545,6 +1552,47 @@ func ensureOpenVPNCRLDirective(confPath string) error {
 	return writeModuleConfigFile(confPath, []byte(content), 0644)
 }
 
+// restoreIssuedCertForRevoke puts a client's issued certificate file
+// back from the CA database's certs_by_serial copy when the file
+// itself is gone. DeleteClient removes the cert material in-process
+// the moment the row is deleted (its anti-resurrection guarantee), so
+// a revoke that runs later — the queued client-sync task — finds no
+// issued file, and easy-rsa refuses to revoke a certificate it cannot
+// find on disk: the index entry would stay valid and the regenerated
+// CRL would not list the certificate. The CA database keeps its own
+// copy of every easy-rsa-issued cert under certs_by_serial/<serial>,
+// keyed by the serial in the cert's index entry; restoring from it
+// lets the revoke proceed. Best-effort: a cert the openssl fallback
+// issued is in neither the index nor certs_by_serial, and its revoke
+// behaves exactly as it did before (the files are gone; the CRL
+// regeneration still runs).
+func restoreIssuedCertForRevoke(name string) {
+	issuedPath := filepath.Join(defaultEasyRsaDir, "pki", "issued", name+".crt")
+	if _, err := os.Stat(issuedPath); err == nil {
+		return
+	}
+	indexData, err := os.ReadFile(filepath.Join(defaultEasyRsaDir, "pki", "index.txt"))
+	if err != nil {
+		return
+	}
+	serial := ""
+	for _, line := range strings.Split(string(indexData), "\n") {
+		fields := strings.Fields(line)
+		// Valid (V) index entries read: V <expiry> <serial> unknown /CN=<name>
+		if len(fields) >= 5 && fields[0] == "V" && fields[len(fields)-1] == "/CN="+name {
+			serial = fields[2] // keep scanning: the LAST valid entry is the current cert
+		}
+	}
+	if serial == "" {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(defaultEasyRsaDir, "pki", "certs_by_serial", serial+".pem"))
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(issuedPath, data, 0644)
+}
+
 // revokeClientCert revokes and removes a client's certificate material
 // WITHOUT touching its database row (DeleteClient's revoke mechanics).
 // Afterwards the CRL is regenerated and published, which is what makes
@@ -1552,6 +1600,10 @@ func ensureOpenVPNCRLDirective(confPath string) error {
 // presented certificate against it (OpenVPN re-reads the CRL file when
 // its mtime changes, so no daemon restart is needed).
 func (s *OpenVPNService) revokeClientCert(name string) {
+	// The cert files may already be gone (DeleteClient removed them
+	// inline before queueing this revoke): restore the issued cert
+	// from the CA database so easy-rsa can revoke it at all.
+	restoreIssuedCertForRevoke(name)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	// The CA-database scaffolding comes first: without index.txt.attr /
@@ -1569,6 +1621,15 @@ func (s *OpenVPNService) revokeClientCert(name string) {
 		// working, so the failure must be loud, never hidden.
 		logger.Errorf("openvpn: regenerate CRL after revoking %s: %v", name, err)
 	}
+	// The script removes the cert material itself, but only when the
+	// privileged path actually ran: on a host whose systemd/dbus is
+	// dead it may never execute, and any file it leaves behind —
+	// including the copy restoreIssuedCertForRevoke just put back —
+	// would be re-adopted as a fresh user row by the next GetStatus.
+	// Removing the material in-process closes that hole for every
+	// caller (DeleteClient's guarantee, ReplaceOpenVPNCertificate's
+	// clean slate for the fresh issue that follows).
+	removeOpenVPNClientCertFiles(name)
 }
 
 // ReplaceOpenVPNCertificate invalidates a client's existing certificate

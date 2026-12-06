@@ -40,6 +40,12 @@ type vpnSyncPayload struct {
 	// requested daemon port/proto for the explicit stack install.
 	InstallPort  int    `json:"installPort,omitempty"`
 	InstallProto string `json:"installProto,omitempty"`
+	// Client-sync requests (VpnSyncActionClientSync): the OpenVPN
+	// client whose daemon-side state must converge. Revoke marks the
+	// delete path's deferred half: the worker revokes the client's
+	// certificate (regenerating the CRL) before the CCD convergence.
+	ClientName string `json:"clientName,omitempty"`
+	Revoke     bool   `json:"revoke,omitempty"`
 }
 
 // EnqueueVpnInboundSync records a "materialise this inbound's current
@@ -96,6 +102,88 @@ func EnqueueOpenVPNInstall(port int, proto string) error {
 	return enqueueVpnSyncTask(model.VpnInboundKindOpenVPN, 0, model.VpnSyncActionInstall, string(payload))
 }
 
+// EnqueueOpenVPNClientSync records a client convergence task for one
+// OpenVPN client (kind "openvpn", inbound id 0 — the convergence is
+// scope-wide, not per-inbound). Client create/update paths commit
+// their DB change and enqueue this instead of running SyncAllCCD
+// inline: that sync polls every inbound's management socket (a dead
+// daemon burns its full dial+read deadline per socket) and rewrites
+// every CCD file, which on a sick host made saves hang past the HTTP
+// write timeout and report failure for changes that had landed. The
+// payload's client name is informational for a plain convergence —
+// SyncAllCCD is idempotent and scope-wide, so one queued plain task
+// covers any number of edits.
+func EnqueueOpenVPNClientSync(name string) error {
+	return enqueueOpenVPNClientSyncTask(vpnSyncPayload{ClientName: name})
+}
+
+// EnqueueOpenVPNClientRevoke records the delete path's deferred half:
+// the worker kicks the client's sessions, revokes its certificate and
+// regenerates the CRL, then converges CCD state. DeleteClient itself
+// only removes the DB row and the on-disk cert material inline (the
+// anti-resurrection guarantee); the privileged revoke script and the
+// CRL regeneration are exactly the slow shell work that must not sit
+// in the delete request.
+func EnqueueOpenVPNClientRevoke(name string) error {
+	return enqueueOpenVPNClientSyncTask(vpnSyncPayload{ClientName: name, Revoke: true})
+}
+
+// enqueueOpenVPNClientSyncTask inserts a client-sync task with a
+// payload-aware supersede. The generic (kind, inbound) supersede
+// cannot be used here: client-sync shares its (openvpn, 0) slot with
+// the install action, and within client-sync a pending revoke is real
+// per-client work no later plain convergence re-creates. The rules:
+//   - a plain convergence supersedes a queued plain convergence
+//     (SyncAllCCD is idempotent; one pending copy is enough);
+//   - a revoke supersedes only a queued revoke for the SAME client;
+//   - nothing here ever touches install tasks or other clients'
+//     revokes.
+func enqueueOpenVPNClientSyncTask(payload vpnSyncPayload) error {
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	var existing []model.VpnSyncTask
+	if err := db.Where("kind = ? AND inbound_id = ? AND action = ?",
+		model.VpnInboundKindOpenVPN, 0, model.VpnSyncActionClientSync).
+		Find(&existing).Error; err != nil {
+		return fmt.Errorf("load queued client syncs: %w", err)
+	}
+	for i := range existing {
+		var queued vpnSyncPayload
+		if existing[i].Payload != "" {
+			_ = json.Unmarshal([]byte(existing[i].Payload), &queued)
+		}
+		superseded := false
+		if payload.Revoke {
+			superseded = queued.Revoke && queued.ClientName == payload.ClientName
+		} else {
+			superseded = !queued.Revoke
+		}
+		if superseded {
+			if err := db.Where("id = ?", existing[i].Id).
+				Delete(&model.VpnSyncTask{}).Error; err != nil {
+				return fmt.Errorf("clear superseded client sync task: %w", err)
+			}
+		}
+	}
+	task := &model.VpnSyncTask{
+		Kind:      model.VpnInboundKindOpenVPN,
+		InboundId: 0,
+		Action:    model.VpnSyncActionClientSync,
+		Payload:   string(data),
+	}
+	if err := db.Create(task).Error; err != nil {
+		return fmt.Errorf("record client sync task: %w", err)
+	}
+	KickVpnSync()
+	return nil
+}
+
 func enqueueVpnSyncTask(kind string, inboundId int, action string, payload string) error {
 	db := database.GetDB()
 	if db == nil {
@@ -107,8 +195,17 @@ func enqueueVpnSyncTask(kind string, inboundId int, action string, payload strin
 	// loses nothing; dropping a stale remove matters when SQLite
 	// recycled the deleted row's id for a new inbound — the new
 	// inbound's sync must never be followed by the old row's teardown.
-	if err := db.Where("kind = ? AND inbound_id = ?", kind, inboundId).
-		Delete(&model.VpnSyncTask{}).Error; err != nil {
+	//
+	// Inbound id 0 is the global slot, shared by heterogeneous actions
+	// (the OpenVPN stack install, client syncs): there the supersede
+	// is restricted to the SAME action, because dropping another
+	// action's task would lose work no later task re-creates (a
+	// queued install, a pending client revoke).
+	deleteQuery := db.Where("kind = ? AND inbound_id = ?", kind, inboundId)
+	if inboundId == 0 {
+		deleteQuery = deleteQuery.Where("action = ?", action)
+	}
+	if err := deleteQuery.Delete(&model.VpnSyncTask{}).Error; err != nil {
 		return fmt.Errorf("clear superseded vpn sync tasks: %w", err)
 	}
 	task := &model.VpnSyncTask{Kind: kind, InboundId: inboundId, Action: action, Payload: payload}
@@ -208,6 +305,12 @@ func defaultExecuteVpnSyncTask(task *model.VpnSyncTask) error {
 	switch task.Kind {
 	case model.VpnInboundKindOpenVPN:
 		svc := NewOpenVPNService()
+		if task.Action == model.VpnSyncActionClientSync {
+			// Client convergence is scope-wide (InboundId 0 has no
+			// registry row to load): run it before any per-inbound
+			// dispatch.
+			return executeOpenVPNClientSyncTask(svc, payload)
+		}
 		if task.Action == model.VpnSyncActionInstall {
 			// The explicit stack installation: the only task that
 			// installs packages / builds the shared CA. Started by
@@ -268,6 +371,28 @@ func defaultExecuteVpnSyncTask(task *model.VpnSyncTask) error {
 		return NewL2TPService().ResyncDaemon()
 	}
 	return fmt.Errorf("unknown vpn sync kind %q", task.Kind)
+}
+
+// executeOpenVPNClientSyncTask runs one queued client convergence.
+// A revoke payload first performs the delete path's deferred
+// privileged work — kick any live session (best-effort: the CRL is
+// the authoritative lockout), revoke the certificate and regenerate
+// the CRL — then the CCD convergence recomputes every client's block
+// state from the DB (disabled / expired / over-quota / admin-limit /
+// combined block) and kicks blocked clients that are still online.
+// EnforceDeviceLimits closes the pass so a LimitIP lowered by an edit
+// is applied to live sessions with the same immediacy the old inline
+// UpdateClient had; the periodic OpenVPN job runs the same pairing.
+func executeOpenVPNClientSyncTask(svc *OpenVPNService, payload vpnSyncPayload) error {
+	if payload.Revoke && payload.ClientName != "" {
+		_ = svc.KillClient(payload.ClientName)
+		svc.revokeClientCert(payload.ClientName)
+	}
+	if err := svc.SyncAllCCD(); err != nil {
+		return err
+	}
+	svc.EnforceDeviceLimits()
+	return nil
 }
 
 // loadVpnSyncInbound loads the registry row a sync task refers to; a

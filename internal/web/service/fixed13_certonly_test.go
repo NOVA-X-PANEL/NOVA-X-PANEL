@@ -264,13 +264,20 @@ func TestFixed13DaemonConfigRender(t *testing.T) {
 	ib := &model.VpnInbound{Kind: model.VpnInboundKindOpenVPN, Name: "cfg13", Port: 1194, Proto: "udp", Subnet: "10.8.0.0/24"}
 
 	userpass := RenderOpenVPNServerConfig(ib, OvpnInboundSettings{AuthMode: "userpass"})
-	for _, want := range []string{"verify-client-cert optional", "auth-user-pass-optional", "username-as-common-name", "crl-verify " + openVPNCrlPath} {
+	for _, want := range []string{"verify-client-cert optional", "auth-user-pass-optional", "crl-verify " + openVPNCrlPath} {
 		if !strings.Contains(userpass, want) {
 			t.Fatalf("userpass config missing %q:\n%s", want, userpass)
 		}
 	}
 	if strings.Contains(userpass, "verify-client-cert none") {
 		t.Fatalf("userpass config still renders verify-client-cert none:\n%s", userpass)
+	}
+	// username-as-common-name must NOT come back: it empties the
+	// session common_name for certificate-only clients (no username
+	// presented), and the connect hook then rejects them with
+	// "User '' not in DB". The session identity is the certificate CN.
+	if strings.Contains(userpass, "username-as-common-name") {
+		t.Fatalf("userpass config renders username-as-common-name (breaks cert-only connect):\n%s", userpass)
 	}
 
 	for _, mode := range []string{"cert", "certpass"} {
@@ -313,7 +320,7 @@ func TestFixed13LegacyPatcher(t *testing.T) {
 		return string(data)
 	}
 	got := run()
-	for _, want := range []string{"verify-client-cert optional", "auth-user-pass-optional", "username-as-common-name", "auth-user-pass-verify"} {
+	for _, want := range []string{"verify-client-cert optional", "auth-user-pass-optional", "auth-user-pass-verify"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("patched config missing %q:\n%s", want, got)
 		}
@@ -321,10 +328,42 @@ func TestFixed13LegacyPatcher(t *testing.T) {
 	if strings.Contains(got, "verify-client-cert none") {
 		t.Fatalf("patched config still forces verify-client-cert none:\n%s", got)
 	}
+	if strings.Contains(got, "username-as-common-name") {
+		t.Fatalf("patched config gained username-as-common-name:\n%s", got)
+	}
 	if again := run(); again != got {
 		t.Fatalf("patcher is not idempotent:\nfirst:\n%s\nsecond:\n%s", got, again)
 	}
 	if strings.Contains(openvpnLegacyConfigPatchScript, "'/auth-user-pass-optional/d'") {
 		t.Fatal("patcher still deletes auth-user-pass-optional")
+	}
+
+	// A config a previous revision already poisoned with
+	// username-as-common-name must have the directive stripped (it
+	// empties the common_name of certificate-only sessions), and the
+	// strip itself must be idempotent.
+	poisoned := filepath.Join(dir, "server2.conf")
+	poisonedBody := "port 1194\nverify-client-cert optional\nauth-user-pass-optional\nusername-as-common-name\nduplicate-cn\n"
+	if err := os.WriteFile(poisoned, []byte(poisonedBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runOn := func(path string) string {
+		cmd := exec.Command(bash, "-c", openvpnLegacyConfigPatchScript)
+		cmd.Env = append(os.Environ(), "OVPN_LEGACY_CONF_PATHS="+path)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("patcher run on %s: %v (%s)", path, err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	stripped := runOn(poisoned)
+	if strings.Contains(stripped, "username-as-common-name") {
+		t.Fatalf("patcher did not strip username-as-common-name:\n%s", stripped)
+	}
+	if again := runOn(poisoned); again != stripped {
+		t.Fatalf("strip is not idempotent:\nfirst:\n%s\nsecond:\n%s", stripped, again)
 	}
 }

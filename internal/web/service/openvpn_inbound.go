@@ -227,13 +227,27 @@ func subnetNetmask(cidr string) string {
 //     (SyncTrafficAndEnforceLimits), which is always active.
 //   - certpass: script-security + auth-user-pass-verify + connect hooks.
 //   - userpass: certpass directives + verify-client-cert optional +
-//     auth-user-pass-optional + username-as-common-name. Certificates
-//     are verified when presented (so a certificate-only user's CN is
-//     trustworthy) but never required: username+password users keep
-//     signing in exactly as before, with the verify hook enforcing
-//     their password. (The legacy rendering used
-//     verify-client-cert none, under which a presented certificate
-//     proved nothing.)
+//     auth-user-pass-optional. Certificates are verified when
+//     presented (so a certificate-only user's CN is trustworthy) but
+//     never required: username+password users keep signing in exactly
+//     as before, with the verify hook enforcing their password. (The
+//     legacy rendering used verify-client-cert none, under which a
+//     presented certificate proved nothing.)
+//
+// username-as-common-name is deliberately NOT rendered (and stays on
+// the extra-directives blocklist): it replaces the session's
+// common_name with the presented username, and for a certificate-only
+// client — who presents no username — the common_name comes out
+// EMPTY, so the connect hook keyed on it rejected the session with
+// "User '' not in DB" even though the verify hook had accepted the
+// certificate. Without the directive the common_name stays the
+// certificate CN, which is the panel's identity in every mode:
+// client certificates are issued with CN == user name, and the
+// verify hook binds any presented username to that CN, so
+// username+password sessions are identified exactly as before. A
+// certificate-less username+password client reports common_name
+// UNDEF and the connect/management layers fall back to the presented
+// username, as they already do.
 //
 // Every mode now emits crl-verify: the
 // daemon checks every presented certificate against the CA's published
@@ -357,7 +371,6 @@ func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSetting
 		b.WriteString("client-disconnect /usr/local/x-ui/bin/openvpn-auth.py\n")
 		b.WriteString("verify-client-cert optional\n")
 		b.WriteString("auth-user-pass-optional\n")
-		b.WriteString("username-as-common-name\n")
 		fmt.Fprintf(&b, "crl-verify %s\n", openVPNCrlPath)
 	}
 

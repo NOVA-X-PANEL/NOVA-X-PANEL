@@ -38,7 +38,6 @@ func TestRenderOpenVPNServerConfigAuthModes(t *testing.T) {
 		"client-disconnect /usr/local/x-ui/bin/openvpn-auth.py",
 		"verify-client-cert optional",
 		"auth-user-pass-optional",
-		"username-as-common-name",
 		"crl-verify /etc/openvpn/server/crl.pem",
 	} {
 		if !strings.Contains(conf, want) {
@@ -47,6 +46,9 @@ func TestRenderOpenVPNServerConfigAuthModes(t *testing.T) {
 	}
 	if strings.Contains(conf, "verify-client-cert none") {
 		t.Fatalf("userpass config must not contain verify-client-cert none:\n%s", conf)
+	}
+	if strings.Contains(conf, "username-as-common-name") {
+		t.Fatalf("userpass config must not contain username-as-common-name (it empties the common_name of certificate-only sessions):\n%s", conf)
 	}
 	if strings.Contains(conf, "tls-crypt") {
 		t.Fatalf("userpass config must not contain tls-crypt when disabled:\n%s", conf)

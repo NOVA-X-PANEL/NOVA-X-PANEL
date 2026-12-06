@@ -1060,7 +1060,7 @@ class DB:
             except Exception as e:
                 log_debug(f"psycopg2 connect failed: {e}")
 
-        db_path = "/etc/x-ui/x-ui.db"
+        db_path = os.environ.get("XUI_DB_PATH", "").strip() or "/etc/x-ui/x-ui.db"
         if os.path.exists(db_path):
             try:
                 import sqlite3
@@ -1301,8 +1301,13 @@ func (s *OpenVPNService) deployAuthHooks() error {
 // in with their certificate while username+password users keep theirs.
 // Earlier revisions DELETED auth-user-pass-optional and forced
 // verify-client-cert none, which would have reverted the fixed13
-// model on every startup. OVPN_LEGACY_CONF_PATHS overrides the config
-// list (tests only); production uses the two legacy paths.
+// model on every startup. It also strips "username-as-common-name"
+// wherever a previous revision added it: the directive empties the
+// session common_name for certificate-only clients (they present no
+// username), which made the connect hook reject them — the session
+// identity must stay the certificate CN (see RenderOpenVPNServerConfig).
+// OVPN_LEGACY_CONF_PATHS overrides the config list (tests only);
+// production uses the two legacy paths.
 const openvpnLegacyConfigPatchScript = `
 # Ensure duplicate-cn, client-config-dir, script-security, and auth verification hooks in server.conf
 mkdir -p /etc/openvpn/ccd
@@ -1346,8 +1351,8 @@ for c in ${OVPN_LEGACY_CONF_PATHS:-/etc/openvpn/server/server.conf /etc/openvpn/
             restart_needed=1
         fi
         sed -i '/client-cert-not-required/d' "$c"
-        if ! grep -q "username-as-common-name" "$c"; then
-            echo "username-as-common-name" >> "$c"
+        if grep -q "^username-as-common-name" "$c"; then
+            sed -i '/^username-as-common-name/d' "$c"
             restart_needed=1
         fi
         sed -i '/tls-verify/d' "$c"

@@ -8,7 +8,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -114,7 +113,32 @@ func ikev2KeyPath(ib *model.VpnInbound) string {
 // RenderIPSecConfMulti renders /etc/ipsec.conf for many IKEv2 inbounds plus
 // the single L2TP conn: one "IKEv2-…" conn per inbound (own cert + leftid),
 // exactly one L2TP-IPSec conn as before. Pure function — unit tested.
+func ikev2PoolFor(ib *model.VpnInbound, moduleSubnet string) string {
+	if ib != nil && strings.TrimSpace(ib.Subnet) != "" {
+		return strings.TrimSpace(ib.Subnet)
+	}
+	if strings.TrimSpace(moduleSubnet) != "" {
+		return strings.TrimSpace(moduleSubnet)
+	}
+	return defaultL2TPSubnet
+}
+func ikev2NATSubnets(moduleSubnet string) []string {
+	ikev2, _ := loadIPSecInbounds()
+	seen := map[string]bool{}
+	var out []string
+	for i := range ikev2 {
+		pool := ikev2PoolFor(&ikev2[i], moduleSubnet)
+		if !seen[pool] {
+			seen[pool] = true
+			out = append(out, pool)
+		}
+	}
+	return out
+}
 func RenderIPSecConfMulti(ikev2Inbounds []model.VpnInbound, l2tpInbound *model.VpnInbound, serverHost string) string {
+	return RenderIPSecConfMultiWithPool(ikev2Inbounds, l2tpInbound, serverHost, defaultL2TPSubnet)
+}
+func RenderIPSecConfMultiWithPool(ikev2Inbounds []model.VpnInbound, l2tpInbound *model.VpnInbound, serverHost string, moduleSubnet string) string {
 	dns1, dns2 := defaultL2TPDNS, defaultL2TPDNS2
 	if l2tpInbound != nil {
 		if st := ParseL2tpInboundSettings(l2tpInbound); st.DNS1 != "" {
@@ -168,11 +192,11 @@ conn %s
     rightauth=eap-mschapv2
     rightsendcert=never
     rightdns=%s
-    eap_identity=%%identity
+    rightsourceip=%s
     dpddelay=30
     dpdaction=clear
     auto=add
-`, ikev2ConnName(ib), ikev2CertPath(ib), leftID, dns)
+`, ikev2ConnName(ib), ikev2CertPath(ib), leftID, dns, ikev2PoolFor(ib, moduleSubnet))
 	}
 	return b.String()
 }
@@ -188,6 +212,16 @@ func RenderIPSecSecretsMulti(psk string, users []model.L2TPUser) string {
 	}
 	return RenderIPSecSecrets(psk, creds)
 }
+func RenderIPSecSecretsMultiForInbounds(psk string, users []model.L2TPUser, inbounds []model.VpnInbound) string {
+	creds := make([]l2tpCred, 0, len(users))
+	for _, u := range users {
+		creds = append(creds, l2tpCred{Name: u.Name, Password: u.Password})
+	}
+	if len(inbounds) == 0 {
+		return RenderIPSecSecrets(psk, creds)
+	}
+	return RenderIPSecSecretsWithKeys(psk, creds, ipsecSecretsKeyPaths(inbounds))
+}
 
 // ensureIKEv2InboundCert makes sure an IKEv2 inbound's server certificate
 // exists. The default inbound defers to the historic helper; named inbounds
@@ -197,31 +231,11 @@ func (s *L2TPService) ensureIKEv2InboundCert(ib *model.VpnInbound) error {
 	if ib == nil || ib.IsDefault {
 		return s.ensureIPSecCertificate()
 	}
-	certPath, keyPath := ikev2CertPath(ib), ikev2KeyPath(ib)
-	if _, err := os.Stat(certPath); err == nil {
-		if _, err := os.Stat(keyPath); err == nil {
-			return nil
-		}
-	}
 	host := strings.TrimSpace(ib.RemoteHost)
 	if host == "" {
 		host = loadL2TPSettings().remoteHost()
 	}
-	san := "DNS:" + host
-	if ip := net.ParseIP(host); ip != nil {
-		san = "IP:" + host
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	script := fmt.Sprintf(`
-mkdir -p /etc/ipsec.d/certs /etc/ipsec.d/private
-openssl req -new -x509 -days 3650 -nodes -newkey rsa:2048 \
-  -keyout %s -out %s -subj "/CN=%s" \
-  -addext "subjectAltName=%s" >/dev/null 2>&1
-chmod 600 %s
-`, keyPath, certPath, host, san, keyPath)
-	_, err := execModuleBash(ctx, script)
-	return err
+	return ensureCertForHost(ikev2CertPath(ib), ikev2KeyPath(ib), host)
 }
 
 // GetIKEv2CertDER returns the DER bytes of an inbound's server certificate.
@@ -266,7 +280,7 @@ func GenerateIKEv2MobileConfig(server, remoteId, username, password string, caCe
 		certUUID := randomUUID()
 		certPayload = fmt.Sprintf(`		<dict>
 			<key>PayloadType</key>
-			<string>Certificate</string>
+			<string>com.apple.security.root</string>
 			<key>PayloadVersion</key>
 			<integer>1</integer>
 			<key>PayloadIdentifier</key>
@@ -321,7 +335,7 @@ func GenerateIKEv2MobileConfig(server, remoteId, username, password string, caCe
 				<string>%s</string>
 				<key>AuthenticationMethod</key>
 				<string>None</string>
-				<key>ExtendedAuthIsEnabled</key>
+				<key>ExtendedAuthEnabled</key>
 				<integer>1</integer>
 				<key>AuthName</key>
 				<string>%s</string>
@@ -718,5 +732,9 @@ func (s *L2TPService) ResyncDaemon() error {
 	if err := s.writeDaemonConfigs(); err != nil {
 		return err
 	}
-	return s.SyncSecrets()
+	if err := s.SyncSecrets(); err != nil {
+		return err
+	}
+	ensureIPSecFirewall(s.effectiveSubnet(), ikev2NATSubnets(loadL2TPSettings().Subnet))
+	return nil
 }

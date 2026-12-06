@@ -99,6 +99,34 @@ func TestGenerateMobileConfig(t *testing.T) {
 	}
 }
 
+// TestGenerateMobileConfigOverridePrimary pins the IPv4 dict with
+// OverridePrimary=1 inside the L2TP VPN payload (alongside the PPP/IPSec
+// dicts, not as a separate payload): without it iOS may connect but not
+// route traffic over the tunnel.
+func TestGenerateMobileConfigOverridePrimary(t *testing.T) {
+	conf := GenerateMobileConfig("vpn.example.com", "alice", "pw-one", "shared-psk")
+	fragment := `<key>IPv4</key>
+			<dict>
+				<key>OverridePrimary</key>
+				<integer>1</integer>
+			</dict>`
+	if !strings.Contains(conf, fragment) {
+		t.Fatalf("L2TP mobileconfig missing IPv4 OverridePrimary fragment:\n%s", conf)
+	}
+	// The IPv4 dict must live inside the single VPN payload dict: after
+	// the PPP settings and before the payload array closes.
+	pppIdx := strings.Index(conf, "<key>PPP</key>")
+	ipv4Idx := strings.Index(conf, "<key>IPv4</key>")
+	arrayEndIdx := strings.Index(conf, "</array>")
+	if pppIdx < 0 || ipv4Idx < pppIdx || ipv4Idx > arrayEndIdx {
+		t.Fatalf("IPv4 dict must sit inside the VPN payload alongside PPP (ppp=%d ipv4=%d arrayEnd=%d)", pppIdx, ipv4Idx, arrayEndIdx)
+	}
+	// Exactly one VPN payload — the key must not be a separate payload.
+	if n := strings.Count(conf, "com.apple.vpn.managed"); n != 1 {
+		t.Fatalf("expected exactly one VPN payload, got %d", n)
+	}
+}
+
 // TestL2TPServiceMobileConfig checks the service wrapper resolves the
 // server + PSK from module settings.
 func TestL2TPServiceMobileConfig(t *testing.T) {

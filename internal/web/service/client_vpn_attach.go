@@ -40,6 +40,11 @@ type ClientVpnInboundSelection struct {
 type ModuleCredentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// CertOnly (fixed13) is the explicit certificate-only choice: on
+	// create it makes the OpenVPN row certificate-only (both fields
+	// empty); on edit it switches an existing row to certificate-only
+	// (stored password cleared, username/identity unchanged).
+	CertOnly bool `json:"certOnly"`
 }
 
 // ClientVpnCredentials carries the per-kind explicit module
@@ -333,7 +338,18 @@ func (s *UnifiedClientService) AttachModulesToClient(email, subId, password stri
 		IKEv2InboundIds:       sel.Ids(model.VpnInboundKindIKEv2),
 		L2TPInboundIds:        sel.Ids(model.VpnInboundKindL2TP),
 	}
-	if oc := creds.OpenVPNOrNil(); oc != nil {
+	// fixed13: the OpenVPN credential entry decides the row's auth
+	// mode. No entry (or an entry with both fields empty / certOnly
+	// set) is the admin's explicit certificate-only choice; a complete
+	// pair is an explicit username+password entry; a mixed entry is
+	// refused by CreateUnifiedClient's explicit-creds validation.
+	switch oc := creds.OpenVPNOrNil(); {
+	case oc == nil:
+		req.OpenVPNCertOnly = true
+	case oc.CertOnly || (strings.TrimSpace(oc.Username) == "" && oc.Password == ""):
+		req.OpenVPNCertOnly = true
+	default:
+		req.OpenVPNExplicitCreds = true
 		req.OpenVPNName = oc.Username
 		req.OpenVPNPassword = oc.Password
 	}
@@ -348,7 +364,7 @@ func (s *UnifiedClientService) GetClientOpenVPNCredentials(subId, email string) 
 	if ovpn == nil {
 		return nil, false
 	}
-	return &ModuleCredentials{Username: ovpn.Name, Password: ovpn.Password}, true
+	return &ModuleCredentials{Username: ovpn.Name, Password: ovpn.Password, CertOnly: ovpn.CertOnly}, true
 }
 
 // --- edit sync ---------------------------------------------------------------
@@ -406,33 +422,62 @@ func (s *UnifiedClientService) SyncClientVpnAttachments(subId, email string, sel
 				errs = append(errs, fmt.Errorf("OpenVPN: %w", err))
 			}
 		case len(ids) > 0 && ovpnRow == nil:
-			// A row created by an edit honours the explicit
-			// credentials when submitted; otherwise the shared
-			// derived name and a generated password, as before.
-			createName, createPassword := name, RandomOpenVPNSubId()
-			if oc != nil {
-				if strings.TrimSpace(oc.Username) != "" {
-					createName = strings.TrimSpace(oc.Username)
-				}
-				if oc.Password != "" {
-					createPassword = oc.Password
+			// A row created by an edit follows the same fixed13
+			// rule as a create: no credential entry (or an empty /
+			// certOnly one) yields a certificate-only row — NOT a
+			// generated password; a complete pair yields exactly
+			// those credentials; a mixed entry is an error.
+			createName, createPassword := name, ""
+			certOnly := true
+			mixed := false
+			if oc != nil && !oc.CertOnly {
+				u, p := strings.TrimSpace(oc.Username), oc.Password
+				switch {
+				case u == "" && p == "":
+					// certificate-only, as above
+				case u != "" && p != "":
+					createName, createPassword, certOnly = u, p, false
+				default:
+					mixed = true
 				}
 			}
-			if err := s.checkModuleNameFree(&model.OpenVPNUser{}, createName, "OpenVPN"); err != nil {
-				errs = append(errs, err)
-			} else if err := s.ops.createOpenVPN(createName, createPassword, totalGB, expiry, limitIp, subId, ids, ownerAdminId); err != nil {
-				errs = append(errs, fmt.Errorf("OpenVPN: %w", err))
+			switch {
+			case mixed:
+				errs = append(errs, errors.New("OpenVPN: username and password must be provided together"))
+			default:
+				if err := s.checkModuleNameFree(&model.OpenVPNUser{}, createName, "OpenVPN"); err != nil {
+					errs = append(errs, err)
+				} else if err := s.ops.createOpenVPN(createName, createPassword, totalGB, expiry, limitIp, subId, ids, ownerAdminId); err != nil {
+					errs = append(errs, fmt.Errorf("OpenVPN: %w", err))
+				} else if certOnly && s.ops.setOpenVPNCertOnly != nil {
+					if err := s.ops.setOpenVPNCertOnly(createName); err != nil {
+						errs = append(errs, fmt.Errorf("OpenVPN: %w", err))
+					}
+				}
 			}
 		case len(ids) > 0:
 			if err := s.ops.setOpenVPNInbounds(ovpnRow.Name, ids); err != nil {
 				errs = append(errs, fmt.Errorf("OpenVPN: %w", err))
+			} else if oc != nil && oc.CertOnly {
+				// Explicit certificate-only switch: set the marker,
+				// clear the stored password; the username (the row's
+				// identity) is unchanged.
+				if s.ops.setOpenVPNCertOnly != nil {
+					if err := s.ops.setOpenVPNCertOnly(ovpnRow.Name); err != nil {
+						errs = append(errs, fmt.Errorf("OpenVPN: %w", err))
+					}
+				}
 			} else if oc != nil && oc.Password != "" && oc.Password != ovpnRow.Password {
 				// The username is the row's identity and stays fixed;
-				// only the password follows the form.
+				// only the password follows the form. Setting one
+				// also clears certificate-only mode (the op does).
 				if err := s.ops.setOpenVPNPassword(ovpnRow.Name, oc.Password); err != nil {
 					errs = append(errs, fmt.Errorf("OpenVPN: %w", err))
 				}
 			}
+			// creds==nil, or certOnly==false with an empty/unchanged
+			// password: credentials and mode stay exactly as stored —
+			// a plain edit never flips the auth mode.
 		}
 	}
 

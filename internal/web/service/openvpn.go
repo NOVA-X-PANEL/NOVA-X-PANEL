@@ -782,17 +782,22 @@ class DB:
             pass
 
 def daemon_requires_password():
-    """Whether the invoking daemon authenticates by password alone.
+    """Whether the invoking daemon authenticates by password.
 
     OpenVPN exports the daemon's own config path to hooks in the
-    "config" environment variable. A userpass config renders
-    "verify-client-cert none" — the client certificate is not a
-    credential there, so the password is the ONLY factor. certpass and
-    cert configs verify the certificate and never render that
-    directive, so an empty stored password stays tolerable on them:
-    the certificate is the first factor and the password an optional
-    second one. An unreadable or missing config fails closed: the
-    daemon is treated as password-based.
+    "config" environment variable. A userpass config is password-based
+    in both of its renderings: the legacy one renders
+    "verify-client-cert none" (the client certificate is not a
+    credential there, so the password is the ONLY factor), and the
+    current one renders "verify-client-cert optional" together with
+    "auth-user-pass-optional" (certificates are verified when
+    presented, but password sign-in stays mandatory for
+    username+password users — this hook enforces it). certpass and
+    cert configs verify the certificate and render neither marker, so
+    an empty stored password stays tolerable on them: the certificate
+    is the first factor and the password an optional second one. An
+    unreadable or missing config fails closed: the daemon is treated
+    as password-based.
     """
     conf = os.environ.get("config", "").strip()
     if not conf:
@@ -801,11 +806,38 @@ def daemon_requires_password():
         with open(conf, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
                 parts = line.split()
-                if len(parts) >= 2 and parts[0].lower() == "verify-client-cert" and parts[1].lower() == "none":
+                if not parts:
+                    continue
+                directive = parts[0].lower()
+                if directive == "auth-user-pass-optional":
+                    return True
+                if len(parts) >= 2 and directive == "verify-client-cert" and parts[1].lower() == "none":
                     return True
         return False
     except Exception:
         return True
+
+def daemon_verifies_certs():
+    """Positive evidence that the invoking daemon verifies client
+    certificates against the CA: its config (the "config" environment
+    variable OpenVPN exports to hooks) is readable and does NOT carry
+    "verify-client-cert none". A missing or unreadable config is NOT
+    evidence — certificate-only authentication fails closed on it, so
+    a daemon still running a pre-transition config can never accept a
+    certificate it did not actually verify.
+    """
+    conf = os.environ.get("config", "").strip()
+    if not conf:
+        return False
+    try:
+        with open(conf, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0].lower() == "verify-client-cert" and parts[1].lower() == "none":
+                    return False
+        return True
+    except Exception:
+        return False
 
 def main():
     if len(sys.argv) < 2:
@@ -826,6 +858,11 @@ def main():
         except Exception as e:
             log_debug(f"Failed to read cred_file: {e}")
             sys.exit(1)
+
+    # The RAW presented username, captured before any common_name
+    # substitution: the cert-only branch judges what the client
+    # actually sent, not the identity the certificate supplied.
+    raw_username = username
 
     common_name = os.environ.get("common_name", "").strip()
     remote_ip = os.environ.get("untrusted_ip", "").strip()
@@ -850,8 +887,8 @@ def main():
 
     try:
         row = db.query_one(
-            "SELECT password, enable, expiry_time, total_gb, up, down FROM open_vpn_users WHERE LOWER(name) = LOWER(%s);",
-            "SELECT password, enable, expiry_time, total_gb, up, down FROM open_vpn_users WHERE LOWER(name) = LOWER(?);",
+            "SELECT password, enable, expiry_time, total_gb, up, down, cert_only FROM open_vpn_users WHERE LOWER(name) = LOWER(%s);",
+            "SELECT password, enable, expiry_time, total_gb, up, down, cert_only FROM open_vpn_users WHERE LOWER(name) = LOWER(?);",
             (username,)
         )
         db.close()
@@ -860,16 +897,34 @@ def main():
             log_debug(f"REJECT: User '{username}' NOT found in database")
             sys.exit(1)
 
-        db_password, enable, expiry_time, total_gb, up, down = row
+        db_password, enable, expiry_time, total_gb, up, down, cert_only = row
 
         # 1. Enable check
         if not enable:
             log_debug(f"REJECT: User '{username}' is DISABLED")
             sys.exit(1)
 
-        # 2. Password check:
+        # 2. Credential check.
+        if cert_only:
+            # Certificate-only account: the client certificate is the
+            # sole credential and any presented password is ignored.
+            # The identity must come FROM that certificate: a valid
+            # common_name (the CN-binding check above has already
+            # rejected a presented username that disagrees with it),
+            # and the daemon must positively verify certificates —
+            # under "verify-client-cert none" (or an unreadable
+            # config) the CN is an unverified claim, so fail closed.
+            if not common_name or common_name in ("UNDEF", "server"):
+                log_debug(f"REJECT: cert-only user '{username}' presented no client certificate (cn='{common_name}')")
+                sys.exit(1)
+            if raw_username and raw_username.lower() != common_name.lower():
+                log_debug(f"REJECT: cert-only user '{username}' presented username '{raw_username}' != cert cn='{common_name}'")
+                sys.exit(1)
+            if not daemon_verifies_certs():
+                log_debug(f"REJECT: cert-only user '{username}' but the daemon does not verify client certificates")
+                sys.exit(1)
         # If user has a password in DB, verify exact match
-        if db_password and str(db_password).strip() != "":
+        elif db_password and str(db_password).strip() != "":
             if password != str(db_password).strip():
                 log_debug(f"REJECT: User '{username}' password mismatch! Provided wrong password from {remote_ip}")
                 sys.exit(1)
@@ -1237,6 +1292,79 @@ func (s *OpenVPNService) deployAuthHooks() error {
 	return nil
 }
 
+// openvpnLegacyConfigPatchScript converges the legacy module daemon
+// configs (/etc/openvpn/server/server.conf, /etc/openvpn/server.conf)
+// at startup: hooks, duplicate-cn, CCD — and, since fixed13, the
+// certificate posture of the unified model: "verify-client-cert
+// optional" (rewriting a legacy "verify-client-cert none" in place)
+// plus "auth-user-pass-optional", so certificate-only users can sign
+// in with their certificate while username+password users keep theirs.
+// Earlier revisions DELETED auth-user-pass-optional and forced
+// verify-client-cert none, which would have reverted the fixed13
+// model on every startup. OVPN_LEGACY_CONF_PATHS overrides the config
+// list (tests only); production uses the two legacy paths.
+const openvpnLegacyConfigPatchScript = `
+# Ensure duplicate-cn, client-config-dir, script-security, and auth verification hooks in server.conf
+mkdir -p /etc/openvpn/ccd
+mkdir -p /usr/local/x-ui/bin
+restart_needed=0
+for c in ${OVPN_LEGACY_CONF_PATHS:-/etc/openvpn/server/server.conf /etc/openvpn/server.conf}; do
+    if [ -f "$c" ]; then
+        if ! grep -q "duplicate-cn" "$c"; then
+            echo "duplicate-cn" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "client-config-dir" "$c"; then
+            echo "client-config-dir /etc/openvpn/ccd" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "script-security" "$c"; then
+            echo "script-security 2" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "auth-user-pass-verify" "$c"; then
+            echo "auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "auth-user-pass-optional" "$c"; then
+            echo "auth-user-pass-optional" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "client-connect /usr/local/x-ui/bin/openvpn-auth.py" "$c"; then
+            echo "client-connect /usr/local/x-ui/bin/openvpn-auth.py" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "client-disconnect /usr/local/x-ui/bin/openvpn-auth.py" "$c"; then
+            echo "client-disconnect /usr/local/x-ui/bin/openvpn-auth.py" >> "$c"
+            restart_needed=1
+        fi
+        if grep -q "^verify-client-cert none" "$c"; then
+            sed -i 's/^verify-client-cert none.*/verify-client-cert optional/' "$c"
+            restart_needed=1
+        elif ! grep -q "verify-client-cert optional" "$c"; then
+            echo "verify-client-cert optional" >> "$c"
+            restart_needed=1
+        fi
+        sed -i '/client-cert-not-required/d' "$c"
+        if ! grep -q "username-as-common-name" "$c"; then
+            echo "username-as-common-name" >> "$c"
+            restart_needed=1
+        fi
+        sed -i '/tls-verify/d' "$c"
+        # Do not rewrite existing port/proto/MTU/MSS settings here. Static .ovpn
+        # files encode these values; changing the server during panel startup can
+        # silently disconnect users who have not downloaded a new profile.
+    fi
+done
+
+if [ "$restart_needed" -eq 1 ]; then
+    systemctl stop openvpn@server.service 2>/dev/null || true
+    systemctl disable openvpn@server.service 2>/dev/null || true
+    systemctl restart openvpn-server@server.service 2>/dev/null || systemctl restart openvpn@server.service 2>/dev/null || systemctl restart openvpn 2>/dev/null || true
+fi
+
+`
+
 // EnsureNAT enables IPv4 forwarding and adds iptables MASQUERADE for the VPN subnet,
 // while actively removing any dangerous or legacy port redirection rules that conflict with Xray inbounds or Tunnels.
 func (s *OpenVPNService) EnsureNAT() {
@@ -1269,62 +1397,7 @@ if [ -f /etc/default/x-ui ] && grep -q "postgres" /etc/default/x-ui; then
     fi
 fi
 
-# Ensure duplicate-cn, client-config-dir, script-security, and auth verification hooks in server.conf
-mkdir -p /etc/openvpn/ccd
-mkdir -p /usr/local/x-ui/bin
-restart_needed=0
-for c in /etc/openvpn/server/server.conf /etc/openvpn/server.conf; do
-    if [ -f "$c" ]; then
-        if ! grep -q "duplicate-cn" "$c"; then
-            echo "duplicate-cn" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "client-config-dir" "$c"; then
-            echo "client-config-dir /etc/openvpn/ccd" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "script-security" "$c"; then
-            echo "script-security 2" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "auth-user-pass-verify" "$c"; then
-            echo "auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file" >> "$c"
-            restart_needed=1
-        fi
-        if grep -q "auth-user-pass-optional" "$c"; then
-            sed -i '/auth-user-pass-optional/d' "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "client-connect /usr/local/x-ui/bin/openvpn-auth.py" "$c"; then
-            echo "client-connect /usr/local/x-ui/bin/openvpn-auth.py" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "client-disconnect /usr/local/x-ui/bin/openvpn-auth.py" "$c"; then
-            echo "client-disconnect /usr/local/x-ui/bin/openvpn-auth.py" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "verify-client-cert none" "$c"; then
-            echo "verify-client-cert none" >> "$c"
-            restart_needed=1
-        fi
-        sed -i '/client-cert-not-required/d' "$c"
-        if ! grep -q "username-as-common-name" "$c"; then
-            echo "username-as-common-name" >> "$c"
-            restart_needed=1
-        fi
-        sed -i '/tls-verify/d' "$c"
-        # Do not rewrite existing port/proto/MTU/MSS settings here. Static .ovpn
-        # files encode these values; changing the server during panel startup can
-        # silently disconnect users who have not downloaded a new profile.
-    fi
-done
-
-if [ "$restart_needed" -eq 1 ]; then
-    systemctl stop openvpn@server.service 2>/dev/null || true
-    systemctl disable openvpn@server.service 2>/dev/null || true
-    systemctl restart openvpn-server@server.service 2>/dev/null || systemctl restart openvpn@server.service 2>/dev/null || systemctl restart openvpn 2>/dev/null || true
-fi
-
+` + openvpnLegacyConfigPatchScript + `
 # Actively purge any legacy or rogue PREROUTING REDIRECT rules targeting OpenVPN so VLESS / Xray ports are never hijacked
 iptables -t nat -S PREROUTING 2>/dev/null | grep -E -- '(-j REDIRECT|--to-ports)' | while read -r r; do
     del_r=$(echo "$r" | sed 's/^-A/-D/')
@@ -1984,6 +2057,12 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		OwnerAdminId: uOwner,
 		SubId:        RandomOpenVPNSubId(),
 		Scope:        model.VpnScopeModule,
+		// An explicitly empty password on a fresh create is the
+		// caller's certificate-only choice (fixed13): the certificate
+		// issued above is the sole credential. (Cert adoption never
+		// passes through here — adoptIssuedCertUsers writes its
+		// disabled rows directly and keeps CertOnly=false.)
+		CertOnly: password == "",
 	}
 	if err := db.Create(user).Error; err != nil {
 		return fmt.Errorf("client cert created but failed to save to database: %w", err)
@@ -2063,6 +2142,9 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 		existing.ExpiryTime = expiryTime
 		if password != "" {
 			existing.Password = password
+			// An explicit new password is a username+password
+			// credential: the row leaves certificate-only mode.
+			existing.CertOnly = false
 		}
 		if subId != "" {
 			existing.SubId = subId
@@ -2128,6 +2210,11 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 		SubId:        finalSubId,
 		Email:        email,
 		Scope:        model.VpnScopeInbound,
+		// Fresh row with an explicitly empty password: the caller's
+		// certificate-only choice (fixed13). Callers that want
+		// username+password auth always supply a password (the legacy
+		// EnableOpenVPN path generates one itself).
+		CertOnly: password == "",
 	}
 	if err := db.Create(user).Error; err != nil {
 		return fmt.Errorf("failed to save openvpn user to database: %w", err)
@@ -2199,6 +2286,9 @@ func (s *OpenVPNService) UpdateClient(name string, password string, totalGB int6
 	_ = db.Where("name = ?", name).First(&user)
 	if password != "" {
 		user.Password = password
+		// Setting a password is an explicit username+password
+		// credential: the row leaves certificate-only mode.
+		user.CertOnly = false
 	}
 
 	user.TotalGB = totalGB
@@ -2227,6 +2317,31 @@ func (s *OpenVPNService) UpdateClient(name string, password string, totalGB int6
 	// sessions. Traffic deltas keep flowing through the periodic
 	// OpenVPN job, as they did between edits before.
 	return EnqueueOpenVPNClientSync(name)
+}
+
+// SetClientCertOnly switches an existing row's OpenVPN auth mode
+// (fixed13): certOnly=true marks the row certificate-only and clears
+// the stored password (the certificate is the sole credential);
+// certOnly=false only clears the marker — the caller supplies the new
+// password through UpdateClient. Mode is written explicitly here and
+// at create time; it is never inferred from the stored password.
+func (s *OpenVPNService) SetClientCertOnly(name string, certOnly bool) error {
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	updates := map[string]any{"cert_only": certOnly}
+	if certOnly {
+		updates["password"] = ""
+	}
+	res := db.Model(&model.OpenVPNUser{}).Where("name = ?", name).Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("client '%s' not found", name)
+	}
+	return nil
 }
 
 // ResetClientTraffic resets cumulative traffic (up & down) for a client.
@@ -2383,7 +2498,12 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 		return "", err
 	}
 
-	authPassBlock := openVPNAuthPassBlock(user.Name, user.Password, inlineAuth)
+	// Certificate-only users get NO auth-user-pass at all: their
+	// certificate (embedded below) is the sole credential.
+	authPassBlock := ""
+	if !user.CertOnly {
+		authPassBlock = openVPNAuthPassBlock(user.Name, user.Password, inlineAuth)
+	}
 
 	proto := getOpenVPNSetting("openvpn_proto", "tcp")
 	if proto != "udp" && proto != "tcp" {

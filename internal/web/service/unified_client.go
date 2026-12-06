@@ -54,6 +54,17 @@ type UnifiedClientRequest struct {
 	// identity: the row uses Name and the shared Password.
 	OpenVPNName     string
 	OpenVPNPassword string
+
+	// OpenVPNCertOnly (fixed13) makes the OpenVPN row certificate-only:
+	// derived name, empty stored password, CertOnly marker set — the
+	// certificate issued for the row is its sole credential. The
+	// shared/generated Password still serves the other modules.
+	OpenVPNCertOnly bool
+	// OpenVPNExplicitCreds records that OpenVPNName/OpenVPNPassword
+	// were supplied as an explicit credential entry (the clients
+	// form's OpenVPN entry): both must then be non-empty, and neither
+	// may silently fall back to the shared identity.
+	OpenVPNExplicitCreds bool
 }
 
 // UnifiedClientResult reports what a successful creation produced.
@@ -92,6 +103,12 @@ type unifiedModuleOps struct {
 	// (the edit form's explicit-credential path; the username is the
 	// row's identity and never changes).
 	setOpenVPNPassword func(name string, password string) error
+
+	// setOpenVPNCertOnly marks an existing OpenVPN row certificate-only
+	// and clears its stored password (fixed13). Optional: a nil op
+	// leaves the marker to the module service's own empty-password
+	// create rule.
+	setOpenVPNCertOnly func(name string) error
 
 	buildSubUrl func(subId string) string
 }
@@ -169,7 +186,16 @@ func realUnifiedModuleOps() unifiedModuleOps {
 			if err := db.Where("name = ?", name).First(&user).Error; err != nil {
 				return fmt.Errorf("client '%s' not found", name)
 			}
-			return NewOpenVPNService().UpdateClient(name, password, user.TotalGB, user.ExpiryTime, user.LimitIP, user.Enable)
+			// UpdateClient already clears the marker when a password
+			// is set; SetClientCertOnly(false) is belt-and-braces for
+			// rows whose stored password equalled the submitted one.
+			if err := NewOpenVPNService().UpdateClient(name, password, user.TotalGB, user.ExpiryTime, user.LimitIP, user.Enable); err != nil {
+				return err
+			}
+			return NewOpenVPNService().SetClientCertOnly(name, false)
+		},
+		setOpenVPNCertOnly: func(name string) error {
+			return NewOpenVPNService().SetClientCertOnly(name, true)
 		},
 		buildSubUrl: func(subId string) string {
 			return NewOpenVPNService().BuildClientSubUrl(subId)
@@ -321,6 +347,23 @@ func (s *UnifiedClientService) CreateUnifiedClient(req UnifiedClientRequest, own
 		ovpnPassword = req.OpenVPNPassword
 	}
 
+	// fixed13 credential modes. An explicit credential entry must be
+	// complete: a half entry is refused here rather than silently
+	// patched with the shared identity. Certificate-only is the
+	// opposite explicit choice: derived name, no stored password.
+	if req.OpenVPNCertOnly && req.OpenVPNExplicitCreds {
+		return nil, errors.New("OpenVPN credentials and certificate-only mode are mutually exclusive")
+	}
+	if req.OpenVPNExplicitCreds {
+		if strings.TrimSpace(req.OpenVPNName) == "" || req.OpenVPNPassword == "" {
+			return nil, errors.New("OpenVPN username and password must be provided together")
+		}
+	}
+	if req.OpenVPNCertOnly {
+		ovpnName = req.Name
+		ovpnPassword = ""
+	}
+
 	// --- fail-fast conflict checks (nothing is created before this point) -
 	var count int64
 	if wantOVPN {
@@ -386,6 +429,12 @@ func (s *UnifiedClientService) CreateUnifiedClient(req UnifiedClientRequest, own
 			return nil, fmt.Errorf("OpenVPN: %w", err)
 		}
 		created = append(created, createdModule{"OpenVPN", ovpnName, s.ops.deleteOpenVPN})
+		if req.OpenVPNCertOnly && s.ops.setOpenVPNCertOnly != nil {
+			if err := s.ops.setOpenVPNCertOnly(ovpnName); err != nil {
+				rollback()
+				return nil, fmt.Errorf("OpenVPN: %w", err)
+			}
+		}
 		result.OpenVPN = true
 	}
 	if wantOC {

@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -130,6 +132,22 @@ func loadL2TPSettings() L2TPSettings {
 	return st
 }
 
+// effectiveL2TPSubnet is the single source of truth (D4): inbound row subnet wins, module setting is fallback.
+func effectiveL2TPSubnet(l2tpInbound *model.VpnInbound, moduleSubnet string) string {
+	if l2tpInbound != nil && strings.TrimSpace(l2tpInbound.Subnet) != "" {
+		return strings.TrimSpace(l2tpInbound.Subnet)
+	}
+	if strings.TrimSpace(moduleSubnet) != "" {
+		return strings.TrimSpace(moduleSubnet)
+	}
+	return defaultL2TPSubnet
+}
+func l2tpInboundForStatus() *model.VpnInbound { _, ib := loadIPSecInbounds(); return ib }
+func (s *L2TPService) effectiveSubnet() string {
+	_, l2tpIb := loadIPSecInbounds()
+	return effectiveL2TPSubnet(l2tpIb, loadL2TPSettings().Subnet)
+}
+
 func (st L2TPSettings) remoteHost() string {
 	if h := strings.TrimSpace(st.RemoteHost); h != "" {
 		return h
@@ -235,9 +253,32 @@ func splitChapLine(line string) []string {
 // RenderIPSecSecrets renders /etc/ipsec.secrets: the module PSK line plus
 // one EAP secret per user (IKEv2 EAP-MSCHAPv2 uses the same credentials as
 // L2TP's PPP layer). Pure function — unit tested.
-func RenderIPSecSecrets(psk string, users []l2tpCred) string {
+// ipsecSecretsKeyPaths returns the managed private-key paths for the
+// given IKEv2 inbounds (default + named), deduplicated and sorted.
+func ipsecSecretsKeyPaths(inbounds []model.VpnInbound) []string {
+	seen := map[string]bool{}
+	var out []string
+	for i := range inbounds {
+		kp := ikev2KeyPath(&inbounds[i])
+		if !seen[kp] {
+			seen[kp] = true
+			out = append(out, kp)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+func RenderIPSecSecretsWithKeys(psk string, users []l2tpCred, keyPaths []string) string {
 	var b strings.Builder
 	b.WriteString("# Managed by NOVA X Panel — do not edit by hand.\n")
+	seen := map[string]bool{}
+	for _, kp := range keyPaths {
+		if kp == "" || seen[kp] {
+			continue
+		}
+		seen[kp] = true
+		fmt.Fprintf(&b, ": RSA %s\n", kp)
+	}
 	if psk != "" {
 		fmt.Fprintf(&b, "%%any %%any : PSK \"%s\"\n", psk)
 	}
@@ -247,6 +288,9 @@ func RenderIPSecSecrets(psk string, users []l2tpCred) string {
 		fmt.Fprintf(&b, "%s : EAP \"%s\"\n", u.Name, u.Password)
 	}
 	return b.String()
+}
+func RenderIPSecSecrets(psk string, users []l2tpCred) string {
+	return RenderIPSecSecretsWithKeys(psk, users, []string{l2tpServerKeyPath})
 }
 
 // RenderIPSecConf renders /etc/ipsec.conf for the legacy single-inbound
@@ -354,8 +398,9 @@ func xmlEscape(s string) string {
 
 // GenerateMobileConfig renders a per-user Apple .mobileconfig carrying an
 // L2TP VPN payload (server + username + password in the PPP dict, PSK as
-// SharedSecret data in the IPSec dict) so iOS/macOS users install the
-// connection in a few taps — the L2TP analogue of the .ovpn download.
+// SharedSecret data in the IPSec dict, IPv4 OverridePrimary=1 so iOS routes
+// all traffic over the tunnel once connected) so iOS/macOS users install
+// the connection in a few taps — the L2TP analogue of the .ovpn download.
 // The profile is unsigned (the panel has no Apple-issued signing cert), so
 // iOS shows it as "Not Verified" on install; the contents are unaffected.
 func GenerateMobileConfig(server, username, password, psk string) string {
@@ -389,6 +434,11 @@ func GenerateMobileConfig(server, username, password, psk string) string {
 				<string>%s</string>
 				<key>CommRemoteAddress</key>
 				<string>%s</string>
+			</dict>
+			<key>IPv4</key>
+			<dict>
+				<key>OverridePrimary</key>
+				<integer>1</integer>
 			</dict>
 			<key>IPSec</key>
 			<dict>
@@ -562,6 +612,21 @@ func eligibleL2TPUsers(db *gorm.DB, nowMs int64) []l2tpCred {
 // SyncSecrets re-renders chap-secrets and ipsec.secrets from the DB.
 // pppd re-reads chap-secrets at every login, so changes apply to the next
 // connection with no reload; ipsec.secrets is refreshed via rereadsecrets.
+//
+// fixed13 class C-4: after the secrets refresh, the configured conns are
+// (re)loaded via stroke `ipsec reload`. rereadsecrets alone never loads
+// conns — conn loading otherwise happens only at daemon start/reload, so
+// on a host where panel-driven daemon restarts fail, charon could run
+// indefinitely with zero conns loaded while ipsec.conf on disk was
+// complete (every IKE attempt: "no IKE config found"). `reload` (not
+// `update`) is used because it re-reads the whole ipsec.conf and loads
+// every configured conn, including ones `update` would skip as unchanged
+// but which were never loaded; it does not drop established SAs. This
+// function is the shared funnel for every IPsec sync entry point —
+// ResyncDaemon (inbound add/update/delete/clone) and the queued
+// executeIPSecClientSyncTask both end here — so the reload is inherited
+// by all of them. A reload failure surfaces as a sync failure so the
+// durable queue retries: the sync is not done until conns are loaded.
 func (s *L2TPService) SyncSecrets() error {
 	db := database.GetDB()
 	if db == nil {
@@ -621,7 +686,7 @@ func (s *L2TPService) SyncSecrets() error {
 	if err := os.MkdirAll(filepath.Dir(secretsPath), 0755); err != nil {
 		return err
 	}
-	secrets := RenderIPSecSecretsMulti(effectiveL2TPPSK(l2tpInbound), eapUsers)
+	secrets := RenderIPSecSecretsMultiForInbounds(effectiveL2TPPSK(l2tpInbound), eapUsers, ikev2Inbounds)
 	if err := writeModuleConfigFile(secretsPath, []byte(secrets), 0600); err != nil {
 		return fmt.Errorf("write ipsec.secrets: %w", err)
 	}
@@ -637,6 +702,18 @@ func (s *L2TPService) SyncSecrets() error {
 			return nil
 		}
 		return fmt.Errorf("reload ipsec.secrets (rereadsecrets): %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	// fixed13 class C-4: load/reload the configured conns (see the
+	// SyncSecrets doc comment). A failure here must surface exactly like
+	// a rereadsecrets failure — never a log-only swallow.
+	reloadCtx, reloadCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer reloadCancel()
+	if out, err := execModulePrivileged(reloadCtx, "ipsec", "reload"); err != nil {
+		if _, lookErr := exec.LookPath("ipsec"); lookErr != nil {
+			logger.Warningf("l2tp: ipsec.secrets written but strongSwan is not installed, skipping conn reload: %v", err)
+			return nil
+		}
+		return fmt.Errorf("reload ipsec connections (reload): %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -666,7 +743,7 @@ func (s *L2TPService) GetStatus(scopes ...L2TPAccessScope) (*L2TPStatus, error) 
 
 	status := &L2TPStatus{
 		Installed:        s.isInstalled(),
-		Subnet:           st.Subnet,
+		Subnet:           effectiveL2TPSubnet(l2tpInboundForStatus(), st.Subnet),
 		DirectIP:         detectServerIP(),
 		RemoteHost:       st.RemoteHost,
 		PSK:              st.PSK,
@@ -1271,7 +1348,7 @@ func (s *L2TPService) writeDaemonConfigs() error {
 	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
 	conf := RenderIPSecConf(st.remoteHost())
 	if len(ikev2Inbounds) > 0 || l2tpInbound != nil {
-		conf = RenderIPSecConfMulti(ikev2Inbounds, l2tpInbound, st.remoteHost())
+		conf = RenderIPSecConfMultiWithPool(ikev2Inbounds, l2tpInbound, st.remoteHost(), st.Subnet)
 		for i := range ikev2Inbounds {
 			_ = s.ensureIKEv2InboundCert(&ikev2Inbounds[i]) // best effort
 		}
@@ -1279,7 +1356,7 @@ func (s *L2TPService) writeDaemonConfigs() error {
 	if err := os.WriteFile(l2tpIPSecConfPath, []byte(conf), 0644); err != nil {
 		return err
 	}
-	xl, err := RenderXl2tpdConf(st.Subnet)
+	xl, err := RenderXl2tpdConf(effectiveL2TPSubnet(l2tpInbound, st.Subnet))
 	if err != nil {
 		return err
 	}
@@ -1339,31 +1416,57 @@ exit 0
 	return os.WriteFile(l2tpIPDownHookPath, []byte(down), 0755)
 }
 
-// ensureIPSecCertificate generates the self-signed IKEv2 server certificate
-// when missing (SAN matches the configured remote host).
-func (s *L2TPService) ensureIPSecCertificate() error {
-	if _, err := os.Stat(l2tpServerCertPath); err == nil {
-		if _, err := os.Stat(l2tpServerKeyPath); err == nil {
-			return nil
+// certMatchesHost reports whether PEM cert's CN and SAN cover host (IP SAN for IPs, DNS SAN otherwise). Pure — unit tested.
+func certMatchesHost(certPEM []byte, host string) bool {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	if cert.Subject.CommonName != host {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		for _, cip := range cert.IPAddresses {
+			if cip.Equal(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, n := range cert.DNSNames {
+		if n == host {
+			return true
 		}
 	}
-	st := loadL2TPSettings()
-	host := st.remoteHost()
+	return false
+}
+func generateIPSecCert(certPath, keyPath, host string) error {
 	san := "DNS:" + host
 	if ip := net.ParseIP(host); ip != nil {
 		san = "IP:" + host
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	script := fmt.Sprintf(`
-mkdir -p /etc/ipsec.d/certs /etc/ipsec.d/private
-openssl req -new -x509 -days 3650 -nodes -newkey rsa:2048 \
-  -keyout %s -out %s -subj "/CN=%s" \
-  -addext "subjectAltName=%s" >/dev/null 2>&1
-chmod 600 %s
-`, l2tpServerKeyPath, l2tpServerCertPath, host, san, l2tpServerKeyPath)
+	script := fmt.Sprintf("\nmkdir -p /etc/ipsec.d/certs /etc/ipsec.d/private\nopenssl req -new -x509 -days 3650 -nodes -newkey rsa:2048 \\n  -keyout %s -out %s -subj \"/CN=%s\" \\n  -addext \"subjectAltName=%s\" >/dev/null 2>&1\nchmod 600 %s\n", keyPath, certPath, host, san, keyPath)
 	_, err := execModuleBash(ctx, script)
 	return err
+}
+func ensureCertForHost(certPath, keyPath, host string) error {
+	if data, err := os.ReadFile(certPath); err == nil {
+		if _, err := os.Stat(keyPath); err == nil && certMatchesHost(data, host) {
+			return nil
+		}
+	}
+	return generateIPSecCert(certPath, keyPath, host)
+}
+
+// ensureIPSecCertificate generates/regenerates (on CN/SAN mismatch, D5) the default IKEv2 cert.
+func (s *L2TPService) ensureIPSecCertificate() error {
+	return ensureCertForHost(l2tpServerCertPath, l2tpServerKeyPath, loadL2TPSettings().remoteHost())
 }
 
 // SaveSettings persists module settings, rewrites daemon configs + secrets
@@ -1409,21 +1512,12 @@ func (s *L2TPService) SaveSettings(remoteHost string, psk string, subnet string,
 		if err := s.SyncSecrets(); err != nil {
 			return err
 		}
-		ensureModuleNAT(loadL2TPSettings().Subnet)
-		s.restartDaemons()
-	}
-	return nil
-}
-
-func (s *L2TPService) restartDaemons() {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	for _, unit := range []string{"strongswan-starter", "strongswan", "ipsec"} {
-		if _, err := execModulePrivileged(ctx, "systemctl", "restart", unit); err == nil {
-			break
+		ensureIPSecFirewall(s.effectiveSubnet(), ikev2NATSubnets(loadL2TPSettings().Subnet))
+		if err := s.restartDaemons(); err != nil {
+			return err
 		}
 	}
-	_, _ = execModulePrivileged(ctx, "systemctl", "restart", "xl2tpd")
+	return nil
 }
 
 // RestartService rewrites configs and restarts strongSwan + xl2tpd.
@@ -1437,9 +1531,8 @@ func (s *L2TPService) RestartService() error {
 	if err := s.SyncSecrets(); err != nil {
 		return err
 	}
-	ensureModuleNAT(loadL2TPSettings().Subnet)
-	s.restartDaemons()
-	return nil
+	ensureIPSecFirewall(s.effectiveSubnet(), ikev2NATSubnets(loadL2TPSettings().Subnet))
+	return s.restartDaemons()
 }
 
 // AutoInstallL2TP installs strongSwan + xl2tpd + ppp, writes all configs and
@@ -1489,14 +1582,16 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 	if err := s.SyncSecrets(); err != nil {
 		return err
 	}
-	ensureModuleNAT(loadL2TPSettings().Subnet)
+	ensureIPSecFirewall(s.effectiveSubnet(), ikev2NATSubnets(loadL2TPSettings().Subnet))
 
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel2()
 	for _, unit := range []string{"strongswan-starter", "xl2tpd"} {
 		_, _ = execModulePrivileged(ctx2, "systemctl", "enable", unit)
 	}
-	s.restartDaemons()
+	if err := s.restartDaemons(); err != nil {
+		return err
+	}
 	return nil
 }
 

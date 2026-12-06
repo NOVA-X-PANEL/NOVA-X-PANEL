@@ -156,6 +156,9 @@ func migrateVpnDefaultInbounds() error {
 	if err := backfillOpenVPNScope(); err != nil {
 		return err
 	}
+	if err := normalizeIPsecInboundPorts(); err != nil {
+		return err
+	}
 	settings := vpnMigrationSettings()
 
 	defaults := map[string]*model.VpnInbound{}
@@ -224,6 +227,19 @@ func backfillOpenVPNScope() error {
 		}
 	}
 	return nil
+}
+
+// normalizeIPsecInboundPorts rewrites the registry Port of IKEv2/L2TP
+// rows stored as 0 (every IPsec row written before the port was recorded)
+// to 500, the IKE port both protocols actually use. Only port = 0 rows of
+// the two IPsec kinds are touched — OpenVPN/OpenConnect rows keep their
+// real configured ports, and an IPsec row carrying any other value is
+// left as stored. Idempotent: once rewritten, the predicate matches
+// nothing.
+func normalizeIPsecInboundPorts() error {
+	return db.Model(&model.VpnInbound{}).
+		Where("kind IN ? AND port = ?", []string{model.VpnInboundKindIKEv2, model.VpnInboundKindL2TP}, 0).
+		Update("port", model.VpnInboundIPsecPort).Error
 }
 
 // ensureDefaultVpnInbound returns the kind's default inbound, creating it
@@ -364,11 +380,13 @@ func buildDefaultVpnInbound(kind string, settings map[string]string) *model.VpnI
 	case model.VpnInboundKindIKEv2:
 		ib.Name = "ikev2"
 		ib.Remark = "Default"
+		ib.Port = model.VpnInboundIPsecPort
 		ib.RemoteHost = settings["l2tp_remote_host"]
 		ib.Settings = "{}"
 	case model.VpnInboundKindL2TP:
 		ib.Name = "l2tp"
 		ib.Remark = "Default"
+		ib.Port = model.VpnInboundIPsecPort
 		ib.Subnet = strings.TrimSpace(settings["l2tp_subnet"])
 		if ib.Subnet == "" {
 			ib.Subnet = "10.12.0.0/24"

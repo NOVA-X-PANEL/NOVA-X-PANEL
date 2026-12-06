@@ -1,0 +1,173 @@
+package service
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// D1: RSA lines for default + named inbound keys.
+func TestClassD1SecretsRSAKeys(t *testing.T) {
+	inbounds := []model.VpnInbound{
+		{Kind: model.VpnInboundKindIKEv2, Name: "ikev2", IsDefault: true},
+		{Kind: model.VpnInboundKindIKEv2, Name: "eu-west"},
+	}
+	out := RenderIPSecSecretsMultiForInbounds("psk", []model.L2TPUser{{Name: "alice", Password: "pw"}}, inbounds)
+	for _, want := range []string{": RSA " + l2tpServerKeyPath, ": RSA /etc/ipsec.d/private/eu-west-key.pem", `alice : EAP "pw"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	if def := RenderIPSecSecrets("psk", nil); !strings.Contains(def, ": RSA "+l2tpServerKeyPath) {
+		t.Fatalf("legacy renderer must carry default RSA line:\n%s", def)
+	}
+}
+
+// D2+D6: rightsourceip per inbound / module fallback; no eap_identity.
+func TestClassD2RightSourceIP(t *testing.T) {
+	ikev2 := []model.VpnInbound{
+		{Kind: model.VpnInboundKindIKEv2, Name: "ikev2", IsDefault: true, Subnet: "10.20.0.0/24"},
+		{Kind: model.VpnInboundKindIKEv2, Name: "eu-west", RemoteHost: "eu.example.com"},
+	}
+	out := RenderIPSecConfMultiWithPool(ikev2, nil, "vpn.example.com", "10.99.0.0/24")
+	if !strings.Contains(out, "rightsourceip=10.20.0.0/24") {
+		t.Fatalf("inbound pool missing:\n%s", out)
+	}
+	if !strings.Contains(out, "rightsourceip=10.99.0.0/24") {
+		t.Fatalf("module fallback pool missing:\n%s", out)
+	}
+	if strings.Contains(out, "eap_identity") {
+		t.Fatalf("eap_identity must not be rendered (D6):\n%s", out)
+	}
+	if n := strings.Count(out, "rightsourceip="); n != 2 {
+		t.Fatalf("expected 2 rightsourceip lines (IKEv2 only, not L2TP), got %d:\n%s", n, out)
+	}
+}
+
+// D3: verify decision + fallback exercised when systemctl is a no-op +
+// error surfaces when both paths fail. This proves the decision/fallback
+// wiring with fake process states; it does not prove real daemon
+// behaviour on a live host.
+func TestClassD3RestartVerification(t *testing.T) {
+	if !daemonRestartVerified(daemonProcState{}, daemonProcState{PID: 10, StartTime: 5, Found: true}) {
+		t.Fatal("fresh start must verify")
+	}
+	if daemonRestartVerified(daemonProcState{PID: 10, StartTime: 5, Found: true}, daemonProcState{PID: 10, StartTime: 5, Found: true}) {
+		t.Fatal("same pid+starttime must NOT verify")
+	}
+	if !daemonRestartVerified(daemonProcState{PID: 10, StartTime: 5, Found: true}, daemonProcState{PID: 10, StartTime: 9, Found: true}) {
+		t.Fatal("same pid, new starttime must verify")
+	}
+	// Stub systemctl no-op: state only changes on directRestart.
+	state := map[string]daemonProcState{}
+	directCalls := 0
+	deps := daemonRestartDeps{
+		snapshot: func(spec daemonSpec) daemonProcState {
+			if st, ok := state[spec.label]; ok {
+				return st
+			}
+			return daemonProcState{PID: 100, StartTime: 1, Found: true}
+		},
+		systemctlRestart: func(string) error { return nil }, // no-op success, like dead dbus
+		directRestart: func(spec daemonSpec) error {
+			directCalls++
+			state[spec.label] = daemonProcState{PID: 200, StartTime: 2, Found: true}
+			return nil
+		},
+	}
+	if err := restartDaemonsWith(deps); err != nil {
+		t.Fatalf("fallback should succeed: %v", err)
+	}
+	if directCalls != len(ipsecDaemonSpecs) {
+		t.Fatalf("direct fallback must run per daemon, got %d", directCalls)
+	}
+	// Both paths fail to change state -> real error.
+	deps.directRestart = func(spec daemonSpec) error { return nil }
+	delete(state, "strongSwan")
+	delete(state, "xl2tpd")
+	if err := restartDaemonsWith(deps); err == nil {
+		t.Fatal("unverifiable restart must return an error")
+	}
+	// /proc stat parsing.
+	st, err := parseProcStatStartTime("123 (charon) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 9999 20")
+	if err != nil || st != 9999 {
+		t.Fatalf("parseProcStatStartTime = %d, %v", st, err)
+	}
+}
+
+// D4: effective subnet resolution.
+func TestClassD4EffectiveSubnet(t *testing.T) {
+	ib := &model.VpnInbound{Kind: model.VpnInboundKindL2TP, Subnet: "10.12.0.0/24"}
+	if got := effectiveL2TPSubnet(ib, "10.10.0.0/24"); got != "10.12.0.0/24" {
+		t.Fatalf("inbound subnet must win, got %s", got)
+	}
+	if got := effectiveL2TPSubnet(&model.VpnInbound{}, "10.10.0.0/24"); got != "10.10.0.0/24" {
+		t.Fatalf("module fallback, got %s", got)
+	}
+	if got := effectiveL2TPSubnet(nil, ""); got != defaultL2TPSubnet {
+		t.Fatalf("default fallback, got %s", got)
+	}
+	xl, err := RenderXl2tpdConf(effectiveL2TPSubnet(ib, "10.10.0.0/24"))
+	if err != nil || !strings.Contains(xl, "ip range = 10.12.0.10-") {
+		t.Fatalf("xl2tpd must use inbound subnet: %v\n%s", err, xl)
+	}
+}
+
+// D5: cert mismatch detection for hostnames and IPs.
+func TestClassD5CertMatchesHost(t *testing.T) {
+	mk := func(cn string, dns []string, ips []net.IP) []byte {
+		key, _ := rsa.GenerateKey(rand.Reader, 1024)
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn}, DNSNames: dns, IPAddresses: ips, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	}
+	old := mk("206.1.100.205", nil, []net.IP{net.ParseIP("206.1.100.205")})
+	if !certMatchesHost(old, "206.1.100.205") {
+		t.Fatal("matching IP cert must pass")
+	}
+	if certMatchesHost(old, "85.9.106.174") {
+		t.Fatal("stale IP cert must be detected as mismatch (regenerate)")
+	}
+	dns := mk("vpn.example.com", []string{"vpn.example.com"}, nil)
+	if !certMatchesHost(dns, "vpn.example.com") || certMatchesHost(dns, "other.example.com") {
+		t.Fatal("DNS SAN matching wrong")
+	}
+	if certMatchesHost([]byte("not pem"), "vpn.example.com") {
+		t.Fatal("unparseable cert must mismatch")
+	}
+}
+
+// D7: guard script is exact and check-before-add idempotent in shape.
+func TestClassD7GuardScript(t *testing.T) {
+	s := l2tp1701GuardScript()
+	for _, want := range []string{
+		"iptables -C INPUT -p udp --dport 1701 -m policy --dir in --pol ipsec -j ACCEPT",
+		"iptables -A INPUT -p udp --dport 1701 -m policy --dir in --pol ipsec -j ACCEPT",
+		"iptables -C INPUT -p udp --dport 1701 -j DROP",
+		"iptables -A INPUT -p udp --dport 1701 -j DROP",
+		"netfilter-persistent save",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("guard script missing %q:\n%s", want, s)
+		}
+	}
+	if s != l2tp1701GuardScript() {
+		t.Fatal("guard script must be deterministic")
+	}
+	// ACCEPT (ipsec) must be applied before DROP.
+	if strings.Index(s, "--pol ipsec -j ACCEPT") > strings.Index(s, "-j DROP") {
+		t.Fatal("ipsec ACCEPT must precede cleartext DROP")
+	}
+}

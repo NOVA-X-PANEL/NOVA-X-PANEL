@@ -30,8 +30,14 @@ func attachStubOps() unifiedModuleOps {
 			Where("name = ?", name).Update("inbound_ids", model.FormatInboundIds(ids)).Error
 	}
 	ops.setOpenVPNPassword = func(name string, password string) error {
+		// Faithful to the real op: setting a password also clears
+		// certificate-only mode.
 		return database.GetDB().Model(&model.OpenVPNUser{}).
-			Where("name = ?", name).Update("password", password).Error
+			Where("name = ?", name).Updates(map[string]any{"password": password, "cert_only": false}).Error
+	}
+	ops.setOpenVPNCertOnly = func(name string) error {
+		return database.GetDB().Model(&model.OpenVPNUser{}).
+			Where("name = ?", name).Updates(map[string]any{"cert_only": true, "password": ""}).Error
 	}
 	return ops
 }
@@ -102,7 +108,12 @@ func TestAttachModulesToClientMixedSelection(t *testing.T) {
 	if err := db.Where("name = ?", wantName).First(&ovpn).Error; err != nil {
 		t.Fatalf("openvpn row: %v", err)
 	}
-	if ovpn.SubId != res.SubId || ovpn.TotalGB != 50 || ovpn.ExpiryTime != 1899999999000 || ovpn.LimitIP != 2 || ovpn.OwnerAdminId != 7 || ovpn.Password != res.Password {
+	// fixed13 flip: this create submits NO OpenVPN credential entry,
+	// which is now the explicit certificate-only choice — the OpenVPN
+	// row carries no password and the CertOnly marker, while the
+	// shared generated password still serves the other modules
+	// (asserted below). Pre-fix this row carried the shared password.
+	if ovpn.SubId != res.SubId || ovpn.TotalGB != 50 || ovpn.ExpiryTime != 1899999999000 || ovpn.LimitIP != 2 || ovpn.OwnerAdminId != 7 || ovpn.Password != "" || !ovpn.CertOnly {
 		t.Fatalf("openvpn row mismatch: %+v", ovpn)
 	}
 	if got := model.ParseInboundIds(ovpn.InboundIds); len(got) != 2 || !model.InboundIdsContain(got, ovpnDef.Id) || !model.InboundIdsContain(got, second.Id) {

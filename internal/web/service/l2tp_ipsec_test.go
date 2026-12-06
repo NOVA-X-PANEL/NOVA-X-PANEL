@@ -92,7 +92,7 @@ func TestGenerateIKEv2MobileConfig(t *testing.T) {
 		"<key>LocalIdentifier</key>",
 		"<key>AuthenticationMethod</key>",
 		"<string>None</string>",
-		"<key>ExtendedAuthIsEnabled</key>",
+		"<key>ExtendedAuthEnabled</key>",
 		"<key>AuthName</key>",
 		"<key>AuthPassword</key>",
 		"<key>DeadPeerDetectionRate</key>",
@@ -103,18 +103,30 @@ func TestGenerateIKEv2MobileConfig(t *testing.T) {
 		"<string>AES-256</string>",
 		"<string>SHA2-256</string>",
 		"<integer>14</integer>",
-		// Certificate payload with the base64 DER.
-		"<string>Certificate</string>",
+		// Trust-anchor payload (keyless self-signed server cert) with
+		// the base64 DER.
+		"<string>com.apple.security.root</string>",
 		"<data>" + base64.StdEncoding.EncodeToString(der) + "</data>",
 	} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("IKEv2 mobileconfig missing %q:\n%s", want, conf)
 		}
 	}
-	// Without a cert there is no Certificate payload.
+	// The non-spec key ExtendedAuthIsEnabled is ignored by iOS, which
+	// then defaults the profile to SharedSecret and demands a shared
+	// secret at install time — it must never be emitted again.
+	if strings.Contains(conf, "ExtendedAuthIsEnabled") {
+		t.Fatalf("IKEv2 mobileconfig must not contain the non-spec ExtendedAuthIsEnabled key:\n%s", conf)
+	}
+	// Without a cert there is no trust-anchor payload.
 	bare := GenerateIKEv2MobileConfig("vpn.example.com", "vpn.example.com", "alice", "pw-one", nil)
-	if strings.Contains(bare, "<string>Certificate</string>") {
+	if strings.Contains(bare, "com.apple.security.root") {
 		t.Fatal("cert payload must be omitted when no DER is supplied")
+	}
+	// OverridePrimary is an L2TP-only profile key (fixed13 class C): the
+	// IKEv2 mobileconfig must NOT carry it.
+	if strings.Contains(conf, "OverridePrimary") || strings.Contains(bare, "OverridePrimary") {
+		t.Fatal("IKEv2 mobileconfig must not contain OverridePrimary")
 	}
 }
 

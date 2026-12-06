@@ -170,7 +170,8 @@ var openVPNBlockedDirectives = map[string]bool{
 	"user": true, "group": true, "dev": true,
 	"port": true, "proto": true, "server": true, "server-ipv6": true,
 	"verify-client-cert": true, "username-as-common-name": true,
-	"local": true,
+	"auth-user-pass-optional": true,
+	"local":                   true,
 }
 
 // FilterOpenVPNExtraDirectives line-filters admin extra directives for a
@@ -225,10 +226,16 @@ func subnetNetmask(cidr string) string {
 //     accounting relies on management-interface polling
 //     (SyncTrafficAndEnforceLimits), which is always active.
 //   - certpass: script-security + auth-user-pass-verify + connect hooks.
-//   - userpass: certpass directives + verify-client-cert none +
-//     username-as-common-name (the legacy behaviour).
+//   - userpass: certpass directives + verify-client-cert optional +
+//     auth-user-pass-optional + username-as-common-name. Certificates
+//     are verified when presented (so a certificate-only user's CN is
+//     trustworthy) but never required: username+password users keep
+//     signing in exactly as before, with the verify hook enforcing
+//     their password. (The legacy rendering used
+//     verify-client-cert none, under which a presented certificate
+//     proved nothing.)
 //
-// The cert-verifying modes (cert, certpass) also emit crl-verify: the
+// Every mode now emits crl-verify: the
 // daemon checks every presented certificate against the CA's published
 // revocation list (openVPNCrlPath), which is what makes client deletion
 // and certificate replacement actually invalidate old profiles.
@@ -348,8 +355,10 @@ func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSetting
 		b.WriteString("auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file\n")
 		b.WriteString("client-connect /usr/local/x-ui/bin/openvpn-auth.py\n")
 		b.WriteString("client-disconnect /usr/local/x-ui/bin/openvpn-auth.py\n")
-		b.WriteString("verify-client-cert none\n")
+		b.WriteString("verify-client-cert optional\n")
+		b.WriteString("auth-user-pass-optional\n")
 		b.WriteString("username-as-common-name\n")
+		fmt.Fprintf(&b, "crl-verify %s\n", openVPNCrlPath)
 	}
 
 	if settings.TlsCrypt {
@@ -929,14 +938,15 @@ rm -f /tmp/%[1]s.csr /tmp/%[1]s.ext
 		}
 	}
 
-	// A cert-verifying config references the CRL file, and the daemon
-	// refuses to start when it is missing — publish it before the
-	// config lands. A generation failure fails the sync rather than
-	// leaving a config that would take the daemon down.
-	if settings.AuthMode == "cert" || settings.AuthMode == "certpass" {
-		if err := s.ensureOpenVPNCRL(ctx); err != nil {
-			return fmt.Errorf("failed to publish CRL for inbound %q: %w", ib.Name, err)
-		}
+	// Every rendered config now references the CRL file (userpass
+	// included, since fixed13), and the daemon refuses to start when
+	// it is missing — publish it before the config lands. A generation
+	// failure fails the sync rather than leaving a config that would
+	// take the daemon down. ensureOpenVPNCRL generates a valid,
+	// initially empty CRL for PKIs that predate CRL support, so the
+	// file's presence is guaranteed by this same path for every mode.
+	if err := s.ensureOpenVPNCRL(ctx); err != nil {
+		return fmt.Errorf("failed to publish CRL for inbound %q: %w", ib.Name, err)
 	}
 
 	if err := os.WriteFile(rt.ConfPath, []byte(RenderOpenVPNServerConfig(ib, settings)), 0644); err != nil {
@@ -1301,7 +1311,7 @@ func (s *OpenVPNService) GetClientConfigForInbound(user *model.OpenVPNUser, ib *
 	}
 
 	authBlock := ""
-	if settings.AuthMode != "cert" {
+	if settings.AuthMode != "cert" && !user.CertOnly {
 		authBlock = openVPNAuthPassBlock(user.Name, user.Password, true)
 	}
 

@@ -1176,7 +1176,8 @@
       "bulkAdvancedSettings": "Advanced Settings (Flow, HWID, Proxy Tag)",
       "openvpnUsername": "OpenVPN kullanıcı adı",
       "openvpnPassword": "OpenVPN parolası",
-      "openvpnCredentialsRequired": "Enter the OpenVPN username and password for the selected OpenVPN inbound"
+      "openvpnCredentialsRequired": "Enter the OpenVPN username and password for the selected OpenVPN inbound",
+      "openvpnCertOnlyHint": "Leave both fields empty for certificate-only sign-in — the client certificate is the credential, no username or password is used."
     },
     "groups": {
       "name": "İsim",

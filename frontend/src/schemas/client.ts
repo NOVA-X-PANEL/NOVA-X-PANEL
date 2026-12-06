@@ -238,10 +238,16 @@ export const ClientVpnInboundSelectionSchema = z.object({
 // only OpenVPN carries them: when a selected OpenVPN inbound signs
 // users in with username+password, the form collects the pair instead
 // of letting the backend derive a username from the email and invent
-// a password.
+// a password. The pair is OPTIONAL (fixed13): an empty pair — or
+// certOnly set — means certificate-only sign-in, where the client
+// certificate is the sole credential.
 export const ClientVpnCredentialsSchema = z.object({
   openvpn: z
-    .object({ username: z.string(), password: z.string() })
+    .object({
+      username: z.string(),
+      password: z.string(),
+      certOnly: z.boolean().optional(),
+    })
     .optional(),
 });
 

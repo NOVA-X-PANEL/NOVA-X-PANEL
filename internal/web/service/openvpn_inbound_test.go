@@ -17,7 +17,11 @@ func testOvpnInbound() *model.VpnInbound {
 func TestRenderOpenVPNServerConfigAuthModes(t *testing.T) {
 	ib := testOvpnInbound()
 
-	// userpass: legacy auth stack + verify-client-cert none.
+	// userpass: auth stack + verify-client-cert optional +
+	// auth-user-pass-optional (fixed13: presented certificates are
+	// verified so certificate-only users can sign in, while
+	// username+password users keep theirs; the legacy rendering used
+	// verify-client-cert none).
 	conf := RenderOpenVPNServerConfig(ib, OvpnInboundSettings{AuthMode: "userpass"})
 	for _, want := range []string{
 		"port 1196", "proto udp", "dev tun",
@@ -32,12 +36,17 @@ func TestRenderOpenVPNServerConfigAuthModes(t *testing.T) {
 		"auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file",
 		"client-connect /usr/local/x-ui/bin/openvpn-auth.py",
 		"client-disconnect /usr/local/x-ui/bin/openvpn-auth.py",
-		"verify-client-cert none",
+		"verify-client-cert optional",
+		"auth-user-pass-optional",
 		"username-as-common-name",
+		"crl-verify /etc/openvpn/server/crl.pem",
 	} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("userpass config missing %q:\n%s", want, conf)
 		}
+	}
+	if strings.Contains(conf, "verify-client-cert none") {
+		t.Fatalf("userpass config must not contain verify-client-cert none:\n%s", conf)
 	}
 	if strings.Contains(conf, "tls-crypt") {
 		t.Fatalf("userpass config must not contain tls-crypt when disabled:\n%s", conf)

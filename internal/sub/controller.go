@@ -585,6 +585,34 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 			}
 		}
 	}
+	// fixed13 Class C: fold the headline status. BuildPageData (and,
+	// through subPageContext, the /info top-level "enabled") takes its
+	// status from the Xray traffic aggregate alone, but a VPN-only
+	// identity attached to no Xray inbound has no client_traffics row,
+	// so it reported Inactive while an entitled module row was enabled
+	// and serving. The folded status is traffic-enabled OR any module
+	// row of the identity enabled, resolved by the same identity fold
+	// used for quota/expiry — only an identity disabled everywhere
+	// stays Inactive. Per-kind blocks keep their own enable values.
+	if !traffic.Enable {
+		foldEmails := emails
+		if len(foldEmails) == 0 {
+			// getSubs yields no emails for an inbound-less identity;
+			// fall back to its client records so module rows matched
+			// by client email still resolve.
+			var records []model.ClientRecord
+			if err := db.Model(&model.ClientRecord{}).Where("sub_id = ?", subId).Find(&records).Error; err == nil {
+				for _, r := range records {
+					if r.Email != "" {
+						foldEmails = append(foldEmails, r.Email)
+					}
+				}
+			}
+		}
+		if resolveModuleIdentity(subId, foldEmails).anyEnabled() {
+			traffic.Enable = true
+		}
+	}
 	subURL, subJsonURL, subClashURL := subReq.BuildURLs(a.subPath, a.subJsonPath, a.subClashPath, subId)
 	if !a.jsonEnabled {
 		subJsonURL = ""
@@ -1124,15 +1152,20 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		ovpnMap = map[string]any{
 			"enabled":     true,
 			"name":        ovpnUser.Name,
-			"password":    ovpnUser.Password,
 			"downloadUrl": downloadUrl,
 		}
 		vpnMap = map[string]any{
-			"username": ovpnUser.Name,
-			"password": ovpnUser.Password,
 			"openvpn": map[string]any{
 				"downloadUrl": downloadUrl,
 			},
+		}
+		// Certificate-only users (fixed13) have no credentials to
+		// show: the keys are omitted entirely rather than rendered
+		// as empty username/password lines.
+		if !ovpnUser.CertOnly {
+			ovpnMap["password"] = ovpnUser.Password
+			vpnMap["username"] = ovpnUser.Name
+			vpnMap["password"] = ovpnUser.Password
 		}
 	}
 

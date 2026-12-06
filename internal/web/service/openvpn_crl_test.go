@@ -23,11 +23,14 @@ func TestRenderOpenVPNServerConfigCRLVerify(t *testing.T) {
 		}
 	}
 
-	// userpass does not verify client certs at all (verify-client-cert
-	// none): its behaviour stays unchanged, no crl-verify.
+	// fixed13 flip: userpass now renders verify-client-cert optional,
+	// so presented certificates ARE verified — it must check the CRL
+	// too, or a revoked certificate would keep authenticating as a
+	// certificate-only user. (Pre-fixed13 it rendered
+	// verify-client-cert none and had no crl-verify.)
 	conf := RenderOpenVPNServerConfig(ib, OvpnInboundSettings{AuthMode: "userpass"})
-	if strings.Contains(conf, "crl-verify") {
-		t.Fatalf("userpass config must not contain crl-verify:\n%s", conf)
+	if !strings.Contains(conf, want) {
+		t.Fatalf("userpass config must contain %q:\n%s", want, conf)
 	}
 }
 

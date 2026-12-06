@@ -36,7 +36,8 @@ func TestOpenVPNVerifyHookEmptyPassword(t *testing.T) {
 	defer db.Close()
 	if _, err := db.Exec(`CREATE TABLE open_vpn_users (
 		name TEXT, password TEXT, enable INTEGER,
-		expiry_time INTEGER, total_gb INTEGER, up INTEGER, down INTEGER)`); err != nil {
+		expiry_time INTEGER, total_gb INTEGER, up INTEGER, down INTEGER,
+		cert_only INTEGER DEFAULT 0)`); err != nil {
 		t.Fatal(err)
 	}
 	users := []struct {

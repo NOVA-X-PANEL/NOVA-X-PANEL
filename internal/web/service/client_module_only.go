@@ -533,16 +533,30 @@ func (s *UnifiedClientService) UpdateModuleOnlyClient(key string, totalBytes, ex
 	var errs []error
 	for _, u := range rows {
 		password := ""
+		certOnly := false
 		if u.Kind == "openvpn" {
-			if oc := creds.OpenVPNOrNil(); oc != nil && oc.Password != "" {
-				password = oc.Password
+			if oc := creds.OpenVPNOrNil(); oc != nil {
+				if oc.Password != "" {
+					password = oc.Password
+				}
+				certOnly = oc.CertOnly
 			}
 		}
-		if u.TotalGB == totalGB && u.ExpiryTime == expiry && u.LimitIP == limitIp && u.Enable == enable && password == "" {
+		if u.TotalGB == totalGB && u.ExpiryTime == expiry && u.LimitIP == limitIp && u.Enable == enable && password == "" && !certOnly {
 			continue
 		}
 		if err := updateModuleRow(u, password, totalGB, expiry, limitIp, enable); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", u.Kind, err))
+			continue
+		}
+		if certOnly {
+			// Explicit certificate-only switch (fixed13): marker set,
+			// stored password cleared. (When a selection was submitted
+			// the sync above already applied this; repeating it is
+			// idempotent.)
+			if err := NewOpenVPNService().SetClientCertOnly(u.Name, true); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", u.Kind, err))
+			}
 		}
 	}
 	return errors.Join(errs...)

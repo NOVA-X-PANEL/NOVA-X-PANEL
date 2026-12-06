@@ -214,6 +214,14 @@ func (s *VpnInboundService) CreateInbound(in *model.VpnInbound) error {
 	if in.Port < 0 || in.Port > 65535 || in.RemotePort < 0 || in.RemotePort > 65535 {
 		return fmt.Errorf("invalid port")
 	}
+	// The IPsec kinds have no configurable listen port: IKEv2 and L2TP
+	// share the strongSwan stack, whose IKE daemon always listens on
+	// UDP 500. Record that port unconditionally (any supplied value is
+	// meaningless for these kinds — nothing functional reads it) so
+	// every list/export surface shows 500 instead of 0.
+	if model.IsIPsecKind(in.Kind) {
+		in.Port = model.VpnInboundIPsecPort
+	}
 	// The listen address (RemoteHost) is the custom share address clients
 	// receive; "" means automatic (the panel resolves the server's public
 	// address at delivery). Validate + normalise it with the same rules
@@ -295,6 +303,11 @@ func (s *VpnInboundService) UpdateInbound(in *model.VpnInbound) error {
 	}
 	if in.Port < 0 || in.Port > 65535 || in.RemotePort < 0 || in.RemotePort > 65535 {
 		return fmt.Errorf("invalid port")
+	}
+	// IPsec rows always read 500 (see CreateInbound): an edit payload
+	// carrying 0 or a stale value must not revert the displayed port.
+	if model.IsIPsecKind(current.Kind) {
+		in.Port = model.VpnInboundIPsecPort
 	}
 	remoteHost, err := normalizeInboundShareHost(in.RemoteHost)
 	if err != nil {

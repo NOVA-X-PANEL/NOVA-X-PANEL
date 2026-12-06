@@ -13,7 +13,15 @@ type OpenVPNUser struct {
 	Up            int64  `json:"up" gorm:"default:0"`                                      // cumulative bytes uploaded
 	Down          int64  `json:"down" gorm:"default:0"`                                    // cumulative bytes downloaded
 	CombinedBlock bool   `json:"combinedBlock" gorm:"column:combined_block;default:false"` // set by the shared-quota job when the cross-module total for this SubId is exhausted/expired
-	OwnerAdminId  int    `json:"ownerAdminId" gorm:"column:owner_admin_id;default:0;index"`
+	// CertOnly marks certificate-only authentication: the client
+	// certificate is the sole credential and no username/password is
+	// collected, stored or rendered into profiles. It is written ONLY
+	// explicitly at create/edit time (the admin supplied no OpenVPN
+	// credentials); it is never inferred from an empty Password at
+	// auth or render time. Default false keeps every pre-existing row
+	// in username+password mode.
+	CertOnly     bool `json:"certOnly" gorm:"column:cert_only;default:false"`
+	OwnerAdminId int  `json:"ownerAdminId" gorm:"column:owner_admin_id;default:0;index"`
 	// Scope is the owning panel surface: VpnScopeModule for users created
 	// and managed by the legacy OpenVPN module section, VpnScopeInbound
 	// for users owned by the unified Inbounds/Clients surfaces. The two

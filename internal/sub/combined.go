@@ -116,6 +116,18 @@ func (id moduleIdentity) any() bool {
 	return id.ovpn != nil || id.oc != nil || id.l2tp != nil
 }
 
+// anyEnabled reports whether at least one of the identity's module rows
+// is enabled. Together with the Xray traffic record it decides the
+// folded headline status of a subscription (fixed13 Class C): a
+// VPN-only identity attached to no Xray inbound has no client_traffics
+// row at all, so the traffic record alone would report it Inactive
+// while its module service is live.
+func (id moduleIdentity) anyEnabled() bool {
+	return (id.ovpn != nil && id.ovpn.Enable) ||
+		(id.oc != nil && id.oc.Enable) ||
+		(id.l2tp != nil && id.l2tp.Enable)
+}
+
 // foldModuleUsage adds the identity's module usage into an Xray traffic
 // aggregate and reconciles total/expiry to the combined plan values.
 func (s *SubService) foldModuleUsage(subId string, emails []string, traffic xray.ClientTraffic) xray.ClientTraffic {

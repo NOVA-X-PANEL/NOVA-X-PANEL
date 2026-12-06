@@ -16,6 +16,22 @@ const (
 	VpnInboundKindL2TP        = "l2tp"
 )
 
+// VpnInboundIPsecPort is the registry Port recorded for the IPsec kinds
+// (IKEv2 and L2TP). Both ride the shared strongSwan stack, whose IKE
+// daemon listens on UDP 500 (and 4500 for NAT-T) regardless of registry
+// rows, so 500 is the port users actually connect to — the value Ovira
+// shows for its IPsec entries. It is presentational only: no daemon
+// config rendering, profile generator or subscription builder reads
+// Port for these kinds (their real ports are fixed protocol constants),
+// so recording 500 changes nothing but the displayed/stored value.
+const VpnInboundIPsecPort = 500
+
+// IsIPsecKind reports whether kind is one of the shared-strongSwan
+// kinds (IKEv2 or L2TP).
+func IsIPsecKind(kind string) bool {
+	return kind == VpnInboundKindIKEv2 || kind == VpnInboundKindL2TP
+}
+
 // Ownership scopes for OpenVPN registry rows and user rows. The panel has
 // two OpenVPN surfaces that must stay fully separate: the legacy OpenVPN
 // module section (the sidebar "OpenVPN" page and its token API) and the
@@ -64,7 +80,7 @@ type VpnInbound struct {
 	Kind       string `json:"kind" gorm:"not null;index;uniqueIndex:idx_vpn_inbound_kind_name"`
 	Name       string `json:"name" gorm:"not null;uniqueIndex:idx_vpn_inbound_kind_name"` // unit/config-safe slug, immutable after creation
 	Remark     string `json:"remark" gorm:"default:''"`
-	Port       int    `json:"port" gorm:"default:0"`   // listen port (OpenVPN/OpenConnect); 0 = module default
+	Port       int    `json:"port" gorm:"default:0"`   // listen port (OpenVPN/OpenConnect); 0 = module default; IPsec kinds always carry VpnInboundIPsecPort (500)
 	Proto      string `json:"proto" gorm:"default:''"` // OpenVPN: tcp|udp; empty elsewhere
 	Subnet     string `json:"subnet" gorm:"default:''"`
 	RemoteHost string `json:"remoteHost" gorm:"column:remote_host;default:''"` // public address shown to users; empty = module-level host

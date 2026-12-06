@@ -110,6 +110,15 @@ function clickOption(text: string) {
   fireEvent.click(option);
 }
 
+function inputByLabel(text: string) {
+  const label = Array.from(document.querySelectorAll('.ant-form-item-label label')).find((l) =>
+    (l.textContent ?? '').includes(text),
+  );
+  const input = label?.closest('.ant-form-item')?.querySelector('input');
+  if (!input) throw new Error(`input for '${text}' not found`);
+  return input as HTMLInputElement;
+}
+
 beforeEach(() => {
   mockUnifiedInbounds();
 });
@@ -151,25 +160,12 @@ describe('ClientFormModal unified inbound picker', () => {
     expect(payload.vpnInboundIds?.l2tp).toEqual([]);
   });
 
-  it('requires explicit OpenVPN credentials for a userpass inbound and submits them', async () => {
+  it('submits the explicit OpenVPN credential pair for a userpass inbound', async () => {
     mockUnifiedInbounds(VPN_ENTRIES.map((e) => (e.kind === 'openvpn' ? { ...e, authMode: 'userpass' } : e)));
     const { save } = renderModal();
     await openPicker();
     clickOption('Main VPN (:1194)');
 
-    // Without the credential pair the create is refused.
-    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    await new Promise((r) => setTimeout(r, 300));
-    expect(save).not.toHaveBeenCalled();
-
-    const inputByLabel = (text: string) => {
-      const label = Array.from(document.querySelectorAll('.ant-form-item-label label')).find((l) =>
-        (l.textContent ?? '').includes(text),
-      );
-      const input = label?.closest('.ant-form-item')?.querySelector('input');
-      if (!input) throw new Error(`input for '${text}' not found`);
-      return input as HTMLInputElement;
-    };
     const userInput = inputByLabel('OpenVPN username');
     const passInput = inputByLabel('OpenVPN password');
     fireEvent.change(userInput, { target: { value: 'vpn_alice' } });
@@ -178,10 +174,70 @@ describe('ClientFormModal unified inbound picker', () => {
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     const payload = save.mock.calls[0][0] as {
-      vpnCredentials?: { openvpn?: { username: string; password: string } };
+      vpnCredentials?: { openvpn?: { username: string; password: string; certOnly?: boolean } };
     };
     expect(payload.vpnCredentials?.openvpn?.username).toBe('vpn_alice');
     expect(payload.vpnCredentials?.openvpn?.password).toBe('s3cret-pw');
+    expect(payload.vpnCredentials?.openvpn?.certOnly).toBeFalsy();
+  });
+
+  it('refuses a create with exactly one OpenVPN credential field filled', async () => {
+    mockUnifiedInbounds(VPN_ENTRIES.map((e) => (e.kind === 'openvpn' ? { ...e, authMode: 'userpass' } : e)));
+    const { save } = renderModal();
+    await openPicker();
+    clickOption('Main VPN (:1194)');
+
+    // Username without password: the pair is required as a pair.
+    fireEvent.change(inputByLabel('OpenVPN username'), { target: { value: 'vpn_alice' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(save).not.toHaveBeenCalled();
+
+    // Password without username: same refusal.
+    fireEvent.change(inputByLabel('OpenVPN username'), { target: { value: '' } });
+    fireEvent.change(inputByLabel('OpenVPN password'), { target: { value: 's3cret-pw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('submits certificate-only OpenVPN sign-in when both credential fields are left empty (fixed13b)', async () => {
+    mockUnifiedInbounds(VPN_ENTRIES.map((e) => (e.kind === 'openvpn' ? { ...e, authMode: 'userpass' } : e)));
+    const { save } = renderModal();
+    await openPicker();
+    clickOption('Main VPN (:1194)');
+
+    // The user's literal order: an unfilled pair means "no username
+    // and password" — the create goes through as certificate-only
+    // without touching the cert-only switch and without a refusal.
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const payload = save.mock.calls[0][0] as {
+      vpnCredentials?: { openvpn?: { username: string; password: string; certOnly?: boolean } };
+    };
+    expect(payload.vpnCredentials?.openvpn?.certOnly).toBe(true);
+    expect(payload.vpnCredentials?.openvpn?.password).toBe('');
+  });
+
+  it('submits certificate-only OpenVPN sign-in when the cert-only switch is on (fixed13)', async () => {
+    mockUnifiedInbounds(VPN_ENTRIES.map((e) => (e.kind === 'openvpn' ? { ...e, authMode: 'userpass' } : e)));
+    const { save } = renderModal();
+    await openPicker();
+    clickOption('Main VPN (:1194)');
+
+    // The certificate-only switch is the explicit expression of the
+    // same state an empty field pair submits (fixed13b).
+    const toggle = screen.getByRole('switch', { name: /certificate-only/i });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const payload = save.mock.calls[0][0] as {
+      vpnCredentials?: { openvpn?: { username: string; password: string; certOnly?: boolean } };
+    };
+    expect(payload.vpnCredentials?.openvpn?.certOnly).toBe(true);
+    expect(payload.vpnCredentials?.openvpn?.password).toBe('');
   });
 
   it('pre-selects the client\'s current VPN attachments in edit mode', async () => {

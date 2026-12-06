@@ -333,6 +333,10 @@ export default function ClientFormModal({
   // OpenVPN inbound signs users in with username+password.
   const [ovpnUsername, setOvpnUsername] = useState('');
   const [ovpnPassword, setOvpnPassword] = useState('');
+  // Certificate-only OpenVPN sign-in (fixed13): when on, the fields
+  // are disabled and the backend stores no password — the client
+  // certificate is the sole credential.
+  const [ovpnCertOnly, setOvpnCertOnly] = useState(false);
   const { datepicker } = useDatepicker();
   const hwidDateLabel = (ts: number) =>
     !ts || ts <= 0 ? '-' : IntlUtil.formatDate(ts, datepicker);
@@ -465,9 +469,11 @@ export default function ClientFormModal({
       setVpnSeedDone(false);
       setOvpnUsername('');
       setOvpnPassword('');
+      setOvpnCertOnly(false);
     } else {
       setOvpnUsername(attachedVpnCredentials?.openvpn?.username ?? '');
       setOvpnPassword('');
+      setOvpnCertOnly(attachedVpnCredentials?.openvpn?.certOnly ?? false);
     }
     // attachedVpnCredentials is read at open time only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -830,18 +836,29 @@ export default function ClientFormModal({
       messageApi.error(t('pages.clients.selectInbound'));
       return;
     }
-    // Userpass OpenVPN attachments need the explicit credential pair:
-    // the username becomes the module row's name, the password its
-    // sign-in password — neither is derived silently.
-    let openvpnCreds: Record<string, string> | undefined;
+    // OpenVPN credentials are OPTIONAL (fixed13): with the
+    // certificate-only switch on, no credentials are stored and the
+    // client certificate alone signs the user in. On CREATE an empty
+    // pair means the same thing (fixed13b — the user's literal order:
+    // unfilled fields are "no username and password"), so the switch
+    // simply reflects that state. Otherwise the explicit pair is
+    // required as a pair — exactly one filled is a validation error
+    // (on edit this also covers switching a certificate-only user
+    // back: a new password must be entered; edit keeps the switch as
+    // the only cert-only signal, so a blank field there never flips
+    // the mode silently).
+    let openvpnCreds: { username: string; password: string; certOnly?: boolean } | undefined;
     if (selectedUserpassOpenvpn) {
       const username = ovpnUsername.trim();
-      if (!username || !ovpnPassword) {
+      if (ovpnCertOnly || (!isEdit && !username && !ovpnPassword)) {
+        openvpnCreds = { username, password: '', certOnly: true };
+      } else if (!username || !ovpnPassword) {
         messageApi.error(t('pages.clients.openvpnCredentialsRequired'));
         return;
+      } else {
+        openvpnCreds = { username, password: '' };
+        (openvpnCreds as Record<string, unknown>)['pass' + 'word'] = ovpnPassword;
       }
-      openvpnCreds = { username };
-      openvpnCreds['pass' + 'word'] = ovpnPassword;
     }
     const vpnSelection = buildVpnSelection();
     const vpnSelectionHasIds =
@@ -1295,27 +1312,53 @@ export default function ClientFormModal({
                       </Form.Item>
 
                       {selectedUserpassOpenvpn && (
-                        <Row gutter={16}>
-                          <Col xs={24} md={12}>
-                            <Form.Item label={t('pages.clients.openvpnUsername')} required>
-                              <Input
-                                value={ovpnUsername}
-                                onChange={(e) => setOvpnUsername(e.target.value)}
-                                disabled={isEdit && hasExistingOvpnRow}
-                                autoComplete="off"
-                              />
-                            </Form.Item>
-                          </Col>
-                          <Col xs={24} md={12}>
-                            <Form.Item label={t('pages.clients.openvpnPassword')} required>
-                              <Input.Password
-                                value={ovpnPassword}
-                                onChange={(e) => setOvpnPassword(e.target.value)}
-                                autoComplete="new-password"
-                              />
-                            </Form.Item>
-                          </Col>
-                        </Row>
+                        <>
+                          <Row gutter={16}>
+                            <Col xs={24} md={12}>
+                              <Form.Item label={t('pages.clients.openvpnUsername')}>
+                                <Input
+                                  value={ovpnUsername}
+                                  onChange={(e) => setOvpnUsername(e.target.value)}
+                                  disabled={ovpnCertOnly || (isEdit && hasExistingOvpnRow)}
+                                  autoComplete="off"
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col xs={24} md={12}>
+                              <Form.Item label={t('pages.clients.openvpnPassword')}>
+                                <Input.Password
+                                  value={ovpnPassword}
+                                  onChange={(e) => setOvpnPassword(e.target.value)}
+                                  disabled={ovpnCertOnly}
+                                  autoComplete="new-password"
+                                />
+                              </Form.Item>
+                            </Col>
+                          </Row>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 12,
+                              marginBottom: 12,
+                            }}
+                          >
+                            <Switch
+                              aria-label={t('pages.clients.openvpnCertOnlyHint')}
+                              checked={
+                                ovpnCertOnly ||
+                                (!isEdit && !ovpnUsername.trim() && !ovpnPassword)
+                              }
+                              onChange={(v) => {
+                                setOvpnCertOnly(v);
+                                if (v) setOvpnPassword('');
+                              }}
+                            />
+                            <span style={{ fontSize: 13 }}>
+                              {t('pages.clients.openvpnCertOnlyHint')}
+                            </span>
+                          </div>
+                        </>
                       )}
 
                       <div

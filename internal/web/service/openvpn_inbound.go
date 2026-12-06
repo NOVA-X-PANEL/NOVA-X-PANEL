@@ -677,16 +677,61 @@ func (s *OpenVPNService) aggregateSessions() []OpenVPNLiveSession {
 	return sessions
 }
 
+// mgmtAddrCoverage returns every management address to poll plus the
+// subset whose silence makes a snapshot partial: the addresses of
+// ENABLED inbounds only. A disabled inbound's daemon is stopped by the
+// panel itself, so it has no live sessions and its permanent silence
+// must not block pruning — otherwise one disabled inbound freezes
+// session pruning for the whole deployment and dead session rows (e.g.
+// from failed negotiations) are never removed. When several inbounds
+// share one address, the address is required if ANY of them is enabled.
+func (s *OpenVPNService) mgmtAddrCoverage() (addrs []string, required map[string]bool) {
+	required = map[string]bool{}
+	inbounds := s.listOpenVPNInbounds()
+	if len(inbounds) == 0 {
+		addr := getMgmtAddress()
+		return []string{addr}, map[string]bool{addr: true}
+	}
+	seen := map[string]bool{}
+	for i := range inbounds {
+		addr := ovpnInboundRuntime(&inbounds[i]).MgmtAddr
+		if !seen[addr] {
+			seen[addr] = true
+			addrs = append(addrs, addr)
+		}
+		if inbounds[i].Enable {
+			required[addr] = true
+		}
+	}
+	return addrs, required
+}
+
+// coverageComplete reports whether a poll's failures leave the snapshot
+// complete: only the silence of a REQUIRED address (an enabled
+// inbound's daemon) makes it partial.
+func coverageComplete(failed []string, required map[string]bool) bool {
+	for _, addr := range failed {
+		if required[addr] {
+			return false
+		}
+	}
+	return true
+}
+
 // aggregateSessionsWithCoverage is aggregateSessions plus a coverage
-// verdict: complete is true only when EVERY inbound's daemon answered,
-// i.e. the snapshot describes the whole deployment and stored sessions
-// missing from it have genuinely ended. When any daemon fails to
-// answer, the snapshot is partial and must not drive pruning (the
-// missing inbound's sessions would be deleted and their full counters
-// re-credited on the next successful poll — double counting).
+// verdict: complete is true only when every ENABLED inbound's daemon
+// answered, i.e. the snapshot describes the whole live deployment and
+// stored sessions missing from it have genuinely ended. When an enabled
+// daemon fails to answer, the snapshot is partial and must not drive
+// pruning (the missing inbound's sessions would be deleted and their
+// full counters re-credited on the next successful poll — double
+// counting). A disabled inbound never blocks completeness: its daemon
+// is stopped by design, so sessions stored for it are stale by
+// definition and prune normally.
 func (s *OpenVPNService) aggregateSessionsWithCoverage() (sessions []OpenVPNLiveSession, complete bool) {
-	sessions, failed := pollInboundSessions(s.allMgmtAddrs(), s.QueryManagementSessionsFor)
-	return sessions, len(failed) == 0
+	addrs, required := s.mgmtAddrCoverage()
+	sessions, failed := pollInboundSessions(addrs, s.QueryManagementSessionsFor)
+	return sessions, coverageComplete(failed, required)
 }
 
 // sessionsByMgmt polls every inbound and keeps the per-inbound grouping

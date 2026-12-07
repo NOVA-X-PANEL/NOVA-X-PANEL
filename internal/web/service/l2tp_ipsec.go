@@ -234,12 +234,18 @@ config setup
     dpdaction=clear
     auto=add
 `)
-		if h := strings.TrimSpace(serverHost); h != "" {
-			// Pin the responder identity to the public entry host,
-			// like the IKEv2 conns: strict clients dial that host
-			// and reject an ID naming the GRE/tunnel address the
-			// packets actually arrive on (10.10.1.1).
-			fmt.Fprintf(&b, "    leftid=%s\n", h)
+		// Pin the responder identity to the public entry host, like
+		// the IKEv2 conns: strict clients dial that host and reject
+		// an ID naming the GRE/tunnel address the packets actually
+		// arrive on (10.10.1.1). The L2TP inbound's own RemoteHost
+		// wins over the module remote host: the module host is the
+		// server's own IP, which no client dials.
+		l2tpLeftID := strings.TrimSpace(serverHost)
+		if l2tpInbound != nil && strings.TrimSpace(l2tpInbound.RemoteHost) != "" {
+			l2tpLeftID = strings.TrimSpace(l2tpInbound.RemoteHost)
+		}
+		if l2tpLeftID != "" {
+			fmt.Fprintf(&b, "    leftid=%s\n", l2tpLeftID)
 		}
 	}
 	for i := range ikev2Inbounds {

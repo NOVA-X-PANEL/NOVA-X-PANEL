@@ -363,7 +363,7 @@ func TestRenderIPSecConfMultiEntryIPExclusion(t *testing.T) {
 		{Id: 1, Kind: model.VpnInboundKindIKEv2, Name: "ikev2", IsDefault: true, Enable: true, RemoteHost: "203.0.113.7"},
 		{Id: 2, Kind: model.VpnInboundKindIKEv2, Name: "named", Enable: true, RemoteHost: "eu.example.com"},
 	}
-	l2tp := &model.VpnInbound{Id: 3, Kind: model.VpnInboundKindL2TP, Name: "l2tp", IsDefault: true, Enable: true}
+	l2tp := &model.VpnInbound{Id: 3, Kind: model.VpnInboundKindL2TP, Name: "l2tp", IsDefault: true, Enable: true, RemoteHost: "198.51.100.9"}
 	out := RenderIPSecConfMulti(ikev2, l2tp, "203.0.113.7")
 
 	// The IP entry host is excluded from the tunnel selectors: no
@@ -399,9 +399,14 @@ func TestRenderIPSecConfMultiEntryIPExclusion(t *testing.T) {
 	if !found {
 		t.Fatalf("no excluded leftsubnet rendered:\n%s", out)
 	}
-	// The L2TP conn pins the responder identity to the entry host.
-	if n := strings.Count(out, "leftid=203.0.113.7"); n != 2 {
-		t.Fatalf("expected leftid=203.0.113.7 twice (L2TP + default IKEv2), got %d:\n%s", n, out)
+	// The L2TP conn pins the responder identity to the entry host —
+	// the L2TP inbound's own RemoteHost wins over the module host
+	// (the server's own IP, which no client dials).
+	if n := strings.Count(out, "leftid=198.51.100.9"); n != 1 {
+		t.Fatalf("expected leftid=198.51.100.9 once (L2TP conn), got %d:\n%s", n, out)
+	}
+	if n := strings.Count(out, "leftid=203.0.113.7"); n != 1 {
+		t.Fatalf("expected leftid=203.0.113.7 once (default IKEv2 conn), got %d:\n%s", n, out)
 	}
 	if !strings.Contains(out, "leftsubnet=0.0.0.0/0") {
 		t.Fatalf("hostname inbound must keep leftsubnet=0.0.0.0/0:\n%s", out)

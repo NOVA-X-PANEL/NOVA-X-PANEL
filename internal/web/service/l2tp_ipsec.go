@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -1033,6 +1034,17 @@ func (s *L2TPService) downStaleIPSecSAs(want map[string]bool) {
 // ResyncDaemon re-renders every daemon-facing file (ipsec.conf, secrets,
 // chap-secrets, xl2tpd/PPP) from the current registry + DB and reloads
 // strongSwan's secrets. Called after any inbound change.
+//
+// Cycle-2: a re-render that CHANGES the conn/CHILD content also
+// RESTARTS charon (see restartCharonForConnChange). A plain `ipsec
+// reload` re-reads the file but does not reliably apply CHILD
+// traffic-selector changes to the running daemon — on Turkey an
+// enable of 20/21 re-rendered the exclusion list (visible in
+// statusall) yet the IKEv2 dial still failed TS_UNACCEPTABLE, and the
+// identical on-disk config only established a CHILD after a
+// `systemctl restart strongswan-starter`. The restart runs only when
+// the rendered ipsec.conf bytes actually changed, so routine syncs
+// (secrets-only, or an unchanged render) never drop established SAs.
 func (s *L2TPService) ResyncDaemon() error {
 	// Desired conn set FIRST: the stale-SA teardown below must run
 	// while the removed conns are still loaded in charon — the reload
@@ -1040,8 +1052,13 @@ func (s *L2TPService) ResyncDaemon() error {
 	// find the SA to tear down.
 	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
 	wantConns := configuredIPSecConnNames(ikev2Inbounds, l2tpInbound, hasIPSecRegistry())
+	prevConf, _ := os.ReadFile(l2tpIPSecConfPath)
 	if err := s.writeDaemonConfigs(); err != nil {
 		return err
+	}
+	confChanged := false
+	if newConf, err := os.ReadFile(l2tpIPSecConfPath); err == nil {
+		confChanged = !bytes.Equal(prevConf, newConf)
 	}
 	// Every registry change re-renders the stack; repair the accounting
 	// hooks here too so a hook-less host is fixed by any inbound
@@ -1052,6 +1069,14 @@ func (s *L2TPService) ResyncDaemon() error {
 	s.downStaleIPSecSAs(wantConns)
 	if err := s.SyncSecrets(); err != nil {
 		return err
+	}
+	// CHILD/conn content changed on disk: reload alone does not apply
+	// it (see the ResyncDaemon doc comment) — restart charon and
+	// verify the wanted conns are loaded in the fresh daemon.
+	if confChanged {
+		if err := s.restartCharonForConnChange(wantConns); err != nil {
+			return err
+		}
 	}
 	ensureIPSecFirewall(s.effectiveSubnet(), ikev2NATSubnets(loadL2TPSettings().Subnet))
 	// A disabled (or deleted) L2TP inbound serves nothing: kill every

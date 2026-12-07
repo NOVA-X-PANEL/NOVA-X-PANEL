@@ -31,6 +31,50 @@ func probePKIPresent(t *testing.T) bool {
 	return err == nil
 }
 
+// TestInboundIdsValueJSON pins the F7 array-form fix: inboundIds
+// arrives as a real JSON array ([19]) as well as a string ("[19]").
+// A plain string field silently dropped the array (gin's bind error
+// is ignored by the handlers), so the entitlement step was skipped
+// and the create reported success with no inbound attached.
+func TestInboundIdsValueJSON(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`"19"`, "19"},
+		{`"[19]"`, "[19]"},
+		{`"[19,20]"`, "[19,20]"},
+		{`[19]`, "[19]"},
+		{`[19,20]`, "[19,20]"},
+		{`["19","20"]`, "[19,20]"},
+		{`[]`, "[]"},
+		{`""`, ""},
+	}
+	for _, tc := range cases {
+		var v inboundIdsValue
+		var raw json.RawMessage = []byte(tc.raw)
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.raw, err)
+		}
+		if string(v) != tc.want {
+			t.Fatalf("unmarshal %s = %q, want %q", tc.raw, string(v), tc.want)
+		}
+	}
+	// A full form bind through gin (the path addClient takes) must
+	// carry a JSON-array inboundIds into the form.
+	var form openVPNAddForm
+	c, _ := postCtx(t, "", map[string]any{"name": "bindprobe", "password": "pw123456", "inboundIds": []int{19, 20}})
+	if err := c.ShouldBind(&form); err != nil {
+		t.Fatalf("ShouldBind with array inboundIds: %v", err)
+	}
+	if string(form.InboundIds) != "[19,20]" {
+		t.Fatalf("bound inboundIds = %q, want %q", string(form.InboundIds), "[19,20]")
+	}
+	if form.Name != "bindprobe" {
+		t.Fatalf("bound name = %q, want bindprobe", form.Name)
+	}
+}
+
 func postOpenVPNAdd(t *testing.T, body map[string]any) entity.Msg {
 	t.Helper()
 	c, w := postCtx(t, "", body)

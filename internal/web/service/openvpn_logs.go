@@ -75,7 +75,17 @@ func ensureOpenVPNLogrotate() {
 		return
 	}
 	if err := os.WriteFile(openVPNLogRotatePath, []byte(want), 0o644); err != nil {
-		logger.Warningf("openvpn logs: cannot install logrotate config: %v", err)
+		// LOUD on purpose: a silent failure here once let a runaway
+		// daemon log fill the disk (5.2 GB, 2026-12-07). The usual
+		// cause is the panel's systemd sandbox: x-ui.service runs
+		// ProtectSystem=full and /etc/logrotate.d is not in its
+		// ReadWritePaths — add it via a drop-in (e.g.
+		// /etc/systemd/system/x-ui.service.d/40-x-ui-logrotate.conf
+		// with ReadWritePaths=-/etc/logrotate.d), then
+		// daemon-reload + restart x-ui. The panel-side hourly cap
+		// still bounds the logs meanwhile, so this never fails the
+		// caller — but it must be visible in the journal.
+		logger.Warningf("openvpn logs: cannot install logrotate config: %v (x-ui.service ProtectSystem=full blocks /etc/logrotate.d — add ReadWritePaths=-/etc/logrotate.d via a drop-in, then daemon-reload + restart x-ui)", err)
 		return
 	}
 	logger.Infof("openvpn logs: installed logrotate config at %s", openVPNLogRotatePath)

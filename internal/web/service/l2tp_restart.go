@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 // Class D item 3: verified daemon restart. The old restartDaemons logged
@@ -115,8 +117,17 @@ var ipsecDaemonSpecs = []daemonSpec{
 // stub systemctl to a no-op and assert the direct fallback is exercised,
 // or stub both and assert the error surfaces.
 func restartDaemonsWith(deps daemonRestartDeps) error {
+	return restartDaemonSpecsWith(deps, ipsecDaemonSpecs)
+}
+
+// restartDaemonSpecsWith restarts one or more daemon specs with the same
+// verified-restart machinery: snapshot pid+start-time, try systemctl,
+// verify a fresh process, fall back to a direct kill+start, and return
+// a real error if neither produced a fresh process (the durable sync
+// queue will retry).
+func restartDaemonSpecsWith(deps daemonRestartDeps, specs []daemonSpec) error {
 	var errs []string
-	for _, spec := range ipsecDaemonSpecs {
+	for _, spec := range specs {
 		before := deps.snapshot(spec)
 		for _, unit := range spec.units {
 			if err := deps.systemctlRestart(unit); err == nil {
@@ -140,8 +151,11 @@ func restartDaemonsWith(deps daemonRestartDeps) error {
 	return nil
 }
 
-func (s *L2TPService) restartDaemons() error {
-	deps := daemonRestartDeps{
+// l2tpDaemonRestartDeps builds the production deps for the verified
+// restart machinery (shared by the full-stack restart and the
+// charon-only restart below).
+func l2tpDaemonRestartDeps() daemonRestartDeps {
+	return daemonRestartDeps{
 		snapshot: func(spec daemonSpec) daemonProcState { return lookupDaemonState(spec.procs...) },
 		systemctlRestart: func(unit string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -165,7 +179,83 @@ func (s *L2TPService) restartDaemons() error {
 			return err
 		},
 	}
-	return restartDaemonsWith(deps)
+}
+
+func (s *L2TPService) restartDaemons() error {
+	return restartDaemonsWith(l2tpDaemonRestartDeps())
+}
+
+// restartStrongSwanVerified restarts ONLY the strongSwan stack (charon)
+// with the verified machinery above. xl2tpd is untouched: an
+// ipsec.conf change must not bounce PPP sessions. Used when a re-render
+// changed conn/CHILD content (see restartCharonForConnChange): a plain
+// `ipsec reload` re-reads the file but does not reliably apply CHILD
+// traffic-selector changes to the running daemon.
+func (s *L2TPService) restartStrongSwanVerified() error {
+	return restartDaemonSpecsWith(l2tpDaemonRestartDeps(), []daemonSpec{ipsecDaemonSpecs[0]})
+}
+
+// missingIPSecConns returns the wanted conn names absent from `ipsec
+// statusall` output (the "Connections:" section lists one
+// "<name>: ..." header line per loaded conn). Pure — unit tested.
+func missingIPSecConns(status string, want map[string]bool) []string {
+	loaded := map[string]bool{}
+	inConns := false
+	for _, line := range strings.Split(status, "\n") {
+		if strings.HasPrefix(line, "Connections:") {
+			inConns = true
+			continue
+		}
+		if !inConns {
+			continue
+		}
+		if strings.HasPrefix(line, "Security Associations") {
+			break
+		}
+		trimmed := strings.TrimSpace(line)
+		if idx := strings.Index(trimmed, ":"); idx > 0 {
+			loaded[trimmed[:idx]] = true
+		}
+	}
+	var missing []string
+	for name := range want {
+		if !loaded[name] {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+// restartCharonForConnChange restarts charon after an ipsec.conf
+// re-render changed conn/CHILD content, then verifies the fresh charon
+// has the wanted conns loaded. A failure surfaces as a sync failure so
+// the durable queue retries (the retry's `ipsec reload` still loads
+// the conns even when no restart is due). Skipped when strongSwan is
+// not installed (same guard as SyncSecrets) or when no conn is wanted
+// at all (a disable-only render needs no restart: the stale-SA sweep
+// already tore those sessions down).
+func (s *L2TPService) restartCharonForConnChange(wantConns map[string]bool) error {
+	if len(wantConns) == 0 {
+		return nil
+	}
+	if _, err := exec.LookPath("ipsec"); err != nil {
+		logger.Warningf("l2tp: ipsec.conf changed but strongSwan is not installed, skipping charon restart: %v", err)
+		return nil
+	}
+	if err := s.restartStrongSwanVerified(); err != nil {
+		return fmt.Errorf("restart charon after ipsec.conf change: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := execModulePrivileged(ctx, "ipsec", "statusall")
+	if err != nil {
+		return fmt.Errorf("charon restarted but ipsec statusall failed: %v", err)
+	}
+	if missing := missingIPSecConns(string(out), wantConns); len(missing) > 0 {
+		return fmt.Errorf("charon restarted but conns not loaded: %s", strings.Join(missing, ", "))
+	}
+	logger.Warningf("l2tp: charon restarted for ipsec.conf change; wanted conns loaded")
+	return nil
 }
 
 // l2tp1701GuardScript is the idempotent (check-before-add) firewall script

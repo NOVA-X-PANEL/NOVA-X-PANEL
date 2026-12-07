@@ -135,22 +135,60 @@ func TestPlanOpenVPNDaemonReconcileEnabledUnits(t *testing.T) {
 	}
 }
 
-func TestParseEnabledOpenVPNServerUnits(t *testing.T) {
-	out := `openvpn-server@open.service enabled
-openvpn-server@server.service enabled
-openvpn-server@eu-west.service disabled
-openvpn@server.service enabled
-some-other.service enabled
-openvpn-server@mod-one.service enabled-runtime
+// TestParseOpenVPNServerUnitsListUnits pins the cycle-2 discovery
+// fix: `systemctl list-unit-files` only ever listed the template
+// (openvpn-server@.service) and never instances, so the old parser
+// always returned empty and the reconcile pass never saw an
+// enabled-but-configless unit. list-units --all lists the loaded
+// instances themselves, in any state — the sample below is the real
+// shape from Turkey (open-udp running; a failed instance still
+// listed; the template line, when present, skipped).
+func TestParseOpenVPNServerUnitsListUnits(t *testing.T) {
+	out := `openvpn-server@open-udp.service loaded active running OpenVPN service for open/udp
+openvpn-server@open.service loaded failed failed OpenVPN service for open
+openvpn-server@.service loaded inactive dead OpenVPN service for %i
 `
-	got := parseEnabledOpenVPNServerUnits(out)
-	want := []string{"open", "server", "mod-one"}
+	got := parseOpenVPNServerUnitsListUnits(out)
+	want := []string{"open-udp", "open"}
 	if len(got) != len(want) {
 		t.Fatalf("parsed = %v, want %v", got, want)
 	}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("parsed = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestParseOpenVPNServerUnitsWantsDir(t *testing.T) {
+	got := parseOpenVPNServerUnitsWantsDir([]string{
+		"openvpn-server@open-udp.service",
+		"openvpn.service",
+		"dbus.service",
+		"openvpn-server@.service",
+	})
+	want := []string{"open-udp"}
+	if len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("parsed = %v, want %v", got, want)
+	}
+}
+
+// TestDiscoverOpenVPNServerUnits pins the merge: an instance seen in
+// both sources appears once; a loaded-but-not-enabled unit and an
+// enabled-but-not-loaded unit both appear.
+func TestDiscoverOpenVPNServerUnits(t *testing.T) {
+	listUnits := `openvpn-server@open-udp.service loaded active running OpenVPN service for open/udp
+openvpn-server@manual.service loaded active running OpenVPN service for manual
+`
+	wants := []string{"openvpn-server@open-udp.service", "openvpn-server@bootonly.service"}
+	got := discoverOpenVPNServerUnits(listUnits, wants)
+	want := []string{"open-udp", "manual", "bootonly"}
+	if len(got) != len(want) {
+		t.Fatalf("discovered = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("discovered = %v, want %v", got, want)
 		}
 	}
 }

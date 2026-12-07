@@ -337,7 +337,21 @@ func (s *OpenVPNService) queryManagementSessionsAt(mgmtAddr string) ([]OpenVPNLi
 				if len(parts) >= 4 {
 					virtAddr = strings.TrimSpace(parts[3])
 				}
-				if (cn == "UNDEF" || cn == "") && len(parts) >= 10 {
+				// A row with no common name yet but a username is a
+				// client that has NOT finished authenticating: the
+				// TLS handshake is done, the tunnel is not — the
+				// Virtual Address column is still empty and the
+				// bytes are handshake bytes only. Promoting the
+				// username to a client name credited ~3 KB per
+				// failed AUTH_FAILED dial to the victim's totals
+				// (and an attacker could exhaust a victim's quota
+				// by dialing with their username and a wrong
+				// password). Only promote once the session holds a
+				// tunnel address, i.e. it really authenticated —
+				// which also keeps cert-less userpass sessions
+				// (common_name UNDEF, username set, address
+				// assigned) counted.
+				if (cn == "UNDEF" || cn == "") && virtAddr != "" && len(parts) >= 10 {
 					uCol := strings.TrimSpace(parts[9])
 					if uCol != "" && uCol != "UNDEF" {
 						cn = uCol
@@ -1135,7 +1149,19 @@ def main():
         bytes_rx = os.environ.get("bytes_received")
         bytes_tx = os.environ.get("bytes_sent")
         try:
-            if bytes_rx is not None and bytes_tx is not None and cn:
+            # Only credit a disconnect that held a tunnel address
+            # (ifconfig_pool_remote_ip). OpenVPN runs
+            # client-disconnect for failed authentications too, with
+            # bytes_received/sent holding the TLS handshake bytes and
+            # no tunnel IP ever assigned — crediting those inflated
+            # the user's totals by ~3 KB per failed AUTH_FAILED dial
+            # (and an attacker could exhaust a victim's quota by
+            # dialing with their username and a wrong password). The
+            # live poll credits real sessions as they run; the
+            # disconnect hook only ever owes the tail of a session
+            # that actually connected. The session-row DELETE below
+            # still runs for every disconnect.
+            if bytes_rx is not None and bytes_tx is not None and cn and v_ip:
                 try:
                     rx = int(bytes_rx)
                     tx = int(bytes_tx)
@@ -1182,6 +1208,8 @@ def main():
                     )
                 except Exception as e:
                     log_debug(f"Disconnect accounting error: {e}")
+            elif bytes_rx is not None and bytes_tx is not None and cn:
+                log_debug(f"[DISCONNECT-SKIP] unauthenticated disconnect for '{cn}': no tunnel IP, handshake bytes rx={bytes_rx} tx={bytes_tx} not credited")
             if t_port:
                 db.execute(
                     "DELETE FROM open_vpn_sessions WHERE real_port = %s;",

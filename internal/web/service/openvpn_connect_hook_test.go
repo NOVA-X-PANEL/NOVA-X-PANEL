@@ -298,3 +298,106 @@ func TestOpenVPNConnectHookDisconnectCreditsRemainderOnly(t *testing.T) {
 		t.Fatalf("no-row disconnect accounting: up=%d down=%d, want 500/600", up, down)
 	}
 }
+
+// TestOpenVPNConnectHookDisconnectSkipsUnauthenticated pins 5(a):
+// OpenVPN runs client-disconnect for failed authentications too, with
+// bytes_received/sent holding the TLS handshake bytes (~3 KB) and no
+// tunnel IP ever assigned. Crediting those inflated the user's totals
+// by one handshake per failed AUTH_FAILED dial. A disconnect with no
+// ifconfig_pool_remote_ip must credit NOTHING; the same disconnect
+// WITH a tunnel IP (a real session) still credits its totals.
+func TestOpenVPNConnectHookDisconnectSkipsUnauthenticated(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "openvpn-auth.py")
+	if err := os.WriteFile(scriptPath, []byte(openvpnAuthPyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(dir, "x-ui.db")
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE open_vpn_users (
+		name TEXT, password TEXT, enable INTEGER,
+		expiry_time INTEGER, total_gb INTEGER, limit_ip INTEGER,
+		up INTEGER, down INTEGER, updated_at INTEGER,
+		cert_only INTEGER DEFAULT 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE open_vpn_sessions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL, real_ip TEXT NOT NULL, real_port TEXT NOT NULL,
+		virtual_ip TEXT DEFAULT '', last_rx INTEGER DEFAULT 0, last_tx INTEGER DEFAULT 0,
+		connected_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO open_vpn_users (name, password, enable, expiry_time, total_gb, limit_ip, up, down, updated_at, cert_only)
+		 VALUES ('d5fail', 'pw', 1, 0, 0, 0, 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(env map[string]string) int {
+		cmd := exec.Command(python, scriptPath)
+		cmdEnv := []string{
+			"PATH=" + os.Getenv("PATH"),
+			"XUI_DB_PATH=" + dbPath,
+			"untrusted_ip=127.0.0.1",
+			"untrusted_port=54399",
+		}
+		for k, v := range env {
+			cmdEnv = append(cmdEnv, k+"="+v)
+		}
+		cmd.Env = cmdEnv
+		if err := cmd.Run(); err != nil {
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				return exitErr.ExitCode()
+			}
+			t.Fatalf("hook run failed: %v", err)
+		}
+		return 0
+	}
+	totals := func() (int64, int64) {
+		var up, down int64
+		if err := db.QueryRow(`SELECT up, down FROM open_vpn_users WHERE name = 'd5fail'`).Scan(&up, &down); err != nil {
+			t.Fatal(err)
+		}
+		return up, down
+	}
+
+	// Failed auth: common_name UNDEF, username set, handshake bytes,
+	// NO tunnel IP — must credit nothing.
+	if code := run(map[string]string{
+		"script_type":    "client-disconnect",
+		"common_name":    "UNDEF",
+		"username":       "d5fail",
+		"bytes_received": "3007",
+		"bytes_sent":     "2954",
+	}); code != 0 {
+		t.Fatalf("failed-auth disconnect: exit %d, want 0", code)
+	}
+	if up, down := totals(); up != 0 || down != 0 {
+		t.Fatalf("failed-auth disconnect credited up=%d down=%d, want 0/0", up, down)
+	}
+
+	// Same user, real session (tunnel IP assigned): full totals land.
+	if code := run(map[string]string{
+		"script_type":             "client-disconnect",
+		"common_name":             "d5fail",
+		"username":                "d5fail",
+		"bytes_received":          "500",
+		"bytes_sent":              "600",
+		"ifconfig_pool_remote_ip": "10.8.0.2",
+	}); code != 0 {
+		t.Fatalf("real disconnect: exit %d, want 0", code)
+	}
+	if up, down := totals(); up != 500 || down != 600 {
+		t.Fatalf("real disconnect: up=%d down=%d, want 500/600", up, down)
+	}
+}

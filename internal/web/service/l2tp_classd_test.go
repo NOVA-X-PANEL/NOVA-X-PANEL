@@ -179,3 +179,64 @@ func TestClassD7GuardScript(t *testing.T) {
 		t.Fatal("ipsec ACCEPT must precede cleartext DROP")
 	}
 }
+
+// Cycle-2: missingIPSecConns parses the "Connections:" section of `ipsec
+// statusall` (one "<name>: ..." header line per loaded conn) and
+// reports the wanted conns that are absent; a CHILD line
+// ("IKEv2-21{1}: ...") must not count as the conn itself.
+func TestCycle2MissingIPSecConns(t *testing.T) {
+	status := `Status of IKE charon daemon (strongSwan 5.9.13, Linux 6.8.0-151-generic, x86_64):
+  uptime: 56 minutes, since Dec 07 15:07:13 2026
+Connections:
+  IKEv2-21:  206.1.100.205...%any  IKEv2
+  IKEv2-21:   local:  [C=IR, O=NOVA] uses public key authentication
+  IKEv2-21:   remote: [%any] uses EAP
+  IKEv2-21{1}:  INSTALLED, TUNNEL, reqid 1, ESP in UDP SPIs: c1234_i 5678_o
+  IKEv2-21{1}:  10.13.0.0/24 === 10.13.0.1/32
+  L2TP-IPSec:  206.1.100.205...%any  IKEv1
+Security Associations (1 up, 0 connecting):
+  IKEv2-21[1]: ESTABLISHED 2 minutes ago
+`
+	want := map[string]bool{"IKEv2-21": true, "L2TP-IPSec": true, "IKEv2-99": true}
+	missing := missingIPSecConns(status, want)
+	if len(missing) != 1 || missing[0] != "IKEv2-99" {
+		t.Fatalf("missing = %v, want [IKEv2-99]", missing)
+	}
+	if got := missingIPSecConns(status, map[string]bool{"IKEv2-21": true, "L2TP-IPSec": true}); len(got) != 0 {
+		t.Fatalf("missing = %v, want none", got)
+	}
+	// Empty Connections section: everything is missing.
+	empty := "Connections:\nSecurity Associations (0 up, 0 connecting):\n  none\n"
+	if got := missingIPSecConns(empty, map[string]bool{"IKEv2-21": true}); len(got) != 1 {
+		t.Fatalf("empty conns: missing = %v, want [IKEv2-21]", got)
+	}
+}
+
+// Cycle-2: the charon-only restart touches exactly one spec — xl2tpd
+// must not be bounced by an ipsec.conf change (its PPP sessions are
+// unaffected by CHILD content).
+func TestCycle2RestartStrongSwanOnly(t *testing.T) {
+	state := map[string]daemonProcState{
+		"strongSwan": {PID: 100, StartTime: 1, Found: true},
+		"xl2tpd":     {PID: 300, StartTime: 3, Found: true},
+	}
+	restarted := map[string]bool{}
+	deps := daemonRestartDeps{
+		snapshot:         func(spec daemonSpec) daemonProcState { return state[spec.label] },
+		systemctlRestart: func(string) error { return nil },
+		directRestart: func(spec daemonSpec) error {
+			restarted[spec.label] = true
+			state[spec.label] = daemonProcState{PID: 200, StartTime: 2, Found: true}
+			return nil
+		},
+	}
+	if err := restartDaemonSpecsWith(deps, []daemonSpec{ipsecDaemonSpecs[0]}); err != nil {
+		t.Fatalf("charon-only restart: %v", err)
+	}
+	if !restarted["strongSwan"] {
+		t.Fatal("strongSwan must have been restarted")
+	}
+	if restarted["xl2tpd"] {
+		t.Fatal("xl2tpd must NOT be restarted by a charon-only restart")
+	}
+}

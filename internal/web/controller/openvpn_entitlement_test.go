@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -59,10 +60,35 @@ func TestApplyClientEntitlementEmptyKeepsStored(t *testing.T) {
 
 	// Explicit selection is applied. (The trailing CCD sync may error in
 	// the test sandbox; the DB write happens first, so assert on it.)
+	// The id must be one the registry actually owns: the old version
+	// used a literal 3 that no seeded inbound had, so it was silently
+	// dropped and the case failed even before the F7 fix made such a
+	// drop an error.
+	ib := &model.VpnInbound{
+		Kind: model.VpnInboundKindOpenVPN, Name: "qa-ib",
+		Scope: model.VpnScopeInbound, Enable: true,
+		Port: 1199, Proto: "tcp", Subnet: "10.13.0.0/24",
+	}
+	if err := db.Create(ib).Error; err != nil {
+		t.Fatalf("seed inbound: %v", err)
+	}
+	sel := fmt.Sprintf("[%d]", ib.Id)
 	seed("qa-set", "")
-	_ = a.applyClientEntitlement(formCtx("inboundIds=%5B3%5D"), "qa-set", "[3]", "")
-	if got := stored("qa-set"); got != "[3]" {
-		t.Fatalf("explicit selection not applied: got %q, want %q", got, "[3]")
+	_ = a.applyClientEntitlement(formCtx(fmt.Sprintf("inboundIds=%%5B%d%%5D", ib.Id)), "qa-set", sel, "")
+	if got := stored("qa-set"); got != sel {
+		t.Fatalf("explicit selection not applied: got %q, want %q", got, sel)
+	}
+
+	// Unknown id: the entitlement step must FAIL (F7) and the stored
+	// entitlement must be left untouched.
+	seed("qa-bad", "[2]")
+	if err := a.applyClientEntitlement(formCtx("inboundIds=%5B9999%5D"), "qa-bad", "[9999]", ""); err == nil {
+		t.Fatal("unknown inbound id must fail, got nil error")
+	} else if !strings.Contains(err.Error(), "OpenVPN inbound 9999 not found") {
+		t.Fatalf("unknown inbound id: err = %q, want it to name inbound 9999", err)
+	}
+	if got := stored("qa-bad"); got != "[2]" {
+		t.Fatalf("unknown inbound id changed the entitlement: got %q, want %q", got, "[2]")
 	}
 
 	// Explicit empty array resets to the default (stored "").

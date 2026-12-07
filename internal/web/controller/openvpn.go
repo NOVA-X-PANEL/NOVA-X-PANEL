@@ -191,8 +191,57 @@ type openVPNAddForm struct {
 	OwnerAdminId int    `json:"ownerAdminId" form:"ownerAdminId"`
 	// InboundIds accepts a JSON array string ("[1,2]") or a comma list
 	// ("1,2"); StaticIp optionally pins the client's tunnel address.
-	InboundIds string `json:"inboundIds" form:"inboundIds"`
-	StaticIp   string `json:"staticIp" form:"staticIp"`
+	InboundIds inboundIdsValue `json:"inboundIds" form:"inboundIds"`
+	StaticIp   string          `json:"staticIp" form:"staticIp"`
+}
+
+// inboundIdsValue is the inboundIds form value: it accepts the string
+// encodings ("[1,2]" / "1,2") AND a real JSON array ([1,2] or
+// ["1","2"]). gin's binding silently drops a JSON array bound to a
+// plain string field (the bind error is ignored by the handlers), so
+// an array request used to skip the entitlement step entirely and
+// report success — the F7 array-form variant. The stored normal form
+// is the "[1,2]" string NormalizeInboundIdsInput already parses, so
+// arrays are normalised to it here.
+type inboundIdsValue string
+
+func (v *inboundIdsValue) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		*v = inboundIdsValue(s)
+		return nil
+	}
+	var nums []int
+	if err := json.Unmarshal(data, &nums); err == nil {
+		// An explicit empty array still resets to the default (the
+		// "[...]" string form "[]" does the same in
+		// applyClientEntitlement); FormatInboundIds would collapse it
+		// to "", which reads as "not supplied".
+		if len(nums) == 0 {
+			*v = "[]"
+			return nil
+		}
+		*v = inboundIdsValue(model.FormatInboundIds(nums))
+		return nil
+	}
+	var strs []string
+	if err := json.Unmarshal(data, &strs); err != nil {
+		return err
+	}
+	var ids []int
+	for _, st := range strs {
+		n, err := strconv.Atoi(strings.TrimSpace(st))
+		if err != nil || n <= 0 {
+			return fmt.Errorf("invalid inbound id %q", st)
+		}
+		ids = append(ids, n)
+	}
+	if len(ids) == 0 {
+		*v = "[]"
+		return nil
+	}
+	*v = inboundIdsValue(model.FormatInboundIds(ids))
+	return nil
 }
 
 func (a *OpenVPNController) addClient(c *gin.Context) {
@@ -229,8 +278,8 @@ func (a *OpenVPNController) addClient(c *gin.Context) {
 		jsonMsg(c, fmt.Sprintf("failed to create client '%s'", name), err)
 		return
 	}
-	if form.InboundIds != "" || form.StaticIp != "" {
-		if err := a.applyClientEntitlement(c, name, form.InboundIds, form.StaticIp); err != nil {
+	if string(form.InboundIds) != "" || form.StaticIp != "" {
+		if err := a.applyClientEntitlement(c, name, string(form.InboundIds), form.StaticIp); err != nil {
 			// The row IS created at this point; only the entitlement
 			// step failed. Say so plainly instead of reporting the
 			// create itself as failed — the client exists and the
@@ -271,17 +320,17 @@ func (a *OpenVPNController) applyClientEntitlement(c *gin.Context, name, inbound
 }
 
 type openVPNUpdateForm struct {
-	Name          string `json:"name" form:"name"`
-	Password      string `json:"password" form:"password"`
-	TotalGB       int64  `json:"totalGB" form:"totalGB"`
-	TotalGBAlt    int64  `json:"total_gb" form:"total_gb"`
-	ExpiryTime    int64  `json:"expiryTime" form:"expiryTime"`
-	ExpiryTimeAlt int64  `json:"expiry_time" form:"expiry_time"`
-	LimitIP       int    `json:"limitIp" form:"limitIp"`
-	LimitIPAlt    int    `json:"limit_ip" form:"limit_ip"`
-	Enable        *bool  `json:"enable" form:"enable"`
-	InboundIds    string `json:"inboundIds" form:"inboundIds"`
-	StaticIp      string `json:"staticIp" form:"staticIp"`
+	Name          string          `json:"name" form:"name"`
+	Password      string          `json:"password" form:"password"`
+	TotalGB       int64           `json:"totalGB" form:"totalGB"`
+	TotalGBAlt    int64           `json:"total_gb" form:"total_gb"`
+	ExpiryTime    int64           `json:"expiryTime" form:"expiryTime"`
+	ExpiryTimeAlt int64           `json:"expiry_time" form:"expiry_time"`
+	LimitIP       int             `json:"limitIp" form:"limitIp"`
+	LimitIPAlt    int             `json:"limit_ip" form:"limit_ip"`
+	Enable        *bool           `json:"enable" form:"enable"`
+	InboundIds    inboundIdsValue `json:"inboundIds" form:"inboundIds"`
+	StaticIp      string          `json:"staticIp" form:"staticIp"`
 }
 
 func (a *OpenVPNController) updateClient(c *gin.Context) {
@@ -332,7 +381,7 @@ func (a *OpenVPNController) updateClient(c *gin.Context) {
 
 	err := a.openvpnService.UpdateClient(name, password, totalGB, expiryTime, limitIP, enable)
 	if err == nil {
-		err = a.applyClientEntitlement(c, name, form.InboundIds, form.StaticIp)
+		err = a.applyClientEntitlement(c, name, string(form.InboundIds), form.StaticIp)
 	}
 	jsonMsg(c, fmt.Sprintf("Client '%s' updated successfully", name), err)
 }

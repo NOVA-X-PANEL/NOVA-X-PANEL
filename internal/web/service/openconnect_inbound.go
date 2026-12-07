@@ -490,6 +490,16 @@ func occtlEnv(rt ocRuntime) map[string]string {
 
 // QueryLiveSessionsFor returns the sessions one inbound's occtl reports.
 func (s *OpenConnectService) QueryLiveSessionsFor(rt ocRuntime) ([]OpenConnectLiveSession, error) {
+	// 5(b): when ocserv is down (or never installed) its control
+	// socket does not exist, and querying it every 10 s only spams
+	// "occtl show users: ... No such file or directory" into the
+	// journal. An absent socket means the daemon cannot have live
+	// sessions, so skip quietly instead of erroring. (On Turkey the
+	// default runtime's socket /var/run/ocserv-socket is absent
+	// while ocserv is stopped, with no OC inbounds at all.)
+	if _, err := os.Stat(rt.SocketPath); err != nil {
+		return []OpenConnectLiveSession{}, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	out, err := execModulePrivilegedEnv(ctx, occtlEnv(rt), "occtl", "--json", "show", "users")

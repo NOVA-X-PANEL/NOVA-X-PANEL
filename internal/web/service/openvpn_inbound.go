@@ -1136,22 +1136,24 @@ func planOpenVPNDaemonReconcile(inbounds []model.VpnInbound, confRuntimeNames []
 	return actions
 }
 
-// parseEnabledOpenVPNServerUnits extracts the runtime names of enabled
-// openvpn-server@* units from `systemctl list-unit-files` output
-// (one "openvpn-server@<name>.service <state>" line each). Pure —
+// parseOpenVPNServerUnitsListUnits extracts the runtime names of
+// openvpn-server@* instances from `systemctl list-units --all
+// 'openvpn-server@*.service'` output (one unit per line, first field
+// the unit name, any load/active state). Unlike list-unit-files, the
+// loaded-units listing DOES show instances — including ones that are
+// loaded but not enabled (started by hand) — so this is the half of
+// discovery that sees what is actually running. The template
+// (openvpn-server@.service, empty runtime name) never matches. Pure —
 // unit tested.
-func parseEnabledOpenVPNServerUnits(out string) []string {
+func parseOpenVPNServerUnitsListUnits(out string) []string {
 	var names []string
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		if len(fields) == 0 {
 			continue
 		}
 		name := strings.TrimSpace(fields[0])
 		if !strings.HasPrefix(name, "openvpn-server@") || !strings.HasSuffix(name, ".service") {
-			continue
-		}
-		if !strings.HasPrefix(fields[1], "enabled") {
 			continue
 		}
 		rn := strings.TrimSuffix(strings.TrimPrefix(name, "openvpn-server@"), ".service")
@@ -1160,6 +1162,39 @@ func parseEnabledOpenVPNServerUnits(out string) []string {
 		}
 	}
 	return names
+}
+
+// parseOpenVPNServerUnitsWantsDir extracts the runtime names of
+// openvpn-server@* units from the file names present in
+// /etc/systemd/system/multi-user.target.wants (the enabled set: a
+// symlink there means the instance starts at boot, whether or not it
+// is currently loaded). Pure — unit tested.
+func parseOpenVPNServerUnitsWantsDir(fileNames []string) []string {
+	var names []string
+	for _, name := range fileNames {
+		if !strings.HasPrefix(name, "openvpn-server@") || !strings.HasSuffix(name, ".service") {
+			continue
+		}
+		rn := strings.TrimSuffix(strings.TrimPrefix(name, "openvpn-server@"), ".service")
+		if rn != "" {
+			names = append(names, rn)
+		}
+	}
+	return names
+}
+
+// discoverOpenVPNServerUnits merges the two discovery sources (loaded
+// instances + enabled symlinks), deduplicated, order preserved.
+func discoverOpenVPNServerUnits(listUnitsOut string, wantsDirNames []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, rn := range append(parseOpenVPNServerUnitsListUnits(listUnitsOut), parseOpenVPNServerUnitsWantsDir(wantsDirNames)...) {
+		if !seen[rn] {
+			seen[rn] = true
+			out = append(out, rn)
+		}
+	}
+	return out
 }
 
 // ReconcileOpenVPNDaemons aligns the on-disk OpenVPN daemons with the
@@ -1199,13 +1234,29 @@ func (s *OpenVPNService) ReconcileOpenVPNDaemons() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	// Enabled openvpn-server@* units, best-effort: on a host whose
-	// systemd/dbus is degraded the listing may fail, and the pass
-	// degrades to the conf-based plan it has always run.
+	// Enabled/loaded openvpn-server@* units, best-effort: on a host
+	// whose systemd/dbus is degraded the listing may fail, and the
+	// pass degrades to the conf-based plan it has always run.
+	// `systemctl list-unit-files` is NOT usable here: it only ever
+	// lists the template (openvpn-server@.service, never instances),
+	// so the old discovery always came back empty and an
+	// enabled-but-configless unit (Turkey's openvpn-server@open,
+	// restart counter 83+, no open.conf) was never stopped. Two
+	// sources instead: loaded instances (list-units --all, any state)
+	// plus the multi-user.target.wants symlinks (the enabled set,
+	// including units not currently loaded).
 	var enabledUnitNames []string
-	if out, err := s.execPrivileged(ctx, "systemctl", "list-unit-files", "openvpn-server@*.service", "--state=enabled", "--no-legend"); err == nil {
-		enabledUnitNames = parseEnabledOpenVPNServerUnits(string(out))
+	var listUnitsOut string
+	if out, err := s.execPrivileged(ctx, "systemctl", "list-units", "--all", "openvpn-server@*.service", "--no-legend"); err == nil {
+		listUnitsOut = string(out)
 	}
+	var wantsDirNames []string
+	if entries, err := os.ReadDir("/etc/systemd/system/multi-user.target.wants"); err == nil {
+		for _, e := range entries {
+			wantsDirNames = append(wantsDirNames, e.Name())
+		}
+	}
+	enabledUnitNames = discoverOpenVPNServerUnits(listUnitsOut, wantsDirNames)
 	actions := planOpenVPNDaemonReconcile(inbounds, confRuntimeNames, enabledUnitNames, defaultServerDir)
 	if len(actions) == 0 {
 		// Still check the legacy instance below (it has no conf in
@@ -1237,6 +1288,14 @@ func (s *OpenVPNService) ReconcileOpenVPNDaemons() {
 // disables it; this pass re-asserts that whenever a host reboot (or a
 // stray enable) brings it back. Best-effort: a host without the unit
 // is a no-op.
+//
+// NOTE: openvpn@server is generator-created (/run/systemd/generator/
+// openvpn.service.wants/ from /etc/openvpn/server.conf), so a plain
+// `systemctl disable` does NOT stick across boot — the generator
+// recreates the wants symlink from the conf file. The durable fix is
+// the server.conf rename (server.conf.disabled on Turkey): with no
+// conf file the generator creates nothing. This function only stops a
+// live instance; it never deletes the conf.
 func reconcileLegacyOpenVPNServerUnit(ctx context.Context, s *OpenVPNService) {
 	if _, err := s.execPrivileged(ctx, "systemctl", "is-active", "--quiet", "openvpn@server.service"); err != nil {
 		return
@@ -1289,17 +1348,39 @@ func (s *OpenVPNService) UpdateClientEntitlement(name, storedIds, staticIp strin
 	if updateIds {
 		// Entitlements may only reference the user's OWN scope's
 		// inbounds: ids from the other surface are dropped, so a stored
-		// entitlement can never point across the split.
+		// entitlement can never point across the split. A drop is a
+		// REAL failure, not a silent no-op (F7): the add endpoint used
+		// to report success:true while the row was created with
+		// inbound_ids='' — a requested id of 9999, and even a valid
+		// inbound-scope id (19) asked for a module-scope client,
+		// vanished without a word. Name every dropped id and why, so
+		// the caller can report the partial failure truthfully (the
+		// same "OpenVPN inbound %d not found" wording the unified
+		// flow's validator uses).
 		own := s.listOpenVPNInboundsScoped(user.EffectiveScope())
 		ownIds := make(map[int]bool, len(own))
 		for i := range own {
 			ownIds[own[i].Id] = true
 		}
+		allScopes := make(map[int]string)
+		for _, ib := range s.listOpenVPNInbounds() {
+			allScopes[ib.Id] = ib.EffectiveScope()
+		}
 		var kept []int
+		var dropped []string
 		for _, id := range model.ParseInboundIds(storedIds) {
 			if ownIds[id] {
 				kept = append(kept, id)
+				continue
 			}
+			if scope, ok := allScopes[id]; ok {
+				dropped = append(dropped, fmt.Sprintf("OpenVPN inbound %d not found in this client's scope (it belongs to the %s scope)", id, scope))
+			} else {
+				dropped = append(dropped, fmt.Sprintf("OpenVPN inbound %d not found", id))
+			}
+		}
+		if len(dropped) > 0 {
+			return fmt.Errorf("cannot attach inbound(s): %s", strings.Join(dropped, "; "))
 		}
 		user.InboundIds = model.FormatInboundIds(kept)
 	}

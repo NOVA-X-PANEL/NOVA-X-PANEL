@@ -115,21 +115,61 @@ func ikev2KeyPath(ib *model.VpnInbound) string {
 // RenderIPSecConfMulti renders /etc/ipsec.conf for many IKEv2 inbounds plus
 // the single L2TP conn: one "IKEv2-…" conn per inbound (own cert + leftid),
 // exactly one L2TP-IPSec conn as before. Pure function — unit tested.
-func ikev2PoolFor(ib *model.VpnInbound, moduleSubnet string) string {
-	if ib != nil && strings.TrimSpace(ib.Subnet) != "" {
-		return strings.TrimSpace(ib.Subnet)
+// defaultIKEv2Pool is the VIP pool IKEv2 hands out when no inbound sets
+// its own Subnet. It MUST differ from the L2TP PPP pool: both used to
+// fall back to the module l2tp_subnet, so an IKEv2 VIP and a PPP peer
+// address could collide in the same /24 and IKEv2 establishment stalled
+// live L2TP traffic (finding B). L2TP keeps the module subnet; IKEv2
+// gets its own /24.
+const defaultIKEv2Pool = "10.13.0.0/24"
+
+// ikev2PoolFallbacks are tried in order when the inbound's own Subnet is
+// unset, invalid or overlapping the L2TP pool.
+var ikev2PoolFallbacks = []string{defaultIKEv2Pool, "10.14.0.0/24", "10.15.0.0/24", "10.16.0.0/24"}
+
+// cidrsOverlap reports whether two CIDRs share any address. Pure — unit
+// tested.
+func cidrsOverlap(a, b string) bool {
+	_, na, errA := net.ParseCIDR(strings.TrimSpace(a))
+	_, nb, errB := net.ParseCIDR(strings.TrimSpace(b))
+	if errA != nil || errB != nil {
+		return false
 	}
-	if strings.TrimSpace(moduleSubnet) != "" {
-		return strings.TrimSpace(moduleSubnet)
+	return na.Contains(nb.IP) || nb.Contains(na.IP)
+}
+
+// resolveIKEv2Pool picks the VIP pool for one IKEv2 inbound: the
+// inbound's own Subnet when set, valid and non-overlapping with the L2TP
+// pool, otherwise the first fallback that does not overlap it. The
+// module l2tp_subnet is deliberately NOT a candidate — it IS the L2TP
+// pool, so falling back to it was the finding-B collision. Pure except
+// for the overlap warning log — unit tested.
+func resolveIKEv2Pool(ib *model.VpnInbound, l2tpPool string) string {
+	if ib != nil {
+		if want := strings.TrimSpace(ib.Subnet); want != "" {
+			if _, _, err := net.ParseCIDR(want); err != nil {
+				logger.Warningf("l2tp: IKEv2 inbound %q has invalid subnet %q, using default pool", ib.Name, want)
+			} else if !cidrsOverlap(want, l2tpPool) {
+				return want
+			} else {
+				logger.Warningf("l2tp: IKEv2 inbound %q subnet %q overlaps the L2TP pool %q, using a separate pool", ib.Name, want, l2tpPool)
+			}
+		}
 	}
-	return defaultL2TPSubnet
+	for _, cand := range ikev2PoolFallbacks {
+		if !cidrsOverlap(cand, l2tpPool) {
+			return cand
+		}
+	}
+	return defaultIKEv2Pool
 }
 func ikev2NATSubnets(moduleSubnet string) []string {
-	ikev2, _ := loadIPSecInbounds()
+	ikev2, l2tpIb := loadIPSecInbounds()
+	l2tpPool := effectiveL2TPSubnet(l2tpIb, moduleSubnet)
 	seen := map[string]bool{}
 	var out []string
 	for i := range ikev2 {
-		pool := ikev2PoolFor(&ikev2[i], moduleSubnet)
+		pool := resolveIKEv2Pool(&ikev2[i], l2tpPool)
 		if !seen[pool] {
 			seen[pool] = true
 			out = append(out, pool)
@@ -141,6 +181,17 @@ func RenderIPSecConfMulti(ikev2Inbounds []model.VpnInbound, l2tpInbound *model.V
 	return RenderIPSecConfMultiWithPool(ikev2Inbounds, l2tpInbound, serverHost, defaultL2TPSubnet)
 }
 func RenderIPSecConfMultiWithPool(ikev2Inbounds []model.VpnInbound, l2tpInbound *model.VpnInbound, serverHost string, moduleSubnet string) string {
+	return renderIPSecConfMulti(ikev2Inbounds, l2tpInbound, serverHost, moduleSubnet, false)
+}
+
+// renderIPSecConfMulti renders /etc/ipsec.conf for many IKEv2 inbounds
+// plus the single L2TP conn. The L2TP conn follows its inbound's enable
+// flag (defect 3b): a disabled L2TP inbound renders no conn, so new
+// dials fail at the IPsec stage. legacyL2TP is true only for the legacy
+// no-registry wrapper (RenderIPSecConf), where the conn is always
+// rendered as before; in the multi path a missing L2TP inbound (nil)
+// also renders no conn — there is no inbound to serve it.
+func renderIPSecConfMulti(ikev2Inbounds []model.VpnInbound, l2tpInbound *model.VpnInbound, serverHost string, moduleSubnet string, legacyL2TP bool) string {
 	dns1, dns2 := defaultL2TPDNS, defaultL2TPDNS2
 	if l2tpInbound != nil {
 		if st := ParseL2tpInboundSettings(l2tpInbound); st.DNS1 != "" {
@@ -154,6 +205,9 @@ func RenderIPSecConfMultiWithPool(ikev2Inbounds []model.VpnInbound, l2tpInbound 
 	if dns2 != "" {
 		dns = dns1 + "," + dns2
 	}
+	// The L2TP PPP pool and the IKEv2 VIP pools must not overlap
+	// (finding B); resolve every IKEv2 pool against it.
+	l2tpPool := effectiveL2TPSubnet(l2tpInbound, moduleSubnet)
 
 	var b strings.Builder
 	b.WriteString(`# Managed by NOVA X Panel — do not edit by hand.
@@ -161,7 +215,9 @@ config setup
     charondebug="ike 1, knl 1, cfg 0"
     uniqueids=no
 
-conn L2TP-IPSec
+`)
+	if legacyL2TP || (l2tpInbound != nil && l2tpInbound.Enable) {
+		b.WriteString(`conn L2TP-IPSec
     keyexchange=ikev1
     authby=secret
     type=transport
@@ -175,6 +231,7 @@ conn L2TP-IPSec
     dpdaction=clear
     auto=add
 `)
+	}
 	for i := range ikev2Inbounds {
 		ib := &ikev2Inbounds[i]
 		leftID := strings.TrimSpace(ib.RemoteHost)
@@ -198,7 +255,7 @@ conn %s
     dpddelay=30
     dpdaction=clear
     auto=add
-`, ikev2ConnName(ib), ikev2CertPath(ib), leftID, dns, ikev2PoolFor(ib, moduleSubnet))
+`, ikev2ConnName(ib), ikev2CertPath(ib), leftID, dns, resolveIKEv2Pool(ib, l2tpPool))
 	}
 	return b.String()
 }
@@ -589,9 +646,22 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 	for _, c := range eligibleL2TPUsers(db, nowMs) {
 		eligible[strings.ToLower(c.Name)] = true
 	}
+	// Backstop for the ResyncDaemon teardown: an SA of a conn the
+	// registry no longer wants (inbound disabled/deleted) is torn down
+	// here too, even when its user is still eligible — a disabled
+	// inbound must stop serving within one job cycle even if its
+	// resync-time teardown failed transiently.
+	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
+	wantConns := configuredIPSecConnNames(ikev2Inbounds, l2tpInbound, hasIPSecRegistry())
 
 	liveKeys := map[string]bool{}
 	for _, sess := range sessions {
+		if !wantConns[sess.ConnName] {
+			downCtx, downCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, _ = execModulePrivileged(downCtx, "ipsec", "down", sess.ConnName+"["+sess.UniqueId+"]")
+			downCancel()
+			continue
+		}
 		if sess.Identity == "" {
 			continue // cannot attribute bytes without an EAP identity
 		}
@@ -785,16 +855,129 @@ func (s *L2TPService) GenerateL2TPScriptFor(user *model.L2TPUser) (string, error
 	return GenerateL2TPPowerShell("NOVA L2TP", server, psk), nil
 }
 
+// hasIPSecRegistry reports whether any IPsec-kind inbound row exists
+// (any enable state). It is the registry-exists measure shared by the
+// config branch choice and the secrets entitlement: a registry holding
+// only disabled rows is still a registry — the legacy no-registry
+// fallback (render everything, entitle everyone) must not resurrect a
+// disabled inbound.
+func hasIPSecRegistry() bool {
+	all, err := NewVpnInboundService().ListInbounds("")
+	if err != nil {
+		return false
+	}
+	for _, ib := range all {
+		if model.IsIPsecKind(ib.Kind) {
+			return true
+		}
+	}
+	return false
+}
+
+// l2tpInboundDisabled reports whether the registry exists but the L2TP
+// inbound is not serving: deleted, or present but disabled. With no
+// registry at all (pre-migration) L2TP is served by the legacy module
+// path, so this is false.
+func l2tpInboundDisabled() bool {
+	if !hasIPSecRegistry() {
+		return false
+	}
+	_, l2tpInbound := loadIPSecInbounds()
+	return l2tpInbound == nil || !l2tpInbound.Enable
+}
+
+// configuredIPSecConnNames returns the strongSwan conn names the current
+// registry wants loaded: one per enabled IKEv2 inbound plus L2TP-IPSec
+// when the L2TP inbound is enabled. With no registry the legacy pair is
+// wanted. Pure — unit tested.
+func configuredIPSecConnNames(ikev2 []model.VpnInbound, l2tp *model.VpnInbound, hasRegistry bool) map[string]bool {
+	out := map[string]bool{}
+	if !hasRegistry {
+		out["IKEv2-EAP"] = true
+		out["L2TP-IPSec"] = true
+		return out
+	}
+	for i := range ikev2 {
+		out[ikev2ConnName(&ikev2[i])] = true
+	}
+	if l2tp != nil && l2tp.Enable {
+		out["L2TP-IPSec"] = true
+	}
+	return out
+}
+
+// staleIPSecSessions selects the live SAs whose conn is no longer
+// configured (inbound disabled or deleted). Pure — unit tested.
+func staleIPSecSessions(live []IPSecLiveSession, configured map[string]bool) []IPSecLiveSession {
+	var out []IPSecLiveSession
+	for _, sess := range live {
+		if !configured[sess.ConnName] {
+			out = append(out, sess)
+		}
+	}
+	return out
+}
+
+// downStaleIPSecSAs downs the live SAs of conns the registry no longer
+// wants (inbound disabled/deleted). A plain `ipsec reload` never drops
+// established SAs, so without this a disabled inbound's sessions survive
+// indefinitely (defect 3b) and their CHILD/VIP lease lingers to break
+// the first reconnect after re-enable (finding A). Best effort and
+// bounded: a failure here must not fail the resync — the periodic job
+// repeats the sweep as a backstop.
+func (s *L2TPService) downStaleIPSecSAs(want map[string]bool) {
+	// 15s, not 5s: the privileged-exec systemd-run probe alone budgets
+	// 8s (systemdRunProbeTimeout), so a 5s caller context lets a slow
+	// probe starve the direct-exec fallback entirely.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := execModulePrivileged(ctx, "ipsec", "statusall")
+	if err != nil {
+		logger.Warningf("l2tp: ipsec statusall failed, stale SAs not torn down: %v", err)
+		return
+	}
+	for _, sess := range staleIPSecSessions(ParseIPSecStatusAll(string(out)), want) {
+		downCtx, downCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, err := execModulePrivileged(downCtx, "ipsec", "down", sess.ConnName+"["+sess.UniqueId+"]")
+		downCancel()
+		if err != nil {
+			logger.Warningf("l2tp: ipsec down %s[%s] failed: %v", sess.ConnName, sess.UniqueId, err)
+		} else {
+			logger.Warningf("l2tp: tore down stale SA %s[%s] (conn no longer configured)", sess.ConnName, sess.UniqueId)
+		}
+	}
+}
+
 // ResyncDaemon re-renders every daemon-facing file (ipsec.conf, secrets,
 // chap-secrets, xl2tpd/PPP) from the current registry + DB and reloads
 // strongSwan's secrets. Called after any inbound change.
 func (s *L2TPService) ResyncDaemon() error {
+	// Desired conn set FIRST: the stale-SA teardown below must run
+	// while the removed conns are still loaded in charon — the reload
+	// inside SyncSecrets unloads them, after which `ipsec down` cannot
+	// find the SA to tear down.
+	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
+	wantConns := configuredIPSecConnNames(ikev2Inbounds, l2tpInbound, hasIPSecRegistry())
 	if err := s.writeDaemonConfigs(); err != nil {
 		return err
 	}
+	// Every registry change re-renders the stack; repair the accounting
+	// hooks here too so a hook-less host is fixed by any inbound
+	// add/update/delete/clone, not only by the periodic job.
+	s.ensureL2TPAccountingHooksBestEffort()
+	// Tear down live SAs of conns the registry no longer wants, before
+	// the reload unloads those conns (defect 3b + finding A).
+	s.downStaleIPSecSAs(wantConns)
 	if err := s.SyncSecrets(); err != nil {
 		return err
 	}
 	ensureIPSecFirewall(s.effectiveSubnet(), ikev2NATSubnets(loadL2TPSettings().Subnet))
+	// A disabled (or deleted) L2TP inbound serves nothing: kill every
+	// live PPP session now; the periodic job repeats the sweep as a
+	// backstop until none remain. IKEv2 SAs are untouched — killing by
+	// PPP interface cannot reach them (cross-kind isolation).
+	if l2tpInboundDisabled() {
+		s.KillAllL2TPClients()
+	}
 	return nil
 }

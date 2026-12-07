@@ -3415,12 +3415,20 @@ func (s *SubService) BuildPageData(subId string, hostHeader string, traffic xray
 		}
 	}
 
+	// A VPN-only identity has no Xray online signal: fold in the module
+	// session rows (OpenVPN + L2TP/IPsec live sessions; OpenConnect
+	// keeps no session table, so it contributes nothing here — the same
+	// limit as the Clients list's ModuleOnlineRowKeys). Without this a
+	// live IKEv2/L2TP user read isOnline:false while its counters were
+	// correct.
+	online := s.inboundService.GetOnlineClients()
+	online = append(online, service.ModuleOnlineRowKeys()...)
 	return PageData{
 		Host:          hostHeader,
 		BasePath:      basePath,
 		SId:           subId,
 		Enabled:       traffic.Enable,
-		IsOnline:      subIsOnline(emails, s.inboundService.GetOnlineClients()),
+		IsOnline:      subIsOnline(emails, online),
 		Download:      download,
 		Upload:        upload,
 		Total:         total,

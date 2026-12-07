@@ -261,6 +261,57 @@ func TestVpnBaselineDeleteDiscards(t *testing.T) {
 	}
 }
 
+// TestVpnBaselineSelfHealIPsecNeverRestoresHistory pins the defect #2
+// investigation for the user's exact shape (one L2TP user entitled to
+// both IPsec inbounds, no baseline rows): the first stats pass reads
+// zero — the missing baseline self-heals to the current counters — and
+// later passes show ONLY usage accrued after that pass, never the old
+// total. A "zero then back to the previous total" fluctuation cannot
+// come from the baseline resolver: once a baseline is created at the
+// current counters the earlier history is permanently excluded from
+// the row. (The live diagnostics agree: Turkey's baselines for
+// inbounds 20/21 exist at 0/0 and the user counters were monotonic.)
+func TestVpnBaselineSelfHealIPsecNeverRestoresHistory(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	l2tpDef := mustDefault(t, model.VpnInboundKindL2TP)
+	ikev2Def := mustDefault(t, model.VpnInboundKindIKEv2)
+	seedActL2TPUser(t, "legacy-ipsec", "", 5_000, 9_000)
+
+	if _, ok := baselineRow(t, l2tpDef.Id, vpnBaselineUserIPsec, "legacy-ipsec"); ok {
+		t.Fatal("precondition: no baseline row may exist before the first stats pass")
+	}
+	for _, id := range []int{l2tpDef.Id, ikev2Def.Id} {
+		if st := statsFor(t, id); st.count != 1 || st.up != 0 || st.down != 0 {
+			t.Fatalf("legacy IPsec inbound %d must self-heal to zero, got count=%d up=%d down=%d", id, st.count, st.up, st.down)
+		}
+	}
+	if b, ok := baselineRow(t, l2tpDef.Id, vpnBaselineUserIPsec, "legacy-ipsec"); !ok || b.Up != 5_000 || b.Down != 9_000 {
+		t.Fatalf("self-heal must persist the baseline at current counters, got %+v ok=%v", b, ok)
+	}
+
+	// Usage after the heal accrues — and only that usage ever shows.
+	var u model.L2TPUser
+	if err := db.Where("name = ?", "legacy-ipsec").First(&u).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&u).Updates(map[string]any{"up": u.Up + 250, "down": u.Down + 250}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{l2tpDef.Id, ikev2Def.Id} {
+		if st := statsFor(t, id); st.up != 250 || st.down != 250 {
+			t.Fatalf("post-heal usage on inbound %d must be 250/250 (never the 5250/9250 history), got up=%d down=%d", id, st.up, st.down)
+		}
+	}
+	// A further pass with no new usage is stable — no zero flash, no
+	// return of the old total.
+	for _, id := range []int{l2tpDef.Id, ikev2Def.Id} {
+		if st := statsFor(t, id); st.up != 250 || st.down != 250 {
+			t.Fatalf("stable pass on inbound %d must stay 250/250, got up=%d down=%d", id, st.up, st.down)
+		}
+	}
+}
+
 // TestVpnBaselineEntitlementLossDropsRow: when a user's entitlement
 // loses one of two inbounds (the module setters route through
 // syncVpnUserBaselines), that baseline row is dropped while the kept

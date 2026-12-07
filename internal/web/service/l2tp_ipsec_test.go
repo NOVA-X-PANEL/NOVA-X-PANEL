@@ -15,7 +15,7 @@ func TestRenderIPSecConfMulti(t *testing.T) {
 		{Id: 2, Kind: model.VpnInboundKindIKEv2, Name: "eu-west", Enable: true, RemoteHost: "eu.example.com"},
 	}
 	l2tp := &model.VpnInbound{
-		Id: 3, Kind: model.VpnInboundKindL2TP, Name: "l2tp", IsDefault: true,
+		Id: 3, Kind: model.VpnInboundKindL2TP, Name: "l2tp", IsDefault: true, Enable: true,
 		Settings: `{"psk":"inbound-psk","dns1":"9.9.9.9","dns2":"1.0.0.1"}`,
 	}
 	out := RenderIPSecConfMulti(ikev2, l2tp, "vpn.example.com")
@@ -54,6 +54,17 @@ func TestRenderIPSecConfMulti(t *testing.T) {
 	if legacy := RenderIPSecConf("vpn.example.com"); !strings.Contains(legacy, "conn IKEv2-EAP\n") ||
 		!strings.Contains(legacy, "conn L2TP-IPSec\n") {
 		t.Fatalf("legacy RenderIPSecConf changed shape:\n%s", legacy)
+	}
+
+	// A disabled L2TP inbound renders no L2TP conn (defect 3b), and a
+	// missing one renders none either in the multi path.
+	disabled := *l2tp
+	disabled.Enable = false
+	if out := RenderIPSecConfMulti(ikev2, &disabled, "vpn.example.com"); strings.Contains(out, "conn L2TP-IPSec") {
+		t.Fatalf("disabled L2TP inbound must render no L2TP conn:\n%s", out)
+	}
+	if out := RenderIPSecConfMulti(ikev2, nil, "vpn.example.com"); strings.Contains(out, "conn L2TP-IPSec") {
+		t.Fatalf("missing L2TP inbound must render no L2TP conn in the multi path:\n%s", out)
 	}
 }
 

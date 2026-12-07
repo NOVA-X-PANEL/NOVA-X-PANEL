@@ -4,7 +4,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -65,5 +68,44 @@ func TestBuildPageData_IsOnlineFalseWithoutLiveConnections(t *testing.T) {
 
 	if page.IsOnline {
 		t.Fatal("IsOnline must be false when the subscription's client has no live connection")
+	}
+}
+
+// TestBuildPageData_IsOnlineTrueForModuleOnlyL2TPRow is the defect #1
+// sub gap: a live IKEv2/L2TP user read isOnline:false on /info while its
+// counters were correct, because BuildPageData consulted only the Xray
+// online set. A module-only L2TP identity (no Xray record at all) with
+// a live l2_tp_sessions row must read online, and must read offline
+// again once the session ends.
+func TestBuildPageData_IsOnlineTrueForModuleOnlyL2TPRow(t *testing.T) {
+	initSubDB(t)
+	db := database.GetDB()
+	s := &SubService{}
+
+	user := &model.L2TPUser{Name: "diag7a", Password: "pw", Enable: true, SubId: "sub-diag7a"}
+	if err := db.Create(user).Error; err != nil {
+		t.Fatalf("seed L2TP user: %v", err)
+	}
+	sess := &model.L2TPSession{
+		Name: "diag7a", Interface: "ppp0", RemoteIp: "203.0.113.9",
+		ConnectedAt: time.Now().Unix(), UpdatedAt: time.Now().UnixMilli(),
+	}
+	if err := db.Create(sess).Error; err != nil {
+		t.Fatalf("seed L2TP session: %v", err)
+	}
+
+	page := s.BuildPageData("sub-diag7a", "", xray.ClientTraffic{Enable: true}, 0,
+		[]string{"vless://a@h1:443?type=tcp#DE-diag7a"}, []string{"diag7a"}, "", "", "", "/", "", "")
+	if !page.IsOnline {
+		t.Fatal("IsOnline must be true for a module-only L2TP user with a live session row")
+	}
+
+	if err := db.Model(sess).Update("ended", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	page = s.BuildPageData("sub-diag7a", "", xray.ClientTraffic{Enable: true}, 0,
+		[]string{"vless://a@h1:443?type=tcp#DE-diag7a"}, []string{"diag7a"}, "", "", "", "/", "", "")
+	if page.IsOnline {
+		t.Fatal("IsOnline must be false again once the L2TP session ends")
 	}
 }

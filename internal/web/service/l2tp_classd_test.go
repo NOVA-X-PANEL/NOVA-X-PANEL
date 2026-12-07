@@ -33,23 +33,31 @@ func TestClassD1SecretsRSAKeys(t *testing.T) {
 }
 
 // D2+D6: rightsourceip per inbound / module fallback; no eap_identity.
+// The module subnet is the L2TP pool, so it is NEVER an IKEv2 pool
+// (finding B): an inbound without its own Subnet gets the dedicated
+// IKEv2 default 10.13.0.0/24, and an explicit Subnet overlapping the
+// L2TP pool is moved to the default too.
 func TestClassD2RightSourceIP(t *testing.T) {
 	ikev2 := []model.VpnInbound{
 		{Kind: model.VpnInboundKindIKEv2, Name: "ikev2", IsDefault: true, Subnet: "10.20.0.0/24"},
 		{Kind: model.VpnInboundKindIKEv2, Name: "eu-west", RemoteHost: "eu.example.com"},
+		{Kind: model.VpnInboundKindIKEv2, Name: "clash", Subnet: "10.99.0.0/24"},
 	}
 	out := RenderIPSecConfMultiWithPool(ikev2, nil, "vpn.example.com", "10.99.0.0/24")
 	if !strings.Contains(out, "rightsourceip=10.20.0.0/24") {
 		t.Fatalf("inbound pool missing:\n%s", out)
 	}
-	if !strings.Contains(out, "rightsourceip=10.99.0.0/24") {
-		t.Fatalf("module fallback pool missing:\n%s", out)
+	if !strings.Contains(out, "rightsourceip=10.13.0.0/24") {
+		t.Fatalf("default IKEv2 pool missing:\n%s", out)
+	}
+	if strings.Contains(out, "rightsourceip=10.99.0.0/24") {
+		t.Fatalf("module subnet must never be an IKEv2 pool (finding B):\n%s", out)
 	}
 	if strings.Contains(out, "eap_identity") {
 		t.Fatalf("eap_identity must not be rendered (D6):\n%s", out)
 	}
-	if n := strings.Count(out, "rightsourceip="); n != 2 {
-		t.Fatalf("expected 2 rightsourceip lines (IKEv2 only, not L2TP), got %d:\n%s", n, out)
+	if n := strings.Count(out, "rightsourceip="); n != 3 {
+		t.Fatalf("expected 3 rightsourceip lines (IKEv2 only, not L2TP), got %d:\n%s", n, out)
 	}
 }
 

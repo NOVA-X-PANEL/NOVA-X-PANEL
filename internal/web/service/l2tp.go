@@ -77,11 +77,27 @@ const (
 
 // Path overrides used by tests (same pattern as the OpenVPN module).
 var (
-	l2tpChapSecretsOverride  string
-	l2tpIPSecSecretsOverride string
-	l2tpSpoolBaseOverride    string
-	l2tpSysNetDir            = "/sys/class/net"
+	l2tpChapSecretsOverride    string
+	l2tpIPSecSecretsOverride   string
+	l2tpSpoolBaseOverride      string
+	l2tpIPUpHookPathOverride   string
+	l2tpIPDownHookPathOverride string
+	l2tpSysNetDir              = "/sys/class/net"
 )
+
+func getL2TPIPUpHookPath() string {
+	if l2tpIPUpHookPathOverride != "" {
+		return l2tpIPUpHookPathOverride
+	}
+	return l2tpIPUpHookPath
+}
+
+func getL2TPIPDownHookPath() string {
+	if l2tpIPDownHookPathOverride != "" {
+		return l2tpIPDownHookPathOverride
+	}
+	return l2tpIPDownHookPath
+}
 
 func getL2TPChapSecretsPath() string {
 	if l2tpChapSecretsOverride != "" {
@@ -296,16 +312,17 @@ func RenderIPSecSecrets(psk string, users []l2tpCred) string {
 // RenderIPSecConf renders /etc/ipsec.conf for the legacy single-inbound
 // shape: one IKEv1 transport connection for L2TP and one IKEv2 EAP
 // connection sharing the same user credentials. It is a thin wrapper over
-// RenderIPSecConfMulti with a synthetic default IKEv2 inbound, kept so
-// existing callers and tests stay valid. IKE proposals use modern
-// parameters only (AES/SHA2/DH14+) — Apple has dropped DH<14, SHA1 and
-// 3DES for IKEv1 in recent releases.
+// renderIPSecConfMulti with a synthetic default IKEv2 inbound and the
+// legacy L2TP flag (no registry exists, so the L2TP conn is always
+// rendered as before), kept so existing callers and tests stay valid.
+// IKE proposals use modern parameters only (AES/SHA2/DH14+) — Apple has
+// dropped DH<14, SHA1 and 3DES for IKEv1 in recent releases.
 func RenderIPSecConf(remoteHost string) string {
 	def := model.VpnInbound{
 		Kind: model.VpnInboundKindIKEv2, Name: "ikev2",
 		IsDefault: true, Enable: true,
 	}
-	return RenderIPSecConfMulti([]model.VpnInbound{def}, nil, remoteHost)
+	return renderIPSecConfMulti([]model.VpnInbound{def}, nil, remoteHost, defaultL2TPSubnet, true)
 }
 
 // subnetPool derives the PPP pool addresses from the module subnet CIDR:
@@ -638,11 +655,15 @@ func (s *L2TPService) SyncSecrets() error {
 	// users entitled to the L2TP inbound; ipsec.secrets EAP lines carry
 	// users entitled to at least one enabled IKEv2 inbound OR the L2TP
 	// inbound. When the registry has no IPsec inbounds yet (pre-migration
-	// DBs, unit tests), every eligible user is rendered, as before.
+	// DBs, unit tests), every eligible user is rendered, as before. A
+	// DISABLED L2TP inbound entitles nobody (defect 3b): its users lose
+	// both their chap line and their EAP line through it, so new L2TP
+	// dials fail even before the conn removal takes effect.
 	inboundSvc := NewVpnInboundService()
 	allInbounds, _ := inboundSvc.ListInbounds("")
 	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
-	hasRegistry := len(ikev2Inbounds) > 0 || l2tpInbound != nil
+	hasRegistry := hasIPSecRegistry()
+	l2tpServing := l2tpInbound != nil && l2tpInbound.Enable
 
 	var chapCreds []l2tpCred
 	var eapUsers []model.L2TPUser
@@ -650,7 +671,7 @@ func (s *L2TPService) SyncSecrets() error {
 		entitledL2TP := !hasRegistry
 		entitledIPSec := !hasRegistry
 		if hasRegistry {
-			if l2tpInbound != nil && UserEntitledTo(u.InboundIds, l2tpInbound, allInbounds) {
+			if l2tpServing && UserEntitledTo(u.InboundIds, l2tpInbound, allInbounds) {
 				entitledL2TP = true
 				entitledIPSec = true
 			}
@@ -1235,8 +1256,87 @@ func (s *L2TPService) SyncAccounting() error {
 	return nil
 }
 
+// killPPPDForInterface terminates the pppd owning one PPP interface:
+// its pid file first, then a process-table match as fallback. Best
+// effort; a missing/dead pppd is not an error.
+func killPPPDForInterface(ctx context.Context, iface string) {
+	killed := false
+	for _, pidFile := range []string{
+		filepath.Join("/var/run", iface+".pid"),
+		filepath.Join("/var/run", "ppp-"+iface+".pid"),
+	} {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || pid <= 0 {
+			continue
+		}
+		if _, err := execModulePrivileged(ctx, "kill", strconv.Itoa(pid)); err == nil {
+			killed = true
+		}
+	}
+	if !killed {
+		// Fallback: pppd titles its process "pppd:<iface>" via the
+		// linkname; match on the interface in the process table.
+		_, _ = execModulePrivileged(ctx, "pkill", "-f", "pppd.*"+iface)
+	}
+}
+
+// l2tpSpoolSessions lists the live PPP sessions the ip-up hook recorded
+// (interface -> user), regardless of whether SyncAccounting has created
+// a DB row for them yet. It is the row-independent view of live L2TP
+// sessions.
+func l2tpSpoolSessions() []l2tpSessionStart {
+	entries, err := os.ReadDir(l2tpSessionsDir())
+	if err != nil {
+		return nil
+	}
+	var out []l2tpSessionStart
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(l2tpSessionsDir(), e.Name()))
+		if err != nil {
+			continue
+		}
+		rec, err := parseL2TPSessionStart(data)
+		if err != nil {
+			continue
+		}
+		out = append(out, *rec)
+	}
+	return out
+}
+
+// l2tpSpoolInterfacesForUser returns the PPP interfaces the ip-up hook
+// recorded for one user (case-insensitive). Pure over the spool dir —
+// unit tested via the spool-base override.
+func l2tpSpoolInterfacesForUser(name string) []string {
+	var out []string
+	for _, rec := range l2tpSpoolSessions() {
+		if strings.EqualFold(rec.User, name) {
+			out = append(out, rec.Interface)
+		}
+	}
+	return out
+}
+
 // KillClient terminates the user's live PPP sessions (killing pppd tears
-// down both the PPP session and, via xl2tpd, the L2TP session).
+// down both the PPP session and, via xl2tpd, the L2TP session). It kills
+// by DB row AND, as a row-independent fallback (defect 3a), by the
+// ip-up hook's spool records: a session whose row does not exist yet
+// (SyncAccounting has not run since it started) or was deleted ahead of
+// the kill (DeleteClient deletes rows before queueing the kill) is
+// still terminated, because the spool record binds its interface to
+// the user. A session started before the hooks existed has neither a
+// row nor a spool record, and nothing else attributes a PPP interface
+// to a user precisely — it is left alone rather than risking an
+// unrelated session. IKEv2 SAs are not touched here: their rows carry
+// the "ikev2:" interface prefix and are torn down by
+// syncIKEv2Sessions when the user becomes ineligible.
 func (s *L2TPService) KillClient(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -1246,36 +1346,46 @@ func (s *L2TPService) KillClient(name string) error {
 	if db == nil {
 		return nil
 	}
-	var rows []model.L2TPSession
-	_ = db.Where("LOWER(name) = ? AND ended = ?", strings.ToLower(name), false).Find(&rows).Error
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	var rows []model.L2TPSession
+	_ = db.Where("LOWER(name) = ? AND ended = ? AND interface NOT LIKE ?", strings.ToLower(name), false, "ikev2:%").Find(&rows).Error
 	for _, row := range rows {
-		killed := false
-		for _, pidFile := range []string{
-			filepath.Join("/var/run", row.Interface+".pid"),
-			filepath.Join("/var/run", "ppp-"+row.Interface+".pid"),
-		} {
-			data, err := os.ReadFile(pidFile)
-			if err != nil {
-				continue
-			}
-			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-			if err != nil || pid <= 0 {
-				continue
-			}
-			if _, err := execModulePrivileged(ctx, "kill", strconv.Itoa(pid)); err == nil {
-				killed = true
-			}
-		}
-		if !killed {
-			// Fallback: pppd titles its process "pppd:<iface>" via the
-			// linkname; match on the interface in the process table.
-			_, _ = execModulePrivileged(ctx, "pkill", "-f", "pppd.*"+row.Interface)
-		}
+		killPPPDForInterface(ctx, row.Interface)
 		_ = db.Model(&row).Updates(map[string]any{"ended": true, "ended_at": time.Now().UnixMilli()}).Error
 	}
+	for _, iface := range l2tpSpoolInterfacesForUser(name) {
+		killPPPDForInterface(ctx, iface)
+	}
 	return nil
+}
+
+// KillAllL2TPClients terminates every live L2TP PPP session, for every
+// user — the enforcement half of disabling the L2TP inbound (defect
+// 3b). IKEv2 SAs are untouched: their session rows carry the "ikev2:"
+// prefix and are never PPP sessions (cross-kind isolation).
+func (s *L2TPService) KillAllL2TPClients() {
+	db := database.GetDB()
+	if db == nil {
+		return
+	}
+	seen := map[string]bool{}
+	var rows []model.L2TPSession
+	_ = db.Where("ended = ? AND interface NOT LIKE ?", false, "ikev2:%").Find(&rows).Error
+	for _, row := range rows {
+		key := strings.ToLower(row.Name)
+		if !seen[key] {
+			seen[key] = true
+			_ = s.KillClient(row.Name)
+		}
+	}
+	for _, rec := range l2tpSpoolSessions() {
+		key := strings.ToLower(rec.User)
+		if !seen[key] {
+			seen[key] = true
+			_ = s.KillClient(rec.User)
+		}
+	}
 }
 
 // SyncTrafficAndEnforceLimits is the module job body: accounting, then
@@ -1283,6 +1393,14 @@ func (s *L2TPService) KillClient(name string) error {
 // disabled/expired/over-quota/combined-blocked users), then killing live
 // sessions of ineligible users and enforcing per-user session caps.
 func (s *L2TPService) SyncTrafficAndEnforceLimits() {
+	// Repair the accounting hooks first: without them SyncAccounting
+	// below has no session starts to fold, so L2TP sessions never
+	// appear online and their counters stay frozen. Best-effort and
+	// logged — a hook failure must not stop the accounting pass.
+	// This body also runs once, immediately, at panel start (the L2TP
+	// job is kicked from startTask), so a deployed build repairs a
+	// hook-less host with no admin action.
+	s.ensureL2TPAccountingHooksBestEffort()
 	if err := s.SyncAccounting(); err != nil {
 		logger.Errorf("l2tp: traffic accounting sync failed: %v", err)
 	}
@@ -1301,16 +1419,30 @@ func (s *L2TPService) SyncTrafficAndEnforceLimits() {
 	for _, c := range eligibleL2TPUsers(db, time.Now().UnixMilli()) {
 		eligible[strings.ToLower(c.Name)] = true
 	}
+	// A disabled L2TP inbound serves no session at all, whatever the
+	// user's own eligibility (defect 3b backstop: ResyncDaemon kills
+	// live sessions at disable time, the job repeats the sweep until
+	// none remain).
+	l2tpDown := l2tpInboundDisabled()
 	var rows []model.L2TPSession
 	_ = db.Where("ended = ?", false).Find(&rows).Error
 	byUser := map[string][]model.L2TPSession{}
 	for _, row := range rows {
 		key := strings.ToLower(row.Name)
-		if !eligible[key] {
+		if !eligible[key] || (l2tpDown && !strings.HasPrefix(row.Interface, "ikev2:")) {
 			_ = s.KillClient(row.Name)
 			continue
 		}
 		byUser[key] = append(byUser[key], row)
+	}
+	// Row-less live sessions (hook record exists, DB row not yet
+	// created or deleted ahead of the kill): kill them too when their
+	// user is ineligible or the L2TP inbound is down.
+	for _, rec := range l2tpSpoolSessions() {
+		key := strings.ToLower(rec.User)
+		if !eligible[key] || l2tpDown {
+			_ = s.KillClient(rec.User)
+		}
 	}
 	// Per-user concurrent session caps.
 	var users []model.L2TPUser
@@ -1346,12 +1478,18 @@ func (s *L2TPService) SyncTrafficAndEnforceLimits() {
 func (s *L2TPService) writeDaemonConfigs() error {
 	st := loadL2TPSettings()
 	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
-	conf := RenderIPSecConf(st.remoteHost())
-	if len(ikev2Inbounds) > 0 || l2tpInbound != nil {
+	// The legacy single render applies only when no IPsec registry rows
+	// exist at all; a registry holding only disabled rows still takes
+	// the multi path, so a disabled inbound renders no conn instead of
+	// being resurrected by the legacy fallback.
+	var conf string
+	if hasIPSecRegistry() {
 		conf = RenderIPSecConfMultiWithPool(ikev2Inbounds, l2tpInbound, st.remoteHost(), st.Subnet)
 		for i := range ikev2Inbounds {
 			_ = s.ensureIKEv2InboundCert(&ikev2Inbounds[i]) // best effort
 		}
+	} else {
+		conf = RenderIPSecConf(st.remoteHost())
 	}
 	if err := os.WriteFile(l2tpIPSecConfPath, []byte(conf), 0644); err != nil {
 		return err
@@ -1381,14 +1519,16 @@ func (s *L2TPService) writeDaemonConfigs() error {
 	return os.WriteFile(l2tpPPPOptionsPath, []byte(RenderPPPOptions(dns1, dns2)), 0644)
 }
 
-// writeHookScripts installs the pppd ip-up/ip-down accounting hooks.
-func (s *L2TPService) writeHookScripts() error {
-	for _, dir := range []string{filepath.Dir(l2tpIPUpHookPath), filepath.Dir(l2tpIPDownHookPath), l2tpSessionsDir(), l2tpFinalDir()} {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return err
-		}
-	}
-	up := fmt.Sprintf(`#!/bin/sh
+// renderL2TPIPUpHook renders the pppd ip-up accounting hook: at session
+// start it binds the interface (pppN) to the authenticated user in a
+// spool record SyncAccounting folds into user totals and session rows.
+// renderL2TPIPDownHook renders the ip-down finalizer: it reads the
+// interface counters one last time and drops the session's final record
+// (plus the start record). Both are pure functions of the spool base so
+// tests can pin the exact bytes pppd will run; the spool fields must keep
+// matching parseL2TPSessionStart / parseL2TPFinalRecord.
+func renderL2TPIPUpHook() string {
+	return fmt.Sprintf(`#!/bin/sh
 # NOVA X Panel: L2TP accounting hook. pppd runs this at session start with
 # $1=interface, $5=peer (tunnel) address and $PEERNAME=authenticated user.
 [ -n "$PEERNAME" ] || exit 0
@@ -1397,7 +1537,10 @@ f="%[1]s/$1.json"
 printf '{"user":"%%s","interface":"%%s","remote":"%%s","since":%%s}' "$PEERNAME" "$1" "$5" "$(date +%%s)" > "$f.tmp" && mv "$f.tmp" "$f"
 exit 0
 `, l2tpSessionsDir())
-	down := fmt.Sprintf(`#!/bin/sh
+}
+
+func renderL2TPIPDownHook() string {
+	return fmt.Sprintf(`#!/bin/sh
 # NOVA X Panel: L2TP accounting finalizer. Reads the interface counters one
 # last time (they may already be gone, in which case zeros are recorded and
 # the panel's last polled values stand) and drops the session's final record.
@@ -1410,10 +1553,60 @@ printf '{"user":"%%s","interface":"%%s","rx":%%s,"tx":%%s,"at":%%s}' "$PEERNAME"
 rm -f "%[2]s/$1.json"
 exit 0
 `, l2tpFinalDir(), l2tpSessionsDir())
-	if err := os.WriteFile(l2tpIPUpHookPath, []byte(up), 0755); err != nil {
-		return err
+}
+
+// EnsureL2TPAccountingHooks installs (or repairs) the pppd ip-up/ip-down
+// accounting hooks and the spool directories, idempotently: a hook whose
+// on-disk bytes already match the rendered content is left untouched
+// (only its executable bit is re-asserted), anything missing or drifted
+// is (re)written. Without these hooks pppd records no session starts, so
+// SyncAccounting has nothing to bind pppN to a user — no l2_tp_sessions
+// rows, no live L2TP sessions, no L2TP counters, and nothing for
+// KillClient to kill.
+//
+// The hooks used to be written only by AutoInstallL2TP, so any panel
+// whose L2TP stack predates them (or lost them to a reinstall /
+// restore) never got them. Ensure is therefore invoked from every path
+// that (re)syncs the stack — the periodic job body (which also runs
+// once, immediately, at panel start), ResyncDaemon, RestartService,
+// SaveSettings and AutoInstallL2TP — so a deployed build repairs a
+// hook-less host with no admin action. Callers that cannot fail the
+// operation use ensureL2TPAccountingHooksBestEffort, which logs a
+// failure instead of returning it.
+func (s *L2TPService) EnsureL2TPAccountingHooks() error {
+	for _, dir := range []string{filepath.Dir(getL2TPIPUpHookPath()), filepath.Dir(getL2TPIPDownHookPath()), l2tpSessionsDir(), l2tpFinalDir()} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(l2tpIPDownHookPath, []byte(down), 0755)
+	for _, hook := range []struct {
+		path    string
+		content string
+	}{
+		{getL2TPIPUpHookPath(), renderL2TPIPUpHook()},
+		{getL2TPIPDownHookPath(), renderL2TPIPDownHook()},
+	} {
+		if existing, err := os.ReadFile(hook.path); err == nil && string(existing) == hook.content {
+			if err := os.Chmod(hook.path, 0755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.WriteFile(hook.path, []byte(hook.content), 0755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureL2TPAccountingHooksBestEffort installs/repairs the accounting
+// hooks without failing the caller: a host where the hooks cannot be
+// written (read-only /etc, missing pppd dirs) must keep serving, with
+// the failure visible in the panel log.
+func (s *L2TPService) ensureL2TPAccountingHooksBestEffort() {
+	if err := s.EnsureL2TPAccountingHooks(); err != nil {
+		logger.Warningf("l2tp: accounting hooks not installed: %v", err)
+	}
 }
 
 // certMatchesHost reports whether PEM cert's CN and SAN cover host (IP SAN for IPs, DNS SAN otherwise). Pure — unit tested.
@@ -1509,6 +1702,7 @@ func (s *L2TPService) SaveSettings(remoteHost string, psk string, subnet string,
 		if err := s.writeDaemonConfigs(); err != nil {
 			return err
 		}
+		s.ensureL2TPAccountingHooksBestEffort()
 		if err := s.SyncSecrets(); err != nil {
 			return err
 		}
@@ -1528,6 +1722,7 @@ func (s *L2TPService) RestartService() error {
 	if err := s.writeDaemonConfigs(); err != nil {
 		return err
 	}
+	s.ensureL2TPAccountingHooksBestEffort()
 	if err := s.SyncSecrets(); err != nil {
 		return err
 	}
@@ -1576,7 +1771,7 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 	if err := s.writeDaemonConfigs(); err != nil {
 		return err
 	}
-	if err := s.writeHookScripts(); err != nil {
+	if err := s.EnsureL2TPAccountingHooks(); err != nil {
 		return err
 	}
 	if err := s.SyncSecrets(); err != nil {

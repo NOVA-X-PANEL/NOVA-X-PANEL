@@ -297,3 +297,97 @@ func TestListUnifiedInboundsVisibility(t *testing.T) {
 		t.Fatalf("want exactly the openconnect default row, got %d", vpnCount)
 	}
 }
+
+// TestListUnifiedInboundsEffectiveSubnet pins F4: the IPsec rows in the
+// unified list must show the EFFECTIVE subnet, not the raw registry
+// value — the stored Subnet is usually empty (the pool lives in the
+// l2tp_subnet module setting), which rendered as "-" while the status
+// API reported the real pool. A row with an explicit Subnet wins.
+func TestListUnifiedInboundsEffectiveSubnet(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+
+	if err := db.Create(&model.Setting{Key: "l2tp_subnet", Value: "10.12.0.0/24"}).Error; err != nil {
+		t.Fatalf("seed l2tp_subnet setting: %v", err)
+	}
+
+	svc := NewUnifiedInboundService()
+	all := map[string]bool{
+		model.VpnInboundKindOpenVPN:     true,
+		model.VpnInboundKindOpenConnect: true,
+		model.VpnInboundKindIKEv2:       true,
+		model.VpnInboundKindL2TP:        true,
+	}
+	listByKey := func() map[string]UnifiedInboundEntry {
+		t.Helper()
+		entries, err := svc.ListUnifiedInbounds(InboundAccessScope{All: true}, all)
+		if err != nil {
+			t.Fatalf("ListUnifiedInbounds: %v", err)
+		}
+		byKey := map[string]UnifiedInboundEntry{}
+		for _, e := range entries {
+			if e.Family == "vpn" {
+				byKey[e.Kind+"/"+e.Name] = e
+			}
+		}
+		return byKey
+	}
+	// The seeded L2TP default has no stored subnet: the module setting
+	// is the effective pool.
+	var l2tpDefault model.VpnInbound
+	if err := db.Where("kind = ? AND is_default = ?", model.VpnInboundKindL2TP, true).First(&l2tpDefault).Error; err != nil {
+		t.Fatalf("l2tp default row: %v", err)
+	}
+	byKey := listByKey()
+	if got := byKey["l2tp/"+l2tpDefault.Name].Subnet; got != "10.12.0.0/24" {
+		t.Fatalf("l2tp default subnet = %q, want 10.12.0.0/24 (module setting)", got)
+	}
+	// The seeded IKEv2 default resolves to its own pool, never the
+	// L2TP pool.
+	var ikev2Default model.VpnInbound
+	if err := db.Where("kind = ? AND is_default = ?", model.VpnInboundKindIKEv2, true).First(&ikev2Default).Error; err != nil {
+		t.Fatalf("ikev2 default row: %v", err)
+	}
+	if got := byKey["ikev2/"+ikev2Default.Name].Subnet; got != "10.13.0.0/24" {
+		t.Fatalf("ikev2 default subnet = %q, want 10.13.0.0/24 (resolved pool)", got)
+	}
+	// An explicit row Subnet wins over the setting (only one L2TP
+	// inbound exists per host, so the default row itself is updated).
+	if err := db.Model(&model.VpnInbound{}).Where("id = ?", l2tpDefault.Id).
+		Update("subnet", "10.20.0.0/24").Error; err != nil {
+		t.Fatalf("set explicit l2tp subnet: %v", err)
+	}
+	if got := listByKey()["l2tp/"+l2tpDefault.Name].Subnet; got != "10.20.0.0/24" {
+		t.Fatalf("l2tp explicit subnet = %q, want 10.20.0.0/24 (row wins)", got)
+	}
+}
+
+// TestEffectiveVpnInboundSubnet pins the helper directly: nil is
+// empty, OpenVPN/OpenConnect rows pass their stored Subnet through,
+// L2TP falls back to the module setting, IKEv2 to its resolved pool.
+func TestEffectiveVpnInboundSubnet(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	if err := db.Create(&model.Setting{Key: "l2tp_subnet", Value: "10.12.0.0/24"}).Error; err != nil {
+		t.Fatalf("seed l2tp_subnet setting: %v", err)
+	}
+	if got := EffectiveVpnInboundSubnet(nil); got != "" {
+		t.Fatalf("nil inbound subnet = %q, want empty", got)
+	}
+	ovpn := &model.VpnInbound{Kind: model.VpnInboundKindOpenVPN, Subnet: "10.8.0.0/24"}
+	if got := EffectiveVpnInboundSubnet(ovpn); got != "10.8.0.0/24" {
+		t.Fatalf("openvpn subnet = %q, want stored 10.8.0.0/24", got)
+	}
+	l2tp := &model.VpnInbound{Kind: model.VpnInboundKindL2TP}
+	if got := EffectiveVpnInboundSubnet(l2tp); got != "10.12.0.0/24" {
+		t.Fatalf("l2tp subnet = %q, want 10.12.0.0/24 (module setting)", got)
+	}
+	l2tpExplicit := &model.VpnInbound{Kind: model.VpnInboundKindL2TP, Subnet: "10.20.0.0/24"}
+	if got := EffectiveVpnInboundSubnet(l2tpExplicit); got != "10.20.0.0/24" {
+		t.Fatalf("l2tp explicit subnet = %q, want 10.20.0.0/24 (row wins)", got)
+	}
+	ikev2 := &model.VpnInbound{Kind: model.VpnInboundKindIKEv2}
+	if got := EffectiveVpnInboundSubnet(ikev2); got != "10.13.0.0/24" {
+		t.Fatalf("ikev2 subnet = %q, want 10.13.0.0/24 (resolved pool)", got)
+	}
+}

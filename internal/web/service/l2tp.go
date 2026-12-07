@@ -158,6 +158,29 @@ func effectiveL2TPSubnet(l2tpInbound *model.VpnInbound, moduleSubnet string) str
 	}
 	return defaultL2TPSubnet
 }
+
+// EffectiveVpnInboundSubnet is the subnet the inbound lists should
+// display for one registry row: the row's own Subnet when set,
+// otherwise the effective pool — the l2tp_subnet module setting for
+// L2TP, the resolved IKEv2 pool for IKEv2. The registry Subnet is
+// usually empty for IPsec rows (the pool lives in the module setting),
+// so the raw value rendered as "-" on the module page while the
+// status API reported the real pool (F4). OpenVPN/OpenConnect rows
+// show their stored Subnet unchanged.
+func EffectiveVpnInboundSubnet(ib *model.VpnInbound) string {
+	if ib == nil {
+		return ""
+	}
+	switch ib.Kind {
+	case model.VpnInboundKindL2TP:
+		return effectiveL2TPSubnet(ib, loadL2TPSettings().Subnet)
+	case model.VpnInboundKindIKEv2:
+		_, l2tpIb := loadIPSecInbounds()
+		return resolveIKEv2Pool(ib, effectiveL2TPSubnet(l2tpIb, loadL2TPSettings().Subnet))
+	default:
+		return ib.Subnet
+	}
+}
 func l2tpInboundForStatus() *model.VpnInbound { _, ib := loadIPSecInbounds(); return ib }
 func (s *L2TPService) effectiveSubnet() string {
 	_, l2tpIb := loadIPSecInbounds()

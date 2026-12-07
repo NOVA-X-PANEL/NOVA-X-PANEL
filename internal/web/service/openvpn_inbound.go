@@ -345,7 +345,12 @@ func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSetting
 	fmt.Fprintf(&b, "status %s 10\n", rt.StatusPath)
 	b.WriteString("status-version 2\n")
 	fmt.Fprintf(&b, "log-append %s\n", rt.LogPath)
-	b.WriteString("verb 3\n")
+	// verb 1: errors and connect/disconnect notices still land, but
+	// the routine TLS chatter of verb 3 no longer feeds an unbounded
+	// log (F1 — a dead-TUN error loop once grew one log to 5.2 GB and
+	// filled the disk). Accounting comes from management polling, not
+	// this file; rotation/capping lives in openvpn_logs.go.
+	b.WriteString("verb 1\n")
 	fmt.Fprintf(&b, "management 127.0.0.1 %d\n", rt.MgmtPort)
 	b.WriteString("duplicate-cn\n")
 	fmt.Fprintf(&b, "client-config-dir %s\n", rt.CcdDir)
@@ -1011,6 +1016,11 @@ rm -f /tmp/%[1]s.csr /tmp/%[1]s.ext
 		return err
 	}
 
+	// Every rendered daemon config logs into /var/log/openvpn/; keep
+	// the rotation config in step so a runaway daemon cannot fill the
+	// disk again (F1). Best-effort: a failure here never fails the sync.
+	ensureOpenVPNLogrotate()
+
 	if ib.Subnet != "" {
 		ensureModuleNAT(ib.Subnet)
 	}
@@ -1053,26 +1063,31 @@ func (s *OpenVPNService) RemoveOpenVPNInbound(ib *model.VpnInbound) error {
 // plan: a daemon whose config file exists in the server dir but whose
 // registry row is disabled (stop only — its files stay in place for
 // re-enable) or gone entirely (orphan — stop, and remove the generated
-// config and CCD dir).
+// config and CCD dir). UnitOnly marks an action for an enabled
+// openvpn-server@* unit with NO config file on disk (e.g. a row
+// deleted while its unit stayed enabled): stop+disable only, there is
+// nothing to remove.
 type ovpnDaemonReconcileAction struct {
 	RuntimeName string
 	Unit        string // systemd unit name, without the .service suffix
 	ConfPath    string
 	CcdDir      string
 	Orphan      bool
+	UnitOnly    bool
 }
 
 // planOpenVPNDaemonReconcile is the pure core of
 // ReconcileOpenVPNDaemons: registry rows × the runtime names present
-// as config files in the server dir → the actions needed to align the
-// daemons with the registry. Enabled inbounds never appear in the
-// plan.
-func planOpenVPNDaemonReconcile(inbounds []model.VpnInbound, confRuntimeNames []string, serverDir string) []ovpnDaemonReconcileAction {
+// as config files in the server dir × the runtime names of enabled
+// openvpn-server@* units → the actions needed to align the daemons
+// with the registry. Enabled inbounds never appear in the plan.
+func planOpenVPNDaemonReconcile(inbounds []model.VpnInbound, confRuntimeNames []string, enabledUnitRuntimeNames []string, serverDir string) []ovpnDaemonReconcileAction {
 	byRuntime := make(map[string]*model.VpnInbound, len(inbounds))
 	for i := range inbounds {
 		byRuntime[ovpnRuntimeName(&inbounds[i])] = &inbounds[i]
 	}
 	var actions []ovpnDaemonReconcileAction
+	covered := make(map[string]bool)
 	for _, rn := range confRuntimeNames {
 		ccdDir := "/etc/openvpn/ccd-" + rn
 		if rn == "server" {
@@ -1092,8 +1107,59 @@ func planOpenVPNDaemonReconcile(inbounds []model.VpnInbound, confRuntimeNames []
 		case !ib.Enable:
 			actions = append(actions, action)
 		}
+		if action.Orphan || (ok && !ib.Enable) {
+			covered[rn] = true
+		}
+	}
+	// An enabled unit with no config file is invisible to the pass
+	// above, yet it still serves: a row deleted while its unit stayed
+	// enabled leaves a crash-looping instance (openvpn-server@open on
+	// Turkey: restart counter 83+, no open.conf). Stop+disable those
+	// units too — and a unit of a DISABLED row, whose conf was already
+	// removed. Enabled inbounds are never touched.
+	for _, rn := range enabledUnitRuntimeNames {
+		if covered[rn] {
+			continue
+		}
+		ib, ok := byRuntime[rn]
+		if ok && ib.Enable {
+			continue
+		}
+		actions = append(actions, ovpnDaemonReconcileAction{
+			RuntimeName: rn,
+			Unit:        "openvpn-server@" + rn,
+			Orphan:      !ok,
+			UnitOnly:    true,
+		})
+		covered[rn] = true
 	}
 	return actions
+}
+
+// parseEnabledOpenVPNServerUnits extracts the runtime names of enabled
+// openvpn-server@* units from `systemctl list-unit-files` output
+// (one "openvpn-server@<name>.service <state>" line each). Pure —
+// unit tested.
+func parseEnabledOpenVPNServerUnits(out string) []string {
+	var names []string
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimSpace(fields[0])
+		if !strings.HasPrefix(name, "openvpn-server@") || !strings.HasSuffix(name, ".service") {
+			continue
+		}
+		if !strings.HasPrefix(fields[1], "enabled") {
+			continue
+		}
+		rn := strings.TrimSuffix(strings.TrimPrefix(name, "openvpn-server@"), ".service")
+		if rn != "" {
+			names = append(names, rn)
+		}
+	}
+	return names
 }
 
 // ReconcileOpenVPNDaemons aligns the on-disk OpenVPN daemons with the
@@ -1103,7 +1169,11 @@ func planOpenVPNDaemonReconcile(inbounds []model.VpnInbound, confRuntimeNames []
 // and a disabled inbound whose unit was left enabled keeps serving.
 // This pass — run at startup and after every DB import — stops and
 // disables both kinds, and removes an orphan's generated config and
-// CCD dir so its port stays closed. PKI material (certs/keys) is left
+// CCD dir so its port stays closed. It also stops enabled
+// openvpn-server@* units whose config file is gone (a row deleted
+// while its unit stayed enabled) and the duplicate legacy openvpn@server
+// instance, which reads the same server.conf the panel serves as
+// openvpn-server@server. PKI material (certs/keys) is left in place,
 // in place, exactly like RemoveOpenVPNInbound. Enabled inbounds are
 // never touched, and with no registry rows at all the pass is a no-op:
 // a registry that empty means "not installed", not "delete
@@ -1127,22 +1197,55 @@ func (s *OpenVPNService) ReconcileOpenVPNDaemons() {
 		}
 		confRuntimeNames = append(confRuntimeNames, strings.TrimSuffix(e.Name(), ".conf"))
 	}
-	actions := planOpenVPNDaemonReconcile(inbounds, confRuntimeNames, defaultServerDir)
-	if len(actions) == 0 {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	// Enabled openvpn-server@* units, best-effort: on a host whose
+	// systemd/dbus is degraded the listing may fail, and the pass
+	// degrades to the conf-based plan it has always run.
+	var enabledUnitNames []string
+	if out, err := s.execPrivileged(ctx, "systemctl", "list-unit-files", "openvpn-server@*.service", "--state=enabled", "--no-legend"); err == nil {
+		enabledUnitNames = parseEnabledOpenVPNServerUnits(string(out))
+	}
+	actions := planOpenVPNDaemonReconcile(inbounds, confRuntimeNames, enabledUnitNames, defaultServerDir)
+	if len(actions) == 0 {
+		// Still check the legacy instance below (it has no conf in
+		// the server dir, so the plan above cannot see it).
+		reconcileLegacyOpenVPNServerUnit(ctx, s)
+		return
+	}
 	for _, a := range actions {
 		_, _ = s.execPrivileged(ctx, "systemctl", "disable", "--now", a.Unit+".service")
-		if a.Orphan {
+		if a.Orphan && !a.UnitOnly {
 			_ = os.Remove(a.ConfPath)
 			_ = os.RemoveAll(a.CcdDir)
 			logger.Warningf("openvpn reconcile: stopped and removed orphan daemon %s (no registry row)", a.RuntimeName)
+		} else if a.UnitOnly {
+			logger.Warningf("openvpn reconcile: stopped enabled-but-configless daemon unit %s", a.RuntimeName)
 		} else {
 			logger.Infof("openvpn reconcile: stopped disabled inbound daemon %s", a.RuntimeName)
 		}
 	}
+	reconcileLegacyOpenVPNServerUnit(ctx, s)
+}
+
+// reconcileLegacyOpenVPNServerUnit stops the Debian-style openvpn@server
+// instance when it is active. It reads /etc/openvpn/server.conf — the
+// very file the panel's install script writes and copies there, served
+// by the panel as openvpn-server@server — so when it runs it holds a
+// duplicate tun/subnet next to the panel's daemon (Turkey: tun1
+// 10.8.0.1/24 duplicating open-udp's tun0). The install script itself
+// disables it; this pass re-asserts that whenever a host reboot (or a
+// stray enable) brings it back. Best-effort: a host without the unit
+// is a no-op.
+func reconcileLegacyOpenVPNServerUnit(ctx context.Context, s *OpenVPNService) {
+	if _, err := s.execPrivileged(ctx, "systemctl", "is-active", "--quiet", "openvpn@server.service"); err != nil {
+		return
+	}
+	if _, err := s.execPrivileged(ctx, "systemctl", "disable", "--now", "openvpn@server.service"); err != nil {
+		logger.Warningf("openvpn reconcile: could not stop duplicate legacy openvpn@server: %v", err)
+		return
+	}
+	logger.Warningf("openvpn reconcile: stopped duplicate legacy openvpn@server (same server.conf as openvpn-server@server)")
 }
 
 // GetLogForInbound returns recent log lines for one inbound's unit:

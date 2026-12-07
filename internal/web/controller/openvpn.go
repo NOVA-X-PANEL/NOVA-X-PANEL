@@ -219,10 +219,27 @@ func (a *OpenVPNController) addClient(c *gin.Context) {
 	}
 
 	err := a.openvpnService.AddClient(name, password, form.TotalGB, form.ExpiryTime, form.LimitIP, ownerAdminId)
-	if err == nil && (form.InboundIds != "" || form.StaticIp != "") {
-		err = a.applyClientEntitlement(c, name, form.InboundIds, form.StaticIp)
+	if err != nil {
+		// The message must not claim success: jsonMsg reports
+		// success:false for a non-nil error while prefixing the given
+		// message, so "created successfully" lied on every failure
+		// (F7 — reproduced: the stack-gate failure and the
+		// entitlement failure below both came back as
+		// "created successfully (...)").
+		jsonMsg(c, fmt.Sprintf("failed to create client '%s'", name), err)
+		return
 	}
-	jsonMsg(c, fmt.Sprintf("Client '%s' created successfully", name), err)
+	if form.InboundIds != "" || form.StaticIp != "" {
+		if err := a.applyClientEntitlement(c, name, form.InboundIds, form.StaticIp); err != nil {
+			// The row IS created at this point; only the entitlement
+			// step failed. Say so plainly instead of reporting the
+			// create itself as failed — the client exists and the
+			// message must not claim otherwise.
+			jsonMsg(c, fmt.Sprintf("Client '%s' created, but applying the inbound entitlement failed", name), err)
+			return
+		}
+	}
+	jsonMsg(c, fmt.Sprintf("Client '%s' created successfully", name), nil)
 }
 
 // applyClientEntitlement normalises and persists a client's inbound

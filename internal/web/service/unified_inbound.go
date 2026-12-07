@@ -119,6 +119,11 @@ func (s *UnifiedInboundService) ListUnifiedInbounds(scope InboundAccessScope, vp
 			if !vpnKindVisible[row.Kind] {
 				continue
 			}
+			// IPsec rows show the EFFECTIVE subnet (row-wins, then the
+			// l2tp_subnet module setting / resolved IKEv2 pool): the
+			// stored Subnet is usually empty, which rendered as "-"
+			// while the status API reported the real pool (F4).
+			subnet := EffectiveVpnInboundSubnet(&row)
 			entry := UnifiedInboundEntry{
 				Family:     "vpn",
 				Kind:       row.Kind,
@@ -128,7 +133,7 @@ func (s *UnifiedInboundService) ListUnifiedInbounds(scope InboundAccessScope, vp
 				Enable:     row.Enable,
 				Name:       row.Name,
 				Proto:      row.Proto,
-				Subnet:     row.Subnet,
+				Subnet:     subnet,
 				RemoteHost: row.RemoteHost,
 				RemotePort: row.RemotePort,
 				IsDefault:  row.IsDefault,

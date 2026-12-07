@@ -308,6 +308,10 @@ func DrainVpnSyncQueue() {
 	if db == nil {
 		return
 	}
+	// Bound the daemon logs (F1): at most once an hour, truncate any
+	// OpenVPN daemon log that grew past the cap. Cheap (one atomic
+	// load) on drains that are not due.
+	maybeCapOpenVPNLogs()
 	var tasks []model.VpnSyncTask
 	if err := db.Order("id asc").Limit(200).Find(&tasks).Error; err != nil {
 		logger.Errorf("vpn sync queue: load tasks: %v", err)

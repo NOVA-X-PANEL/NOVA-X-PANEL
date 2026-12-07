@@ -2936,7 +2936,7 @@ persist-tun
 status /var/log/openvpn/openvpn-status.log 10
 status-version 2
 log-append /var/log/openvpn/openvpn.log
-verb 3
+verb 1
 management 127.0.0.1 7505
 duplicate-cn
 client-config-dir /etc/openvpn/ccd
@@ -2948,6 +2948,23 @@ client-disconnect /usr/local/x-ui/bin/openvpn-auth.py
 EOF_CONF
 
 cp -f /etc/openvpn/server/server.conf /etc/openvpn/server.conf 2>/dev/null || true
+
+# 5b. Bound the daemon logs: every daemon config log-appends into
+# /var/log/openvpn/ with no rotation — a tight error loop once grew
+# one log to 5.2 GB and filled the disk (F1). Rotate by size so a
+# runaway daemon can never do that again; the panel also enforces a
+# size cap from its sync queue (see openvpn_logs.go).
+cat << 'EOF_LOGROTATE' > /etc/logrotate.d/x-ui-openvpn
+/var/log/openvpn/openvpn.log /var/log/openvpn/openvpn-*.log {
+    size 50M
+    rotate 3
+    compress
+    delaycompress
+    copytruncate
+    missingok
+    notifempty
+}
+EOF_LOGROTATE
 
 # 6. Enable routing & systemd service
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true

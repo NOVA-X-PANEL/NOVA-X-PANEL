@@ -325,7 +325,15 @@ func (a *L2TPController) clientMobileConfig(c *gin.Context) {
 
 // --- IPsec inbounds (IKEv2 multi + the single L2TP inbound) ---------------
 
-// listInbounds returns the registry rows for both IPsec kinds.
+// listInbounds returns the registry rows for both IPsec kinds, with
+// the EFFECTIVE subnet projected onto each row: the stored Subnet is
+// usually empty for IPsec rows (the pool lives in the l2tp_subnet
+// module setting), so the raw value rendered as "-" on the module page
+// while the status API reported the real pool (F4). The edit form
+// reads this same endpoint, so a save after opening the editor pins
+// the effective value onto the row — semantically identical at save
+// time (row-wins resolves to the same pool), and the row's explicit
+// value then wins over later module-setting changes by design.
 func (a *L2TPController) listInbounds(c *gin.Context) {
 	svc := service.NewVpnInboundService()
 	var out []model.VpnInbound
@@ -334,6 +342,9 @@ func (a *L2TPController) listInbounds(c *gin.Context) {
 		if err != nil {
 			jsonObj(c, nil, err)
 			return
+		}
+		for i := range rows {
+			rows[i].Subnet = service.EffectiveVpnInboundSubnet(&rows[i])
 		}
 		out = append(out, rows...)
 	}

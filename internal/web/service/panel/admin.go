@@ -151,6 +151,38 @@ func adminUsageByOwner(db *gorm.DB) (map[int]int64, map[int]int64, error) {
 		}
 	}
 
+	// Aggregate the IPsec (L2TP/IKEv2 share one L2TPUser row per
+	// identity) and OpenConnect module counters by owner_admin_id.
+	// Without these the 5 s SyncAdminUsedBytes sweep under-counted an
+	// admin whose clients use L2TP or OpenConnect, so a client could
+	// exceed its admin's data limit through those protocols while the
+	// admin view still showed headroom (F2). The module counters are
+	// disjoint from client_traffics (Xray-only), so summing all four
+	// tables mirrors the folded per-client totals the Clients list
+	// shows.
+	for _, modModel := range []any{
+		&model.L2TPUser{},
+		&model.OpenConnectUser{},
+	} {
+		if !db.Migrator().HasTable(modModel) {
+			continue
+		}
+		var modUsage []adminUsageRow
+		if err := db.Model(modModel).
+			Select("owner_admin_id AS admin_id, COALESCE(SUM(COALESCE(up, 0) + COALESCE(down, 0)), 0) AS used_bytes, COUNT(*) AS count").
+			Where("owner_admin_id > 0").
+			Group("owner_admin_id").
+			Scan(&modUsage).Error; err == nil {
+			for _, row := range modUsage {
+				if row.AdminID <= 0 {
+					continue
+				}
+				used[row.AdminID] += row.UsedBytes
+				counts[row.AdminID] += row.Count
+			}
+		}
+	}
+
 	return used, counts, nil
 }
 

@@ -737,6 +737,25 @@ func (a *ClientController) update(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
+	// The Clients-page toggle (useClients.ts setEnable) sends full
+	// client fields but NO vpnInboundIds, so without this the enable
+	// flip never reached the VPN module rows: a "disabled" client kept
+	// its IKEv2 SA and L2TP PPP alive and could dial fresh (the matrix
+	// FAIL). BulkSetEnable already flips the module identity (D3); do
+	// the same here whenever the flag actually changed. The Xray-side
+	// update stands even if the module flip fails — the failure is
+	// logged, like the bulk path.
+	if req.Client.Enable != existing.Enable && a.unifiedService != nil {
+		emailKey := email
+		if strings.TrimSpace(req.Client.Email) != "" {
+			emailKey = req.Client.Email
+		}
+		if changed, setErr := a.unifiedService.SetModuleIdentityEnable(emailKey, req.Client.Enable); setErr != nil {
+			logger.Warningf("client update: module identity enable flip failed for %s: %v", emailKey, setErr)
+		} else if changed > 0 {
+			logger.Infof("client update: flipped %d module rows for %s to enable=%v", changed, emailKey, req.Client.Enable)
+		}
+	}
 	if req.VpnInboundIds != nil {
 		emailKey := email
 		if strings.TrimSpace(req.Client.Email) != "" {

@@ -50,8 +50,8 @@ func TestOpenVPNPartialSnapshotNeverPrunesOrDoubleCounts(t *testing.T) {
 	seedOvpnAccountingUser(t, "alice")
 	seedOvpnAccountingUser(t, "bob")
 
-	alice := OpenVPNLiveSession{CommonName: "alice", RealAddress: "1.2.3.4:5000", BytesReceived: 1000, BytesSent: 2000, ConnectedSince: "2026-12-03 10:00:00"}
-	bob := OpenVPNLiveSession{CommonName: "bob", RealAddress: "5.6.7.8:6000", BytesReceived: 500, BytesSent: 600, ConnectedSince: "2026-12-03 10:00:00"}
+	alice := OpenVPNLiveSession{CommonName: "alice", RealAddress: "1.2.3.4:5000", VirtualAddress: "10.8.0.10", BytesReceived: 1000, BytesSent: 2000, ConnectedSince: "2026-12-03 10:00:00"}
+	bob := OpenVPNLiveSession{CommonName: "bob", RealAddress: "5.6.7.8:6000", VirtualAddress: "10.8.0.11", BytesReceived: 500, BytesSent: 600, ConnectedSince: "2026-12-03 10:00:00"}
 
 	// Complete poll: both inbounds report. Rows are created and the
 	// full counters credited (first sighting).

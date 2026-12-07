@@ -44,6 +44,16 @@ func (s *ClientService) ResetTrafficByEmail(inboundSvc *InboundService, email st
 		needRestart = nr
 	}
 
+	// The Xray reset above zeroes only the client_traffics row, but the
+	// displayed total is the fold of Xray + module counters: a VPN-heavy
+	// identity's module rows kept their bytes and the reset visibly did
+	// nothing. Zero them too, resolved by the record's (subId, email)
+	// pair like the fold. Best-effort — the Xray half already committed,
+	// so a module failure is logged, not returned.
+	if _, mErr := s.resetModuleTrafficForRecord(rec.SubID, email); mErr != nil {
+		logger.Warning("Failed to reset module traffic during traffic reset:", mErr)
+	}
+
 	// Enable only once the counters are zero: a still-depleted client enabled
 	// first is switched off again by the next traffic tick.
 	if !rec.Enable {
@@ -108,6 +118,19 @@ func (s *ClientService) BulkResetTraffic(inboundSvc *InboundService, emails []st
 	}
 	inboundSvc.resetMtprotoClientQuotas(cleanEmails)
 	inboundSvc.deliverNodeResetsNow(resetNodes)
+	// Like ResetTrafficByEmail: the bulk Xray zeroing above leaves the
+	// module rows untouched, so a VPN-heavy identity's displayed total
+	// would not move. Zero each record's module rows too (best-effort,
+	// like the single reset — the Xray half already committed).
+	for _, e := range cleanEmails {
+		rec := recordsByEmail[e]
+		if rec == nil {
+			continue
+		}
+		if _, mErr := s.resetModuleTrafficForRecord(rec.SubID, e); mErr != nil {
+			logger.Warning("Failed to reset module traffic during bulk traffic reset:", mErr)
+		}
+	}
 	// After the zeroing, as in ResetTrafficByEmail: enabling a still-depleted
 	// client first lets the next traffic tick switch it off again.
 	for _, e := range cleanEmails {
@@ -209,6 +232,29 @@ func (s *ClientService) resetAllClientTrafficsLocked(id int) ([]string, []int, e
 	}); err != nil {
 		return nil, nil, err
 	}
+	// Same gap as the single/bulk resets, at inbound scope: the Xray rows
+	// above are zeroed, but a VPN-heavy identity's module rows would keep
+	// their bytes and the displayed total would not move. The all-inbounds
+	// case zeroes every module row (including module-only identities with
+	// no Xray row); a single inbound resets its own clients' rows.
+	if id == -1 {
+		if mErr := NewUnifiedClientService().ResetAllModuleIdentityTraffic(); mErr != nil {
+			logger.Warning("Failed to reset module traffic during reset-all:", mErr)
+		}
+	} else if len(reset) > 0 {
+		recordsByEmail, rErr := clientRecordsByEmail(nil, reset)
+		if rErr == nil {
+			for _, email := range reset {
+				subId := ""
+				if rec := recordsByEmail[email]; rec != nil {
+					subId = rec.SubID
+				}
+				if _, mErr := s.resetModuleTrafficForRecord(subId, email); mErr != nil {
+					logger.Warning("Failed to reset module traffic during reset-all:", mErr)
+				}
+			}
+		}
+	}
 	return reset, resetNodes, nil
 }
 
@@ -237,6 +283,12 @@ func (s *ClientService) ResetAllTraffics() (bool, error) {
 	})
 	if err != nil {
 		return false, err
+	}
+	// Same gap as the single/bulk resets, at global scope: the Xray rows
+	// above are zeroed, but a VPN-heavy identity's module rows would keep
+	// their bytes and the displayed total would not move.
+	if mErr := NewUnifiedClientService().ResetAllModuleIdentityTraffic(); mErr != nil {
+		logger.Warning("Failed to reset module traffic during reset-all:", mErr)
 	}
 	inbounds := &InboundService{}
 	inbounds.resetAllMtprotoQuotas()

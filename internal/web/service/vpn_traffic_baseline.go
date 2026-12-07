@@ -87,6 +87,24 @@ func deleteVpnBaseline(db *gorm.DB, inboundId int, userKind, userName string) er
 		Delete(&model.VpnInboundTrafficBaseline{}).Error
 }
 
+// deleteVpnBaselinesForUser drops every per-inbound traffic baseline of
+// one module user (all inbounds of their kind). Called when the user's
+// counters are reset to zero: the next stats pass re-creates the missing
+// baselines at the current (zero) counters, so no inbound row keeps
+// showing the pre-reset history. Best-effort by design, like the other
+// baseline maintenance hooks — a missed drop is repaired by the
+// resolver's self-heal on the next pass.
+func deleteVpnBaselinesForUser(userKind, userName string) {
+	db := database.GetDB()
+	if db == nil || userKind == "" || userName == "" {
+		return
+	}
+	if err := db.Where("user_kind = ? AND user_name = ?", userKind, userName).
+		Delete(&model.VpnInboundTrafficBaseline{}).Error; err != nil {
+		logger.Warningf("vpn baselines: drop for %s/%s: %v", userKind, userName, err)
+	}
+}
+
 // deleteVpnBaselinesForInbound discards every baseline of an inbound
 // (it is being deleted; the rows would be orphans).
 func deleteVpnBaselinesForInbound(inboundId int) {

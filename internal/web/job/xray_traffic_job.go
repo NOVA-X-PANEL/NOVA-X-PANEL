@@ -177,6 +177,10 @@ func (j *XrayTrafficJob) Run() {
 	if statsErr != nil {
 		logger.Warning("get client traffics for websocket failed:", statsErr)
 	}
+	// Fold VPN module usage onto the broadcast rows, like the REST clients
+	// list does: Xray-only zeros would overwrite the folded totals in the
+	// Clients page's live merge (see FoldModuleUsageIntoClientTraffics).
+	service.NewUnifiedClientService().FoldModuleUsageIntoClientTraffics(stats)
 
 	var lastOnlineMap map[string]int64
 	if snapshot {

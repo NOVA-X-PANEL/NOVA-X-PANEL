@@ -63,6 +63,13 @@ type ClientService struct {
 	// resolves to the unified client service; tests substitute it
 	// because the real module delete paths drive daemon state.
 	deleteVpnAttachments func(subId, email string) error
+	// resetModuleIdentityTraffic zeroes a record-backed identity's VPN
+	// module counters (see
+	// UnifiedClientService.ResetModuleIdentityTrafficForRecord). Nil
+	// resolves to the unified client service; the reset touches only
+	// database counters, so unlike the delete path it needs no daemon
+	// work — the field exists so tests can substitute it.
+	resetModuleIdentityTraffic func(subId, email string) (bool, error)
 }
 
 // cascadeDeleteVpnAttachments runs the VPN-module cascade for one
@@ -73,6 +80,16 @@ func (s *ClientService) cascadeDeleteVpnAttachments(subId, email string) error {
 		return s.deleteVpnAttachments(subId, email)
 	}
 	return NewUnifiedClientService().DeleteClientVpnAttachments(subId, email)
+}
+
+// resetModuleTrafficForRecord zeroes a record-backed identity's VPN
+// module counters through the (possibly substituted) reset entry
+// point.
+func (s *ClientService) resetModuleTrafficForRecord(subId, email string) (bool, error) {
+	if s.resetModuleIdentityTraffic != nil {
+		return s.resetModuleIdentityTraffic(subId, email)
+	}
+	return NewUnifiedClientService().ResetModuleIdentityTrafficForRecord(subId, email)
 }
 
 // ErrClientNotInInbound is returned (wrapped) when a client cannot be located

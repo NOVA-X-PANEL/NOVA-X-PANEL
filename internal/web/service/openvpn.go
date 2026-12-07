@@ -136,6 +136,7 @@ func setClientBlockedForUser(user *model.OpenVPNUser, blocked bool) error {
 type OpenVPNLiveSession struct {
 	CommonName     string
 	RealAddress    string
+	VirtualAddress string
 	BytesReceived  int64
 	BytesSent      int64
 	ConnectedSince string
@@ -381,6 +382,7 @@ func (s *OpenVPNService) queryManagementSessionsAt(mgmtAddr string) ([]OpenVPNLi
 				sessions = append(sessions, OpenVPNLiveSession{
 					CommonName:     cn,
 					RealAddress:    realAddr,
+					VirtualAddress: virtAddr,
 					BytesReceived:  rx,
 					BytesSent:      tx,
 					ConnectedSince: since,
@@ -442,6 +444,18 @@ func (s *OpenVPNService) applyLiveSessionDeltas(liveSessions []OpenVPNLiveSessio
 	for _, sess := range liveSessions {
 		cn := strings.TrimSpace(sess.CommonName)
 		if cn == "" || cn == "UNDEF" {
+			continue
+		}
+		// A row with no tunnel address has not finished authenticating:
+		// a cert-bearing pre-auth client already carries its cert CN in
+		// the management row, so the CN check above cannot tell it
+		// apart from a live session — but the Virtual Address column is
+		// still empty and the bytes are handshake bytes only. Crediting
+		// them charged ~3 KB per failed AUTH_FAILED dial to the victim's
+		// totals (and let anyone exhaust a victim's quota by dialing
+		// with their username and a wrong password). Only a session
+		// holding a tunnel address really authenticated.
+		if strings.TrimSpace(sess.VirtualAddress) == "" {
 			continue
 		}
 		realAddr := strings.TrimSpace(sess.RealAddress)
@@ -567,7 +581,9 @@ func (s *OpenVPNService) SyncAllCCD() error {
 	liveSessions := s.aggregateSessions()
 	onlineMap := make(map[string]bool)
 	for _, sess := range liveSessions {
-		if sess.CommonName != "" && sess.CommonName != "UNDEF" {
+		// Same pre-auth rule as the accounting fold: a row with no
+		// tunnel address is a handshake in progress, not a live client.
+		if sess.CommonName != "" && sess.CommonName != "UNDEF" && sess.VirtualAddress != "" {
 			onlineMap[strings.ToLower(sess.CommonName)] = true
 		}
 	}

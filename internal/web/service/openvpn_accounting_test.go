@@ -69,6 +69,7 @@ func TestOpenVPNTrafficDeltaSync(t *testing.T) {
 		{
 			CommonName:     "ramin",
 			RealAddress:    "1.2.3.4:5000",
+			VirtualAddress: "10.8.0.2",
 			BytesReceived:  2 * 1024 * 1024,
 			BytesSent:      8 * 1024 * 1024,
 			ConnectedSince: "2026-11-02 10:00:00",
@@ -89,6 +90,7 @@ func TestOpenVPNTrafficDeltaSync(t *testing.T) {
 		{
 			CommonName:     "ramin",
 			RealAddress:    "1.2.3.4:5000",
+			VirtualAddress: "10.8.0.2",
 			BytesReceived:  2500000,
 			BytesSent:      10500000,
 			ConnectedSince: "2026-11-02 10:00:00",
@@ -324,5 +326,90 @@ func TestOpenVPNMgmtPreAuthRowsNotCredited(t *testing.T) {
 	_ = db.Where("name = ?", "victim").First(&u)
 	if u.Up != 100 || u.Down != 200 {
 		t.Fatalf("victim totals: up=%d down=%d, want 100/200 (handshake bytes must not be credited)", u.Up, u.Down)
+	}
+}
+
+// TestOpenVPNMgmtCertPreAuthRowsNotCredited pins 5(a) for the cert-bearing
+// case: a client authenticating with a certificate already carries its
+// cert CN in the management row while the TLS handshake is still in
+// progress, so the UNDEF/empty-CN check cannot tell it apart from a live
+// session — but the Virtual Address column is still empty and the bytes
+// are handshake bytes only. A failed AUTH_FAILED dial must not credit
+// them to the victim's totals, and must not create a session row.
+func TestOpenVPNMgmtCertPreAuthRowsNotCredited(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+
+	if err := db.Create(&model.OpenVPNUser{Name: "victim", Enable: true}).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	mgmtAddressOverride = ln.Addr().String()
+	defer func() { mgmtAddressOverride = "" }()
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte(">INFO:OpenVPN Management Interface\r\n"))
+		buf := make([]byte, 1024)
+		n, _ := conn.Read(buf)
+		if strings.Contains(string(buf[:n]), "status 2") {
+			statusResp := "TITLE,OpenVPN Mock\r\n" +
+				"HEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address,Virtual IPv6 Address,Bytes Received,Bytes Sent,Connected Since,Connected Since (time_t),Username,Client ID,Peer ID,Data Channel Cipher\r\n" +
+				// Cert-bearing pre-auth: CN is the cert CN, NO virtual address.
+				"CLIENT_LIST,victim,3.3.3.3:3003,,,2941,3272,2026-11-03 09:50:00,1793698200,,3,0,AES-256-GCM\r\n" +
+				// The same user, authenticated: address assigned.
+				"CLIENT_LIST,victim,4.4.4.4:4004,10.8.0.5,,100,200,2026-11-03 09:50:00,1793698200,,4,0,AES-256-GCM\r\n" +
+				"END\r\n"
+			_, _ = conn.Write([]byte(statusResp))
+		}
+	}()
+
+	svc := &OpenVPNService{}
+	sessions, err := svc.QueryManagementSessionsFor(getMgmtAddress())
+	if err != nil {
+		t.Fatalf("QueryManagementSessionsFor: %v", err)
+	}
+	select {
+	case <-serverDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timeout waiting for mock management server")
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("sessions = %+v, want 2 rows", sessions)
+	}
+	byAddr := map[string]OpenVPNLiveSession{}
+	for _, s := range sessions {
+		byAddr[s.RealAddress] = s
+	}
+	if pre := byAddr["3.3.3.3:3003"]; pre.VirtualAddress != "" {
+		t.Fatalf("pre-auth row: VirtualAddress = %q, want empty", pre.VirtualAddress)
+	}
+	if authed := byAddr["4.4.4.4:4004"]; authed.VirtualAddress != "10.8.0.5" {
+		t.Fatalf("authed row: VirtualAddress = %q, want 10.8.0.5", authed.VirtualAddress)
+	}
+
+	if err := svc.ApplyLiveSessionDeltas(sessions); err != nil {
+		t.Fatalf("ApplyLiveSessionDeltas: %v", err)
+	}
+	var u model.OpenVPNUser
+	_ = db.Where("name = ?", "victim").First(&u)
+	if u.Up != 100 || u.Down != 200 {
+		t.Fatalf("victim totals: up=%d down=%d, want 100/200 (cert pre-auth handshake bytes must not be credited)", u.Up, u.Down)
+	}
+	var sessCount int64
+	_ = db.Model(&model.OpenVPNSession{}).Where("name = ?", "victim").Count(&sessCount)
+	if sessCount != 1 {
+		t.Fatalf("session rows for victim = %d, want 1 (the pre-auth row must not create one)", sessCount)
 	}
 }

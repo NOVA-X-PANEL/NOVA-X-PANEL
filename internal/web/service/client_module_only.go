@@ -9,6 +9,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -278,8 +279,9 @@ func (id moduleIdentity) matchesRecord(subId, email string) bool {
 // re-creation of the same name. The matching is the delete
 // resolver's (moduleRowsForDelete): the identity keys (sub_id /
 // name / email), every row per kind, every OpenVPN scope.
-func resolveModuleIdentityAllScopes(key string) []moduleUserRow {
-	ovpnRows, ocRows, l2tpRows := moduleRowsForDelete(key, key)
+// moduleUserRowsFromDelete converts the three per-kind row slices of
+// moduleRowsForDelete into the flat management-resolver shape.
+func moduleUserRowsFromDelete(ovpnRows []model.OpenVPNUser, ocRows []model.OpenConnectUser, l2tpRows []model.L2TPUser) []moduleUserRow {
 	out := []moduleUserRow{}
 	for i := range ovpnRows {
 		u := &ovpnRows[i]
@@ -309,6 +311,11 @@ func resolveModuleIdentityAllScopes(key string) []moduleUserRow {
 		})
 	}
 	return out
+}
+
+func resolveModuleIdentityAllScopes(key string) []moduleUserRow {
+	ovpnRows, ocRows, l2tpRows := moduleRowsForDelete(key, key)
+	return moduleUserRowsFromDelete(ovpnRows, ocRows, l2tpRows)
 }
 
 // ModuleIdentityInScope reports whether the identity addressed by
@@ -498,17 +505,20 @@ func (s *UnifiedClientService) DeleteModuleIdentity(key string) (bool, error) {
 	return true, nil
 }
 
-// ResetModuleIdentityTraffic zeroes the usage counters on every
-// module row of an identity (the clients-page reset-traffic action
-// for a module-only row). It reports whether any row existed.
-// Resolution is the all-scopes management resolver, like the other
-// management flows.
-func (s *UnifiedClientService) ResetModuleIdentityTraffic(key string) (bool, error) {
-	rows := resolveModuleIdentityAllScopes(key)
+// resetModuleRows zeroes the usage counters on the given module rows and
+// drops their per-inbound traffic baselines, so the unified Inbounds page
+// does not keep showing the pre-reset history on the next stats pass (the
+// baseline resolver self-heals a baseline above the current counters, but
+// dropping the stale rows keeps the stored state in step with the reset
+// instead of relying on that repair).
+func resetModuleRows(rows []moduleUserRow) error {
 	if len(rows) == 0 {
-		return false, nil
+		return nil
 	}
 	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
 	var errs []error
 	for _, u := range rows {
 		var err error
@@ -525,9 +535,80 @@ func (s *UnifiedClientService) ResetModuleIdentityTraffic(key string) (bool, err
 		}
 		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		deleteVpnBaselinesForUser(moduleBaselineUserKind(u.Kind), u.Name)
+	}
+	return errors.Join(errs...)
+}
+
+// moduleBaselineUserKind maps a module row kind to the user-kind
+// discriminator its traffic baselines are stored under (the IPsec kinds
+// share one user table, hence one discriminator).
+func moduleBaselineUserKind(kind string) string {
+	switch kind {
+	case "openvpn":
+		return vpnBaselineUserOpenVPN
+	case "openconnect":
+		return vpnBaselineUserOpenConnect
+	default:
+		return vpnBaselineUserIPsec
+	}
+}
+
+// ResetModuleIdentityTraffic zeroes the usage counters on every
+// module row of an identity (the clients-page reset-traffic action
+// for a module-only row). It reports whether any row existed.
+// Resolution is the all-scopes management resolver, like the other
+// management flows.
+func (s *UnifiedClientService) ResetModuleIdentityTraffic(key string) (bool, error) {
+	rows := resolveModuleIdentityAllScopes(key)
+	if len(rows) == 0 {
+		return false, nil
+	}
+	return true, resetModuleRows(rows)
+}
+
+// ResetModuleIdentityTrafficForRecord zeroes the usage counters on every
+// module row of a record-backed identity, resolved with the record's
+// (subId, email) pair — the same matcher the Clients-page fold uses —
+// so rows whose name is the derived module name (not the email) are
+// reached too. It reports whether any row existed.
+func (s *UnifiedClientService) ResetModuleIdentityTrafficForRecord(subId, email string) (bool, error) {
+	if subId == "" {
+		subId = email
+	}
+	if subId == "" {
+		return false, nil
+	}
+	ovpnRows, ocRows, l2tpRows := moduleRowsForDelete(subId, email)
+	rows := moduleUserRowsFromDelete(ovpnRows, ocRows, l2tpRows)
+	if len(rows) == 0 {
+		return false, nil
+	}
+	return true, resetModuleRows(rows)
+}
+
+// ResetAllModuleIdentityTraffic zeroes the usage counters on every VPN
+// module row (the counterpart of the global reset-all-traffics action,
+// which zeroes every Xray row) and drops every per-inbound traffic
+// baseline, so no inbound row keeps showing pre-reset history.
+func (s *UnifiedClientService) ResetAllModuleIdentityTraffic() error {
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	var errs []error
+	for _, m := range []any{&model.OpenVPNUser{}, &model.OpenConnectUser{}, &model.L2TPUser{}} {
+		if err := db.Model(m).Where("1 = 1").
+			Updates(map[string]any{"up": 0, "down": 0}).Error; err != nil {
+			errs = append(errs, err)
 		}
 	}
-	return true, errors.Join(errs...)
+	if err := db.Where("1 = 1").Delete(&model.VpnInboundTrafficBaseline{}).Error; err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // UpdateModuleOnlyClient applies an edit-form submission to a
@@ -716,6 +797,71 @@ func foldModuleIdentityIntoRow(row *ClientSlim, users []moduleUserRow) {
 	}
 	row.Traffic.Up += up
 	row.Traffic.Down += down
+}
+
+// FoldModuleUsageIntoClientTraffics adds each identity's VPN module usage
+// onto the Xray client_traffics rows the websocket client-stats broadcast
+// ships, with the same folding the REST clients list applies (see
+// listPagedMerged / foldModuleIdentityIntoRow). Without it the broadcast
+// carries Xray-only zeros for a VPN-heavy identity, and the Clients
+// page's live merge (useClients.applyClientStatsEvent) overwrites the
+// folded REST totals with those zeros — the usage visibly drops to 0 on
+// every 5s broadcast and comes back on the next REST refetch, while the
+// database counters never move. Each folded identity lands on at most
+// one broadcast row (the consumed guard), mirroring the list; rows with
+// no matching identity are left untouched. Best-effort: a load failure
+// leaves the rows Xray-only rather than failing the broadcast.
+func (s *UnifiedClientService) FoldModuleUsageIntoClientTraffics(traffics []*xray.ClientTraffic) {
+	if len(traffics) == 0 {
+		return
+	}
+	db := database.GetDB()
+	if db == nil {
+		return
+	}
+	rows, err := loadModuleUserRows(db)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	identities := foldModuleIdentities(rows)
+	emails := make([]string, 0, len(traffics))
+	for _, ct := range traffics {
+		if ct != nil && ct.Email != "" {
+			emails = append(emails, ct.Email)
+		}
+	}
+	if len(emails) == 0 {
+		return
+	}
+	subByEmail := make(map[string]string, len(emails))
+	var records []model.ClientRecord
+	if err := db.Select("email", "sub_id").Where("email IN ?", emails).Find(&records).Error; err != nil {
+		logger.Warningf("client stats fold: load records: %v", err)
+		return
+	}
+	for _, rec := range records {
+		subByEmail[rec.Email] = rec.SubID
+	}
+	consumed := make([]bool, len(identities))
+	for _, ct := range traffics {
+		if ct == nil || ct.Email == "" {
+			continue
+		}
+		for j, id := range identities {
+			if consumed[j] || !id.matchesRecord(subByEmail[ct.Email], ct.Email) {
+				continue
+			}
+			consumed[j] = true
+			var up, down int64
+			for _, u := range id.Users {
+				up += u.Up
+				down += u.Down
+			}
+			ct.Up += up
+			ct.Down += down
+			break
+		}
+	}
 }
 
 // adjustSummaryForFoldedRecords re-judges the summary buckets of the

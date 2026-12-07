@@ -1139,10 +1139,46 @@ def main():
                 try:
                     rx = int(bytes_rx)
                     tx = int(bytes_tx)
+                    # D5: the live poll (ApplyLiveSessionDeltas)
+                    # already credits deltas as the session runs, so
+                    # credit only the remainder not yet counted —
+                    # crediting the full totals here counted every
+                    # byte twice. The session row is deleted just
+                    # below, so its last_rx/last_tx are the final
+                    # polled values. A lookup failure (or a missing
+                    # row, e.g. after a panel restart) falls back to
+                    # the full totals, the old behaviour.
+                    last_rx, last_tx = 0, 0
+                    try:
+                        if t_port:
+                            sess = db.query_one(
+                                "SELECT last_rx, last_tx FROM open_vpn_sessions WHERE real_port = %s;",
+                                "SELECT last_rx, last_tx FROM open_vpn_sessions WHERE real_port = ?;",
+                                (t_port,)
+                            )
+                        elif cn:
+                            sess = db.query_one(
+                                "SELECT last_rx, last_tx FROM open_vpn_sessions WHERE LOWER(name) = LOWER(%s);",
+                                "SELECT last_rx, last_tx FROM open_vpn_sessions WHERE LOWER(name) = LOWER(?);",
+                                (cn,)
+                            )
+                        else:
+                            sess = None
+                        if sess:
+                            last_rx = int(sess[0] or 0)
+                            last_tx = int(sess[1] or 0)
+                    except Exception as e:
+                        log_debug(f"Disconnect session lookup failed, crediting full totals: {e}")
+                    rem_rx = rx - last_rx
+                    if rem_rx < 0:
+                        rem_rx = 0
+                    rem_tx = tx - last_tx
+                    if rem_tx < 0:
+                        rem_tx = 0
                     db.execute(
                         "UPDATE open_vpn_users SET up = up + %s, down = down + %s, updated_at = %s WHERE LOWER(name) = LOWER(%s);",
                         "UPDATE open_vpn_users SET up = up + ?, down = down + ?, updated_at = ? WHERE LOWER(name) = LOWER(?);",
-                        (rx, tx, now_ms, cn)
+                        (rem_rx, rem_tx, now_ms, cn)
                     )
                 except Exception as e:
                     log_debug(f"Disconnect accounting error: {e}")

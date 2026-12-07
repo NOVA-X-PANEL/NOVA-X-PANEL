@@ -497,6 +497,15 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 	}
 
 	if len(inbounds) == 0 && len(externalLinks) == 0 {
+		// D2: a unified VPN-only client has no Xray inbounds and no
+		// external links, but its module identity still has traffic
+		// and an online state — return the module fold instead of
+		// zeros, so the raw subscription (and its Userinfo header)
+		// reports the real usage. buildSubPageData overwrites these
+		// with the same values, so there is no double fold.
+		if mTraffic, mEmails, ok := moduleOnlyTraffic(subId); ok {
+			return nil, mEmails, 0, mTraffic, nil
+		}
 		return nil, nil, 0, traffic, nil
 	}
 

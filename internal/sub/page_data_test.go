@@ -109,3 +109,57 @@ func TestBuildPageData_IsOnlineTrueForModuleOnlyL2TPRow(t *testing.T) {
 		t.Fatal("IsOnline must be false again once the L2TP session ends")
 	}
 }
+
+// D2: a unified VPN-only client ALWAYS has a ClientRecord, so the old
+// moduleOnlyTraffic bail (xrayClients > 0 → false) made /info report
+// isOnline:false and zero headline traffic for every real VPN-only
+// customer. With a record present the fold must still apply, the
+// record email must be in the returned emails (that is what the online
+// set keys on), and BuildPageData must read online while the L2TP
+// session lives.
+func TestModuleOnlyTraffic_UnifiedClientWithRecord(t *testing.T) {
+	initSubDB(t)
+	db := database.GetDB()
+	s := &SubService{}
+
+	rec := &model.ClientRecord{Email: "qaunified", SubID: "sub-qaunified", Enable: true}
+	if err := db.Create(rec).Error; err != nil {
+		t.Fatalf("seed ClientRecord: %v", err)
+	}
+	user := &model.L2TPUser{Name: "qaunified", Password: "pw", Enable: true, SubId: "sub-qaunified", Up: 100, Down: 200}
+	if err := db.Create(user).Error; err != nil {
+		t.Fatalf("seed L2TP user: %v", err)
+	}
+	sess := &model.L2TPSession{
+		Name: "qaunified", Interface: "ppp0", RemoteIp: "203.0.113.9",
+		ConnectedAt: time.Now().Unix(), UpdatedAt: time.Now().UnixMilli(),
+	}
+	if err := db.Create(sess).Error; err != nil {
+		t.Fatalf("seed L2TP session: %v", err)
+	}
+
+	traffic, emails, ok := moduleOnlyTraffic("sub-qaunified")
+	if !ok {
+		t.Fatal("moduleOnlyTraffic must be ok for a unified VPN-only client with a ClientRecord")
+	}
+	if traffic.Up != 100 || traffic.Down != 200 {
+		t.Fatalf("moduleOnlyTraffic traffic = %d/%d, want 100/200", traffic.Up, traffic.Down)
+	}
+	found := false
+	for _, e := range emails {
+		if e == "qaunified" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("moduleOnlyTraffic emails = %v, want the record email in the list", emails)
+	}
+
+	page := s.BuildPageData("sub-qaunified", "", traffic, 0, []string{}, emails, "", "", "", "/", "", "")
+	if !page.IsOnline {
+		t.Fatal("IsOnline must be true for a unified VPN-only client with a live L2TP session")
+	}
+	if page.UploadByte != 100 || page.DownloadByte != 200 {
+		t.Fatalf("headline traffic = %d/%d, want 100/200", page.UploadByte, page.DownloadByte)
+	}
+}

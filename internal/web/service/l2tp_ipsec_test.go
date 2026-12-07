@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -295,5 +296,114 @@ Security Associations (1 up, 0 connecting):
 	}
 	if s.BytesIn != 398493 || s.BytesOut != 1725065 {
 		t.Fatalf("counters wrong: %+v", s)
+	}
+}
+
+func TestExcludeIPv4(t *testing.T) {
+	// Edge cases: the excluded address at either end of the space.
+	for _, tc := range []struct {
+		ip    string
+		first string
+		last  string
+	}{
+		{"0.0.0.0", "0.0.0.1/32", "128.0.0.0/1"},
+		{"255.255.255.255", "0.0.0.0/1", "255.255.255.254/32"},
+	} {
+		got := excludeIPv4(netip.MustParseAddr(tc.ip))
+		if len(got) != 32 {
+			t.Fatalf("excludeIPv4(%s) = %d prefixes, want 32: %v", tc.ip, len(got), got)
+		}
+		if got[0] != tc.first || got[len(got)-1] != tc.last {
+			t.Fatalf("excludeIPv4(%s) = [%s ... %s], want [%s ... %s]", tc.ip, got[0], got[len(got)-1], tc.first, tc.last)
+		}
+	}
+	// The live entry host: every address except it is covered exactly
+	// once, and the entry host itself is in no prefix.
+	ip := netip.MustParseAddr("85.9.106.174")
+	got := excludeIPv4(ip)
+	if len(got) < 2 || len(got) > 32 {
+		t.Fatalf("excludeIPv4(85.9.106.174) = %d prefixes, want 2..32", len(got))
+	}
+	prefixes := make([]netip.Prefix, 0, len(got))
+	for _, s := range got {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || !p.IsValid() || !p.Addr().Is4() {
+			t.Fatalf("excludeIPv4 produced invalid prefix %q: %v", s, err)
+		}
+		if p.Contains(ip) {
+			t.Fatalf("exclusion still contains the entry host: %s", s)
+		}
+		prefixes = append(prefixes, p)
+	}
+	for i := 0; i < len(prefixes); i++ {
+		for j := i + 1; j < len(prefixes); j++ {
+			if prefixes[i].Overlaps(prefixes[j]) {
+				t.Fatalf("exclusion prefixes overlap: %s vs %s", prefixes[i], prefixes[j])
+			}
+		}
+	}
+	for _, addr := range []string{"0.0.0.0", "85.9.106.173", "85.9.106.175", "255.255.255.255"} {
+		a := netip.MustParseAddr(addr)
+		covered := 0
+		for _, p := range prefixes {
+			if p.Contains(a) {
+				covered++
+			}
+		}
+		if covered != 1 {
+			t.Fatalf("address %s covered %d times, want exactly 1", addr, covered)
+		}
+	}
+}
+
+// D4: the IKEv2 CHILD must not capture the entry host itself, or a
+// live L2TP session dies the moment the CHILD comes up.
+func TestRenderIPSecConfMultiEntryIPExclusion(t *testing.T) {
+	ikev2 := []model.VpnInbound{
+		{Id: 1, Kind: model.VpnInboundKindIKEv2, Name: "ikev2", IsDefault: true, Enable: true, RemoteHost: "203.0.113.7"},
+		{Id: 2, Kind: model.VpnInboundKindIKEv2, Name: "named", Enable: true, RemoteHost: "eu.example.com"},
+	}
+	l2tp := &model.VpnInbound{Id: 3, Kind: model.VpnInboundKindL2TP, Name: "l2tp", IsDefault: true, Enable: true}
+	out := RenderIPSecConfMulti(ikev2, l2tp, "203.0.113.7")
+
+	// The IP entry host is excluded from the tunnel selectors: no
+	// 0.0.0.0/0 leftsubnet anywhere near its conn, and no listed CIDR
+	// contains it.
+	lines := strings.Split(out, "\n")
+	subnets := []string{}
+	for _, ln := range lines {
+		if strings.HasPrefix(strings.TrimSpace(ln), "leftsubnet=") {
+			subnets = append(subnets, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), "leftsubnet=")))
+		}
+	}
+	if len(subnets) != 2 {
+		t.Fatalf("expected 2 leftsubnet lines, got %d:\n%s", len(subnets), out)
+	}
+	ip := netip.MustParseAddr("203.0.113.7")
+	found := false
+	for _, s := range subnets {
+		if s == "0.0.0.0/0" {
+			continue // the hostname inbound keeps the full tunnel
+		}
+		found = true
+		for _, cidr := range strings.Split(s, ",") {
+			p, err := netip.ParsePrefix(cidr)
+			if err != nil {
+				t.Fatalf("invalid CIDR %q in leftsubnet: %v", cidr, err)
+			}
+			if p.Contains(ip) {
+				t.Fatalf("leftsubnet still covers the entry host: %s", cidr)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no excluded leftsubnet rendered:\n%s", out)
+	}
+	// The L2TP conn pins the responder identity to the entry host.
+	if n := strings.Count(out, "leftid=203.0.113.7"); n != 2 {
+		t.Fatalf("expected leftid=203.0.113.7 twice (L2TP + default IKEv2), got %d:\n%s", n, out)
+	}
+	if !strings.Contains(out, "leftsubnet=0.0.0.0/0") {
+		t.Fatalf("hostname inbound must keep leftsubnet=0.0.0.0/0:\n%s", out)
 	}
 }

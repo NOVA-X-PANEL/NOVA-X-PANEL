@@ -403,8 +403,23 @@ func updateModuleRow(u moduleUserRow, password string, totalGB, expiryMs int64, 
 // remnant is a module-scope orphan, not answer "client not found".
 func (s *UnifiedClientService) SetModuleIdentityEnable(key string, enable bool) (int, error) {
 	rows := resolveModuleIdentityAllScopes(key)
+	// D3: a unified client's OpenVPN row can be linked to the identity
+	// only through the ClientRecord's sub_id (its name is a different
+	// username and matches none of the key's aliases). Resolve the
+	// record's sub_id too, so the flip reaches every row of the
+	// identity — otherwise disabling the client leaves its IKEv2 SA
+	// and L2TP PPP alive.
+	if db := database.GetDB(); db != nil {
+		var rec model.ClientRecord
+		if err := db.Where("email = ?", key).First(&rec).Error; err == nil && rec.SubID != "" {
+			rows = appendModuleRowsUnique(rows, resolveModuleIdentityAllScopes(rec.SubID))
+		}
+	}
 	if len(rows) == 0 {
-		return 0, errors.New("client not found")
+		// No module rows — normal for an Xray-only client. A no-op,
+		// not an error: BulkSetEnable flips the module identity for
+		// every record it flips.
+		return 0, nil
 	}
 	changed := 0
 	var errs []error
@@ -419,6 +434,24 @@ func (s *UnifiedClientService) SetModuleIdentityEnable(key string, enable bool) 
 		changed++
 	}
 	return changed, errors.Join(errs...)
+}
+
+// appendModuleRowsUnique appends src rows whose (kind, name) is not
+// already in dst.
+func appendModuleRowsUnique(dst, src []moduleUserRow) []moduleUserRow {
+	seen := make(map[string]struct{}, len(dst))
+	for _, u := range dst {
+		seen[u.Kind+"\x00"+u.Name] = struct{}{}
+	}
+	for _, u := range src {
+		k := u.Kind + "\x00" + u.Name
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		dst = append(dst, u)
+	}
+	return dst
 }
 
 // DeleteModuleIdentity removes every module row of an identity through

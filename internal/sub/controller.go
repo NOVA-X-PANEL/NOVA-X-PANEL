@@ -642,20 +642,19 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 
 // moduleOnlyTraffic reports whether subId belongs to a customer whose
 // only identity lives in the OpenConnect or L2TP/IPsec module — no
-// OpenVPN user (that branch is handled by the caller) and no Xray
-// client records — and if so builds the page traffic aggregate for
-// them, folding sibling module rows that share the primary row's
-// name/email. It returns ok=false for unknown ids and for combined
-// identities, so those keep their existing behaviour (404 / the
-// regular page) exactly.
+// OpenVPN user (that branch is handled by the caller) — and if so
+// builds the page traffic aggregate for them, folding sibling module
+// rows that share the primary row's name/email. It returns ok=false
+// for unknown ids and for combined identities, so those keep their
+// existing behaviour (404 / the regular page) exactly.
+//
+// A unified client ALWAYS has a ClientRecord, so the gate must not
+// bail on the record's mere existence (D2): the record is what makes
+// the identity unified, and its email is what the online set keys on,
+// so it is included in the returned emails.
 func moduleOnlyTraffic(subId string) (xray.ClientTraffic, []string, bool) {
 	identity := resolveModuleIdentity(subId, nil)
 	if identity.ovpn != nil || (identity.oc == nil && identity.l2tp == nil) {
-		return xray.ClientTraffic{}, nil, false
-	}
-	db := database.GetDB()
-	var xrayClients int64
-	if err := db.Model(&model.ClientRecord{}).Where("sub_id = ?", subId).Count(&xrayClients).Error; err != nil || xrayClients > 0 {
 		return xray.ClientTraffic{}, nil, false
 	}
 	primaryName, primaryEmail, enable := "", "", false
@@ -675,6 +674,15 @@ func moduleOnlyTraffic(subId string) (xray.ClientTraffic, []string, bool) {
 	if full.l2tp != nil && full.l2tp.Enable {
 		enable = true
 	}
+	// The online set keys the ClientRecord email (ModuleOnlineRowKeys
+	// returns the record email when the identity matches a record), so
+	// isOnline can only match when the record emails are in the list.
+	emails := []string{primaryName}
+	if db := database.GetDB(); db != nil {
+		var recEmails []string
+		_ = db.Model(&model.ClientRecord{}).Where("sub_id = ?", subId).Pluck("email", &recEmails).Error
+		emails = append(emails, recEmails...)
+	}
 	return xray.ClientTraffic{
 		Email:      primaryName,
 		Up:         up,
@@ -682,7 +690,7 @@ func moduleOnlyTraffic(subId string) (xray.ClientTraffic, []string, bool) {
 		Total:      totalBytes,
 		ExpiryTime: expiry,
 		Enable:     enable,
-	}, []string{primaryName}, true
+	}, dedupeEmails(emails), true
 }
 
 func dedupeEmails(emails []string) []string {

@@ -225,6 +225,26 @@ func (s *ClientService) List() ([]ClientWithAttachments, error) {
 		}
 	}
 
+	// D1: the paged list folds module usage into the row; the legacy
+	// list exposed Xray-only zeros for folded identities. Fold here
+	// too — same matching, one identity per record — so every list
+	// surface agrees with /info.
+	if moduleRows, mErr := loadModuleUserRows(db); mErr == nil && len(moduleRows) > 0 {
+		identities := foldModuleIdentities(moduleRows)
+		consumed := make([]bool, len(identities))
+		for i := range rows {
+			for j, id := range identities {
+				if consumed[j] || !id.matchesRecord(rows[i].SubID, rows[i].Email) {
+					continue
+				}
+				consumed[j] = true
+				slim := ClientSlim{Email: rows[i].Email, Traffic: trafficByEmail[rows[i].Email]}
+				foldModuleIdentityIntoRow(&slim, id.Users)
+				trafficByEmail[rows[i].Email] = slim.Traffic
+			}
+		}
+	}
+
 	out := make([]ClientWithAttachments, 0, len(rows))
 	for i := range rows {
 		out = append(out, ClientWithAttachments{

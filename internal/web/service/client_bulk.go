@@ -1701,6 +1701,18 @@ func (s *ClientService) BulkSetEnable(inboundSvc *InboundService, emails []strin
 		}
 	}
 
+	// D3: flipping the record alone does not reach the VPN module
+	// rows — a disabled client kept its IKEv2 SA and L2TP PPP alive
+	// and could dial fresh. Flip the module identity too (all kinds);
+	// the per-kind UpdateClient re-renders secrets and enqueues the
+	// module sync that tears the live sessions down. A failure here
+	// does not undo the record flip (already committed); it is logged.
+	for _, email := range successEmails {
+		if _, err := NewUnifiedClientService().SetModuleIdentityEnable(email, enable); err != nil {
+			logger.Warningf("[BulkSetEnable] module identity enable flip failed for %s: %v", email, err)
+		}
+	}
+
 	result.Changed = len(successEmails)
 	for email, reason := range skippedReasons {
 		result.Skipped = append(result.Skipped, BulkSetEnableReport{Email: email, Reason: reason})

@@ -273,6 +273,59 @@ func moduleRowsForIdentity(subId, email string) (ovpn *model.OpenVPNUser, oc *mo
 	return ovpn, oc, l2tp
 }
 
+// ModuleUsageForIdentity sums the usage counters of every VPN module
+// row belonging to an identity (all kinds; OpenVPN rows count only
+// when they are INBOUND-scope, like the Clients page), mirroring the
+// subscription fold. The record-addressed detail payload uses it so
+// its usedTraffic agrees with /info instead of showing Xray-only
+// zeros for a folded identity (D1).
+func (s *UnifiedClientService) ModuleUsageForIdentity(subId, email string) (up, down int64) {
+	db := database.GetDB()
+	if db == nil || subId == "" {
+		return 0, 0
+	}
+	name := ModuleClientName(email, subId)
+	keys := []string{subId, email, name}
+	match := func(m any) []int64 {
+		var rows []struct {
+			Up   int64
+			Down int64
+		}
+		_ = db.Model(m).Select("up, down").
+			Where("sub_id = ?", subId).
+			Or("name IN ?", keys).
+			Or("email IN ?", keys).
+			Find(&rows).Error
+		out := []int64{0, 0}
+		for _, r := range rows {
+			out[0] += r.Up
+			out[1] += r.Down
+		}
+		return out
+	}
+	// OpenVPN rows need the scope filter, so they are summed
+	// separately; OpenConnect and L2TP have no module scope.
+	var ovpn []model.OpenVPNUser
+	_ = db.Where("sub_id = ?", subId).
+		Or("name IN ?", keys).
+		Or("email IN ?", keys).
+		Find(&ovpn).Error
+	for _, u := range ovpn {
+		if u.EffectiveScope() != model.VpnScopeInbound {
+			continue
+		}
+		up += u.Up
+		down += u.Down
+	}
+	oc := match(&model.OpenConnectUser{})
+	up += oc[0]
+	down += oc[1]
+	l2tp := match(&model.L2TPUser{})
+	up += l2tp[0]
+	down += l2tp[1]
+	return up, down
+}
+
 // GetClientVpnAttachments resolves a client's current VPN inbound
 // attachments for the edit form: every kind is present in the result,
 // with the row's entitlement resolved to concrete inbound ids (the

@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/bits"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -231,6 +234,13 @@ config setup
     dpdaction=clear
     auto=add
 `)
+		if h := strings.TrimSpace(serverHost); h != "" {
+			// Pin the responder identity to the public entry host,
+			// like the IKEv2 conns: strict clients dial that host
+			// and reject an ID naming the GRE/tunnel address the
+			// packets actually arrive on (10.10.1.1).
+			fmt.Fprintf(&b, "    leftid=%s\n", h)
+		}
 	}
 	for i := range ikev2Inbounds {
 		ib := &ikev2Inbounds[i]
@@ -246,7 +256,7 @@ conn %s
     leftcert=%s
     leftid=%s
     leftsendcert=always
-    leftsubnet=0.0.0.0/0
+    leftsubnet=%s
     right=%%any
     rightauth=eap-mschapv2
     rightsendcert=never
@@ -255,9 +265,75 @@ conn %s
     dpddelay=30
     dpdaction=clear
     auto=add
-`, ikev2ConnName(ib), ikev2CertPath(ib), leftID, dns, resolveIKEv2Pool(ib, l2tpPool))
+`, ikev2ConnName(ib), ikev2CertPath(ib), leftID, ikev2ChildSubnets(leftID), dns, resolveIKEv2Pool(ib, l2tpPool))
 	}
 	return b.String()
+}
+
+// ikev2ChildSubnets returns the CHILD traffic selectors for one IKEv2
+// inbound. The entry host itself is excluded from the tunnel: when a
+// client brings up a full-tunnel CHILD, its charon installs a default
+// route in table 220 with the assigned VIP as source, so the client's
+// own L2TP (and OpenVPN/OpenConnect) control traffic to the entry host
+// is sourced from the VIP and captured by the tunnel policy instead of
+// its own transport — the L2TP packets are then decrypted at the
+// server, forwarded on toward the entry host, and dropped, starving
+// the PPP to death (D4, reproduced live). Excluding the entry IP keeps
+// a direct route to it, so the other protocols keep their own
+// transport while everything else still goes through the tunnel.
+// The exclusion is an explicit minimal CIDR list, not address ranges:
+// charon installs one route per traffic selector, and a range installs
+// as its covering supernet, which would silently re-include the
+// excluded address. A hostname entry cannot be excluded, so it keeps
+// the historic 0.0.0.0/0.
+func ikev2ChildSubnets(host string) string {
+	ip, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil || !ip.Is4() {
+		return "0.0.0.0/0"
+	}
+	return strings.Join(excludeIPv4(ip), ",")
+}
+
+// excludeIPv4 returns the minimal CIDR list covering every IPv4
+// address except ip, in ascending order.
+func excludeIPv4(ip netip.Addr) []string {
+	v := binary.BigEndian.Uint32(ip.AsSlice())
+	out := []string{}
+	if v > 0 {
+		out = append(out, cidrCover(0, v-1)...)
+	}
+	if v < 0xFFFFFFFF {
+		out = append(out, cidrCover(v+1, 0xFFFFFFFF)...)
+	}
+	return out
+}
+
+// cidrCover decomposes the inclusive range [lo, hi] into the minimal
+// list of CIDR prefixes, in ascending order.
+func cidrCover(lo, hi uint32) []string {
+	var out []string
+	cur := uint64(lo) // uint64: the last block may advance past 2^32
+	end := uint64(hi)
+	for cur <= end {
+		lo32 := uint32(cur)
+		tz := bits.TrailingZeros32(lo32)
+		if lo32 == 0 {
+			tz = 32
+		}
+		prefixLen := 32 - tz
+		for {
+			if block := uint64(1) << (32 - prefixLen); cur+block-1 <= end {
+				break
+			}
+			prefixLen++
+		}
+		out = append(out, fmt.Sprintf("%d.%d.%d.%d/%d", byte(lo32>>24), byte(lo32>>16), byte(lo32>>8), byte(lo32), prefixLen))
+		if prefixLen == 0 {
+			break // /0 covers the whole range; advancing would wrap
+		}
+		cur += uint64(1) << (32 - prefixLen)
+	}
+	return out
 }
 
 // RenderIPSecSecretsMulti renders /etc/ipsec.secrets with an explicit

@@ -312,6 +312,11 @@ func (a *ClientController) buildClientPayload(host string, rec *model.ClientReco
 	if t, tErr := a.inboundService.GetClientTrafficByEmail(rec.Email); tErr == nil && t != nil {
 		usedTraffic = t.Up + t.Down
 	}
+	// D1: fold the module usage in, like the subscription /info fold —
+	// the Xray row alone is 0 for a folded identity.
+	if mu, md := a.unifiedService.ModuleUsageForIdentity(rec.SubID, rec.Email); mu != 0 || md != 0 {
+		usedTraffic += mu + md
+	}
 	tunnelAllowedIPs, err := a.clientService.TunnelAllowedIPsByInbound(&a.inboundService, rec.Email, inboundIds)
 	if err != nil {
 		return nil, err

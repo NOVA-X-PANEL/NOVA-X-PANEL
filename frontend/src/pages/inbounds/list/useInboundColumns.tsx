@@ -196,7 +196,7 @@ export function useInboundColumns({
             return (
               <div className="inbound-remark-cell">
                 <div className="inbound-remark">{record.remark || record.vpnName}</div>
-                {record.vpnName && record.remark && (
+                {record.vpnName && record.remark && record.remark !== record.vpnName && (
                   <div className="inbound-host-remarks">{record.vpnName}</div>
                 )}
                 {record.vpnIsDefault && (

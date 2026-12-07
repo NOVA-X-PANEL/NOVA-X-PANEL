@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -389,5 +390,81 @@ func TestEffectiveVpnInboundSubnet(t *testing.T) {
 	ikev2 := &model.VpnInbound{Kind: model.VpnInboundKindIKEv2}
 	if got := EffectiveVpnInboundSubnet(ikev2); got != "10.13.0.0/24" {
 		t.Fatalf("ikev2 subnet = %q, want 10.13.0.0/24 (resolved pool)", got)
+	}
+}
+
+// TestListUnifiedInboundsGlobalIdOrder pins main's ordering invariant for
+// the merged list: globally id ASC across families, a disabled
+// inbound-scope row included, module-scope OpenVPN rows excluded.
+func TestListUnifiedInboundsGlobalIdOrder(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+
+	// Drop the migration-seeded defaults so explicit ids are free.
+	if err := db.Where("1 = 1").Delete(&model.VpnInbound{}).Error; err != nil {
+		t.Fatalf("clear seeded vpn inbounds: %v", err)
+	}
+
+	// Xray rows with ids 1 and 3.
+	for _, id := range []int{1, 3} {
+		ib := &model.Inbound{
+			Id: id, UserId: 1, Remark: "xray",
+			Port: 8000 + id, Protocol: model.VLESS, Enable: true,
+			Settings: `{"clients":[]}`, Tag: fmt.Sprintf("in-%d", id),
+		}
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatalf("create xray inbound %d: %v", id, err)
+		}
+	}
+
+	// VPN rows: kind-grouped pre-sort order would be l2tp 28, openvpn
+	// 26 (default first), 2, 4, 27 — the global sort must undo that.
+	vpnRows := []model.VpnInbound{
+		{Id: 28, Kind: model.VpnInboundKindL2TP, Name: "l2tp-one", Port: 1701, Enable: true},
+		{Id: 26, Kind: model.VpnInboundKindOpenVPN, Name: "ovpn-default", Port: 1194, Proto: "udp", Enable: true, IsDefault: true, Scope: model.VpnScopeInbound},
+		{Id: 2, Kind: model.VpnInboundKindOpenVPN, Name: "clash-id", Port: 1197, Enable: true, Scope: model.VpnScopeInbound},
+		{Id: 4, Kind: model.VpnInboundKindOpenVPN, Name: "low-id", Port: 1196, Enable: true, Scope: model.VpnScopeInbound},
+		{Id: 27, Kind: model.VpnInboundKindOpenVPN, Name: "disabled-one", Port: 1195, Enable: false, Scope: model.VpnScopeInbound},
+		// Module-scope row: must NOT appear in the unified list.
+		{Id: 30, Kind: model.VpnInboundKindOpenVPN, Name: "module-row", Port: 1198, Enable: true, Scope: model.VpnScopeModule},
+	}
+	for i := range vpnRows {
+		if err := db.Create(&vpnRows[i]).Error; err != nil {
+			t.Fatalf("create vpn inbound %+v: %v", vpnRows[i], err)
+		}
+	}
+
+	svc := NewUnifiedInboundService()
+	all := map[string]bool{
+		model.VpnInboundKindOpenVPN:     true,
+		model.VpnInboundKindOpenConnect: true,
+		model.VpnInboundKindIKEv2:       true,
+		model.VpnInboundKindL2TP:        true,
+	}
+	entries, err := svc.ListUnifiedInbounds(InboundAccessScope{All: true}, all)
+	if err != nil {
+		t.Fatalf("ListUnifiedInbounds: %v", err)
+	}
+
+	want := []struct {
+		family string
+		kind   string
+		id     int
+	}{
+		{"xray", "xray", 1},
+		{"vpn", model.VpnInboundKindOpenVPN, 2},
+		{"xray", "xray", 3},
+		{"vpn", model.VpnInboundKindOpenVPN, 4},
+		{"vpn", model.VpnInboundKindOpenVPN, 26},
+		{"vpn", model.VpnInboundKindOpenVPN, 27},
+		{"vpn", model.VpnInboundKindL2TP, 28},
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("want %d entries, got %d (%v)", len(want), len(entries), entries)
+	}
+	for i, w := range want {
+		if entries[i].Family != w.family || entries[i].Kind != w.kind || entries[i].Id != w.id {
+			t.Fatalf("entry %d: want %+v, got %+v (full list %v)", i, w, entries[i], entries)
+		}
 	}
 }

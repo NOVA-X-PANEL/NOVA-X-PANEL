@@ -871,6 +871,41 @@ export default function InboundsPage() {
     [clientCount],
   );
 
+  const vpnClientTotal = useMemo(
+    () => (vpnInbounds || []).reduce((sum, row) => sum + (row.clientCount ?? 0), 0),
+    [vpnInbounds],
+  );
+
+  // Hero/stats/rail must count the same merged list the table renders:
+  // Xray rows from the live pipeline plus the VPN registry rows.
+  const mergedStatsInbounds = useMemo(
+    () => [
+      ...dbInbounds,
+      ...vpnInbounds.map((row) => ({
+        id: row.id,
+        enable: row.enable,
+        up: row.up ?? 0,
+        down: row.down ?? 0,
+        total: 0,
+      })),
+    ],
+    [dbInbounds, vpnInbounds],
+  );
+
+  const mergedRailInbounds = useMemo(
+    () => [
+      ...dbInbounds,
+      ...vpnInbounds.map((row) => ({
+        id: row.id,
+        protocol: row.kind,
+        port: row.remotePort || row.port,
+        remark: row.remark || row.name,
+        enable: row.enable,
+      })),
+    ],
+    [dbInbounds, vpnInbounds],
+  );
+
   const onRowAction = useCallback(
     async ({ key, dbInbound }: { key: RowAction; dbInbound: DBInbound }) => {
       if (
@@ -1019,12 +1054,12 @@ export default function InboundsPage() {
                 />
               ) : (
                 <div className="nc-page inbounds-cyber-page">
-                  <InboundsHero count={dbInbounds.length} />
+                  <InboundsHero count={dbInbounds.length + vpnInbounds.length} />
 
                   <InboundsStats
-                    dbInbounds={dbInbounds as never}
+                    dbInbounds={mergedStatsInbounds as never}
                     totals={totals}
-                    clients={totalClients}
+                    clients={totalClients + vpnClientTotal}
                     online={onlineClients.length}
                   />
 
@@ -1061,7 +1096,7 @@ export default function InboundsPage() {
                   </div>
 
                   <InboundsRail
-                    dbInbounds={dbInbounds as never}
+                    dbInbounds={mergedRailInbounds as never}
                     totals={totals}
                     online={onlineClients.length}
                   />

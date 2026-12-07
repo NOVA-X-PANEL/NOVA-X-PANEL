@@ -125,7 +125,7 @@ export default function InboundList({
       vpnInbounds.map((row) => ({
         id: row.id,
         enable: row.enable,
-        remark: row.remark || row.name,
+        remark: row.remark,
         subSortIndex: 1,
         port: row.port,
         protocol: row.kind,
@@ -150,7 +150,7 @@ export default function InboundList({
   );
 
   const visibleInbounds = useMemo(() => {
-    let list: DBInboundRecord[] = [...dbInbounds, ...vpnRecords];
+    let list: DBInboundRecord[] = [...dbInbounds, ...vpnRecords].sort((a, b) => a.id - b.id);
     if (nodeFilter === 0) list = list.filter((ib) => ib.nodeId == null);
     else if (nodeFilter !== 'all') list = list.filter((ib) => ib.nodeId === nodeFilter);
     const q = searchKey.trim().toLowerCase();
@@ -416,7 +416,7 @@ export default function InboundList({
                         />
                         <span className="card-id">#{record.id}</span>
                         <span className="tag-name">
-                          <span className="inbound-remark">{record.remark}</span>
+                          <span className="inbound-remark">{record.remark || record.vpnName}</span>
                         </span>
                         <Tag color="geekblue">{t(kindLabelKey(record.vpnKind))}</Tag>
                         <div className="card-actions">

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"sort"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -75,9 +77,11 @@ func NewUnifiedInboundService() *UnifiedInboundService {
 }
 
 // ListUnifiedInbounds returns the merged list: Xray inbounds visible to
-// the given access scope first (id order, as the page has always shown
-// them), then the VPN registry rows of every kind the caller may read
-// (kind order, defaults first — VpnInboundService's own ordering).
+// the given access scope plus the VPN registry rows of every kind the
+// caller may read, ordered globally by id — main's invariant for the
+// Inbounds page's single table. The per-kind kind/default/id ordering
+// inside ListInboundsScoped is untouched (per-kind pages and
+// entitlement rely on it).
 // vpnKindVisible gates each VPN kind; a nil map means "no VPN rows"
 // (e.g. a scoped admin without any module read grant).
 func (s *UnifiedInboundService) ListUnifiedInbounds(scope InboundAccessScope, vpnKindVisible map[string]bool) ([]UnifiedInboundEntry, error) {
@@ -150,6 +154,12 @@ func (s *UnifiedInboundService) ListUnifiedInbounds(scope InboundAccessScope, vp
 			out = append(out, entry)
 		}
 	}
+
+	// The merged list is the page's single table: restore main's
+	// invariant and order it globally by id. The per-kind
+	// kind/default/id ordering inside ListInboundsScoped is untouched
+	// (per-kind pages and entitlement rely on it).
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Id < out[j].Id })
 
 	return out, nil
 }

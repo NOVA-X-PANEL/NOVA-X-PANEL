@@ -371,6 +371,20 @@ func TestListPagedSorting(t *testing.T) {
 	}
 }
 
+func TestSortMergedClientsAcceptsDescend(t *testing.T) {
+	rows := []ClientSlim{
+		{Email: "alpha@x", CreatedAt: 1},
+		{Email: "charlie@x", CreatedAt: 3},
+		{Email: "bravo@x", CreatedAt: 2},
+	}
+
+	sortMergedClients(rows, ClientPageParams{Sort: "createdAt", Order: "descend"})
+
+	if got := pagedEmails(rows); !slices.Equal(got, []string{"charlie@x", "bravo@x", "alpha@x"}) {
+		t.Fatalf("emails = %v, want descending order", got)
+	}
+}
+
 func TestListPagedPagination(t *testing.T) {
 	svc, inboundSvc, settingSvc := setupPagingServices(t)
 	seedPagingClients(t)

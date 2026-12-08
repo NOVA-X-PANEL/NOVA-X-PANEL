@@ -118,6 +118,13 @@ func TestRenderOcservConfigForKnobs(t *testing.T) {
 	}
 }
 
+func TestRenderOcservConfigUsesCiscoDefaultPort(t *testing.T) {
+	conf := RenderOcservConfigFor(ocInboundRuntime(nil), &model.VpnInbound{Kind: "openconnect"}, OcInboundSettings{Dtls: true})
+	if !strings.Contains(conf, "tcp-port = 4500") || !strings.Contains(conf, "udp-port = 4500") {
+		t.Fatalf("OpenConnect default ports must be 4500:\n%s", conf)
+	}
+}
+
 func TestOcPerUserConfigSpeedLimit(t *testing.T) {
 	content := ocPerUserConfigContent(3, 512)
 	for _, want := range []string{

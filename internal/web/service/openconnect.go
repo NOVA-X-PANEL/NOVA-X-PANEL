@@ -57,7 +57,7 @@ const (
 	ocservDiscScript    = "/usr/local/x-ui/bin/ocserv-disconnect.sh"
 
 	defaultOCSubnet = "10.11.0.0/24"
-	defaultOCPort   = 443
+	defaultOCPort   = 4500
 )
 
 // Path overrides used by tests (same pattern as the OpenVPN module's

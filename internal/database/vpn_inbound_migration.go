@@ -360,7 +360,7 @@ func buildDefaultVpnInbound(kind string, settings map[string]string) *model.VpnI
 	case model.VpnInboundKindOpenConnect:
 		ib.Name = "default"
 		ib.Remark = "Default"
-		ib.Port = settingInt(settings, "openconnect_tcp_port", 443)
+		ib.Port = settingInt(settings, "openconnect_tcp_port", 4500)
 		ib.Subnet = strings.TrimSpace(settings["openconnect_subnet"])
 		if ib.Subnet == "" {
 			ib.Subnet = "10.11.0.0/24"

@@ -431,9 +431,9 @@ export default function VpnModulePage({ config }: { config: VpnModuleConfig }) {
     if (config.settingsKind === 'openconnect') {
       settingsForm.setFieldsValue({
         remote_host: status.remote_host || '',
-        tcp_port: status.port || 443,
-        udp_port: status.udp_port || status.port || 443,
-        remote_port: status.remote_port || status.port || 443,
+		tcp_port: status.port || 4500,
+		udp_port: status.udp_port || status.port || 4500,
+		remote_port: status.remote_port || status.port || 4500,
         subnet: status.subnet || '',
         camouflage_secret: '',
       });

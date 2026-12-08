@@ -1314,7 +1314,10 @@ func (s *ClientService) listPagedMerged(q clientQuery, params ClientPageParams, 
 // mirroring the SQL ordering closely enough for a mixed list (the
 // never-expires sentinel sorts last ascending, first descending).
 func sortMergedClients(rows []ClientSlim, params ClientPageParams) {
-	desc := strings.EqualFold(params.Order, "desc")
+	// The frontend sends Ant Design's "descend" value, while some API
+	// callers use the shorter "desc" spelling. Accept both so merged
+	// Xray+VPN rows follow the requested direction as the SQL path does.
+	desc := strings.EqualFold(params.Order, "desc") || strings.EqualFold(params.Order, "descend")
 	used := func(r ClientSlim) int64 {
 		if r.Traffic == nil {
 			return 0

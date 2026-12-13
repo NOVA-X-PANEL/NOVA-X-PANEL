@@ -867,12 +867,7 @@ func (s *OpenConnectService) GetStatusForInbound(ref string, scopes ...OpenConne
 		agg.TrafficUsedStr = FormatBytes(agg.TotalUsed)
 		var adminUser model.User
 		if err := db.Where("id = ?", id).First(&adminUser).Error; err == nil {
-			agg.DataLimit = adminUser.DataLimit
-			agg.DataLimitStr = FormatBytes(adminUser.DataLimit)
-			if adminUser.DataLimit > 0 {
-				agg.IsLimited = true
-				agg.UsagePercent = float64(agg.TotalUsed) / float64(adminUser.DataLimit) * 100
-			}
+			applyAdminQuotaStats(agg, &adminUser)
 		}
 		status.AdminStats = append(status.AdminStats, *agg)
 	}

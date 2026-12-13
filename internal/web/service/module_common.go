@@ -247,6 +247,24 @@ netfilter-persistent save >/dev/null 2>&1 || true
 	_, _ = execModuleBash(ctx, script)
 }
 
+// applyAdminQuotaStats fills the quota fields of a module admin-usage row
+// from the admin's stored quota usage (traffic since the last admin-quota
+// reset). The row's TotalUsed stays the module's historical client total;
+// only the limit flag and percent describe the admin quota, so resetting
+// the quota clears them without touching client counters.
+func applyAdminQuotaStats(agg *OpenVPNAdminUsage, adminUser *model.User) {
+	agg.DataLimit = adminUser.DataLimit
+	agg.DataLimitStr = FormatBytes(adminUser.DataLimit)
+	agg.IsLimited = adminUser.DataLimit > 0 && adminUser.UsedBytes >= adminUser.DataLimit
+	agg.UsagePercent = 0
+	if adminUser.DataLimit > 0 && adminUser.UsedBytes > 0 {
+		agg.UsagePercent = float64(adminUser.UsedBytes) / float64(adminUser.DataLimit) * 100
+		if agg.UsagePercent > 100 {
+			agg.UsagePercent = 100
+		}
+	}
+}
+
 // moduleClientInfo builds the shared status-row for one module user.
 // onlineIPs maps a lower-cased user name to its live session addresses.
 func moduleClientInfo(

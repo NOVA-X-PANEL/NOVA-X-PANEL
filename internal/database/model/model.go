@@ -1046,6 +1046,11 @@ type ClientRecord struct {
 	// Owned solely by the node-snapshot sweep, which soft-orphans instead of
 	// deleting; orphans from any other cause stay at zero and are never reaped.
 	SyncOrphanedAt int64 `json:"-" gorm:"column:sync_orphaned_at;default:0"`
+	// QuotaDisabled marks a client the admin-quota sweep disabled because
+	// its owner admin hit the data limit. Only marked clients are
+	// re-activated when the quota is reset or the limit is raised;
+	// clients disabled manually stay disabled.
+	QuotaDisabled bool `json:"-" gorm:"column:quota_disabled;default:false"`
 }
 
 func (ClientRecord) TableName() string { return "clients" }

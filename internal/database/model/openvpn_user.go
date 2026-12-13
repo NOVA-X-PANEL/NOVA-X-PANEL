@@ -13,6 +13,7 @@ type OpenVPNUser struct {
 	Up            int64  `json:"up" gorm:"default:0"`                                      // cumulative bytes uploaded
 	Down          int64  `json:"down" gorm:"default:0"`                                    // cumulative bytes downloaded
 	CombinedBlock bool   `json:"combinedBlock" gorm:"column:combined_block;default:false"` // set by the shared-quota job when the cross-module total for this SubId is exhausted/expired
+	QuotaDisabled bool   `json:"-" gorm:"column:quota_disabled;default:false"`             // set only when the admin-quota sweep disabled this user; reset re-activates only marked users
 	// CertOnly marks certificate-only authentication: the client
 	// certificate is the sole credential and no username/password is
 	// collected, stored or rendered into profiles. It is written ONLY

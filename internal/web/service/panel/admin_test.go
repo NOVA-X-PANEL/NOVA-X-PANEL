@@ -225,11 +225,11 @@ func TestResetAdminUsageDoesNotResetClientTraffic(t *testing.T) {
 		t.Fatalf("lower data limit: %v", err)
 	}
 	if err := db.Model(&model.ClientRecord{}).Where("email = ?", "c4").
-		Update("enable", false).Error; err != nil {
+		Updates(map[string]any{"enable": false, "quota_disabled": true}).Error; err != nil {
 		t.Fatalf("quota-disable xray record: %v", err)
 	}
 	if err := db.Model(&model.OpenVPNUser{}).Where("name = ?", "ov4").
-		Update("enable", false).Error; err != nil {
+		Updates(map[string]any{"enable": false, "quota_disabled": true}).Error; err != nil {
 		t.Fatalf("quota-disable ovpn row: %v", err)
 	}
 	if err := svc.ResetUsage(4); err != nil {
@@ -252,6 +252,22 @@ func TestResetAdminUsageDoesNotResetClientTraffic(t *testing.T) {
 	}
 	if !releasedOVPN.Enable {
 		t.Fatal("quota reset did not re-enable the quota-disabled OpenVPN client")
+	}
+	// Manually disabled clients must stay disabled even when the reset
+	// releases quota-disabled ones.
+	var stillDisabledRecord model.ClientRecord
+	if err := db.Where("email = ?", "c4-disabled").First(&stillDisabledRecord).Error; err != nil {
+		t.Fatalf("read still-disabled record: %v", err)
+	}
+	if stillDisabledRecord.Enable {
+		t.Fatal("limited reset re-enabled a manually disabled Xray client")
+	}
+	var stillDisabledOVPN model.OpenVPNUser
+	if err := db.Where("name = ?", "ov4-disabled").First(&stillDisabledOVPN).Error; err != nil {
+		t.Fatalf("read still-disabled ovpn row: %v", err)
+	}
+	if stillDisabledOVPN.Enable {
+		t.Fatal("limited reset re-enabled a manually disabled OpenVPN client")
 	}
 	if err := svc.SyncAdminUsedBytes(); err != nil {
 		t.Fatalf("SyncAdminUsedBytes after limited reset: %v", err)

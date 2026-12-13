@@ -408,27 +408,27 @@ func (s *AdminService) SyncAdminUsedBytes() error {
 		// Enforce disconnectUsersWhenLimited when data limit is reached
 		if nowLimited {
 			// Reached limit: auto-disable all OpenVPN clients belonging to this admin
-			_, _ = s.DisableAllActiveOpenVPNUsers(user.Id)
+			_, _ = s.disableOpenVPNUsersForQuota(user.Id)
 
 			// check if role has disconnectUsersWhenLimited
 			var role model.AdminRole
 			if db.Where("id = ?", user.RoleId).First(&role).Error == nil {
 				if features, ok := decodeRoleJSON(role.FeaturesJSON).(map[string]any); ok {
 					if b, ok := features["disconnectUsersWhenLimited"].(bool); ok && b {
-						_, _ = s.DisableAllActiveUsers(user.Id)
+						_, _ = s.disableUsersForQuota(user.Id)
 					}
 				}
 			}
 		} else if wasLimited && !nowLimited {
 			// Traffic was reset / limit raised: re-activate OpenVPN clients
-			_, _ = s.ActivateAllDisabledOpenVPNUsers(user.Id)
+			_, _ = s.activateQuotaDisabledOpenVPNUsers(user.Id)
 
 			// re-activate clients
 			var role model.AdminRole
 			if db.Where("id = ?", user.RoleId).First(&role).Error == nil {
 				if features, ok := decodeRoleJSON(role.FeaturesJSON).(map[string]any); ok {
 					if b, ok := features["disconnectUsersWhenLimited"].(bool); ok && b {
-						_, _ = s.ActivateAllDisabledUsers(user.Id)
+						_, _ = s.activateQuotaDisabledUsers(user.Id)
 					}
 				}
 			}
@@ -722,8 +722,8 @@ func (s *AdminService) ResetUsage(id int) error {
 		return err
 	}
 	if wasLimited {
-		_, _ = s.ActivateAllDisabledOpenVPNUsers(id)
-		_, _ = s.ActivateAllDisabledUsers(id)
+		_, _ = s.activateQuotaDisabledOpenVPNUsers(id)
+		_, _ = s.activateQuotaDisabledUsers(id)
 	}
 	return nil
 }
@@ -747,6 +747,8 @@ func (s *AdminService) DisableAllActiveUsers(id int) (int64, error) {
 	if err != nil {
 		return int64(result.Changed), err
 	}
+	// A manual disable is not a quota disable: never auto re-activate.
+	_ = db.Model(&model.ClientRecord{}).Where("owner_admin_id = ?", id).Update("quota_disabled", false).Error
 	return int64(result.Changed), nil
 }
 
@@ -769,6 +771,7 @@ func (s *AdminService) ActivateAllDisabledUsers(id int) (int64, error) {
 	if err != nil {
 		return int64(result.Changed), err
 	}
+	_ = db.Model(&model.ClientRecord{}).Where("owner_admin_id = ?", id).Update("quota_disabled", false).Error
 	return int64(result.Changed), nil
 }
 
@@ -807,7 +810,7 @@ func (s *AdminService) DisableAllActiveOpenVPNUsers(id int) (int64, error) {
 	if len(users) == 0 {
 		return 0, nil
 	}
-	res := db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ? AND enable = ?", id, true).Update("enable", false)
+	res := db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ? AND enable = ?", id, true).Updates(map[string]any{"enable": false, "quota_disabled": false})
 	if res.Error != nil {
 		return 0, res.Error
 	}
@@ -824,7 +827,111 @@ func (s *AdminService) ActivateAllDisabledOpenVPNUsers(id int) (int64, error) {
 		return 0, nil
 	}
 	db := database.GetDB()
-	res := db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ? AND enable = ?", id, false).Update("enable", true)
+	res := db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ? AND enable = ?", id, false).Updates(map[string]any{"enable": true, "quota_disabled": false})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return res.RowsAffected, nil
+}
+
+// disableUsersForQuota disables the admin's enabled Xray clients because
+// the admin hit the data limit, marking them quota_disabled so a later
+// quota reset re-activates exactly these clients — not clients that
+// were already disabled manually.
+func (s *AdminService) disableUsersForQuota(id int) (int64, error) {
+	db := database.GetDB()
+	enabled := true
+	emails, err := s.clientEmailsByAdminID(db, id, &enabled)
+	if err != nil {
+		return 0, err
+	}
+	if len(emails) == 0 {
+		return 0, nil
+	}
+	result, needRestart, err := (&core.ClientService{}).BulkSetEnable(&core.InboundService{}, emails, false)
+	if needRestart {
+		(&core.XrayService{}).SetToNeedRestart()
+	}
+	if err != nil {
+		return int64(result.Changed), err
+	}
+	if err := db.Model(&model.ClientRecord{}).
+		Where("owner_admin_id = ? AND email IN ? AND enable = ?", id, emails, false).
+		Update("quota_disabled", true).Error; err != nil {
+		return int64(result.Changed), err
+	}
+	return int64(result.Changed), nil
+}
+
+// activateQuotaDisabledUsers re-activates only the clients the quota
+// sweep disabled (quota_disabled), leaving manually disabled clients off.
+func (s *AdminService) activateQuotaDisabledUsers(id int) (int64, error) {
+	db := database.GetDB()
+	var emails []string
+	if err := db.Model(&model.ClientRecord{}).
+		Where("owner_admin_id = ? AND quota_disabled = ? AND enable = ?", id, true, false).
+		Pluck("email", &emails).Error; err != nil {
+		return 0, err
+	}
+	if len(emails) == 0 {
+		return 0, nil
+	}
+	result, needRestart, err := (&core.ClientService{}).BulkSetEnable(&core.InboundService{}, emails, true)
+	if needRestart {
+		(&core.XrayService{}).SetToNeedRestart()
+	}
+	if err != nil {
+		return int64(result.Changed), err
+	}
+	_ = db.Model(&model.ClientRecord{}).
+		Where("owner_admin_id = ? AND email IN ? AND enable = ?", id, emails, true).
+		Update("quota_disabled", false).Error
+	return int64(result.Changed), nil
+}
+
+// disableOpenVPNUsersForQuota is the OpenVPN counterpart of
+// disableUsersForQuota.
+func (s *AdminService) disableOpenVPNUsersForQuota(id int) (int64, error) {
+	if id <= 0 {
+		return 0, nil
+	}
+	db := database.GetDB()
+	if !db.Migrator().HasTable(&model.OpenVPNUser{}) {
+		return 0, nil
+	}
+	var users []model.OpenVPNUser
+	if err := db.Where("owner_admin_id = ? AND enable = ?", id, true).Find(&users).Error; err != nil {
+		return 0, err
+	}
+	if len(users) == 0 {
+		return 0, nil
+	}
+	res := db.Model(&model.OpenVPNUser{}).
+		Where("owner_admin_id = ? AND enable = ?", id, true).
+		Updates(map[string]any{"enable": false, "quota_disabled": true})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	ovpn := &core.OpenVPNService{}
+	for _, u := range users {
+		_ = ovpn.KillClient(u.Name)
+	}
+	return res.RowsAffected, nil
+}
+
+// activateQuotaDisabledOpenVPNUsers re-activates only OpenVPN users the
+// quota sweep disabled.
+func (s *AdminService) activateQuotaDisabledOpenVPNUsers(id int) (int64, error) {
+	if id <= 0 {
+		return 0, nil
+	}
+	db := database.GetDB()
+	if !db.Migrator().HasTable(&model.OpenVPNUser{}) {
+		return 0, nil
+	}
+	res := db.Model(&model.OpenVPNUser{}).
+		Where("owner_admin_id = ? AND quota_disabled = ? AND enable = ?", id, true, false).
+		Updates(map[string]any{"enable": true, "quota_disabled": false})
 	if res.Error != nil {
 		return 0, res.Error
 	}

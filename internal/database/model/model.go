@@ -49,11 +49,15 @@ type User struct {
 	Status string `json:"status" gorm:"column:status;default:active;index"`
 
 	// DataLimit caps the traffic the clients owned by this account may use;
-	// 0 means unlimited. UsedBytes is the aggregate traffic of those clients,
-	// refreshed on every admin-stats read. An account over its limit is
-	// "limited" and can be blocked/disconnected per its role's feature flags.
-	DataLimit int64 `json:"dataLimit" gorm:"column:data_limit;default:0"`
-	UsedBytes int64 `json:"usedBytes" gorm:"column:used_bytes;default:0"`
+	// 0 means unlimited. UsedBytes is the traffic counted against that
+	// limit since the last admin-quota reset: the aggregate traffic of
+	// those clients minus UsageResetOffset, the aggregate captured at
+	// that reset. Resetting the admin quota therefore never rewrites any
+	// client's own counters. An account over its limit is "limited" and
+	// can be blocked/disconnected per its role's feature flags.
+	DataLimit        int64 `json:"dataLimit" gorm:"column:data_limit;default:0"`
+	UsedBytes        int64 `json:"usedBytes" gorm:"column:used_bytes;default:0"`
+	UsageResetOffset int64 `json:"-" gorm:"column:usage_reset_offset;default:0"`
 
 	// PermissionOverridesJSON stores per-account limit overrides (e.g. max_users,
 	// data_limit_max, etc.) that take precedence over the role's default limits.

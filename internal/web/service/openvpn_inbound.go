@@ -256,44 +256,17 @@ func subnetNetmask(cidr string) string {
 // crl-verify is deliberately NOT on the extra-directives blocklist, so
 // an owner can still override the CRL path per inbound (extra
 // directives are appended last and win).
-// localInterfaceAddrs lists this host's interface addresses; a package
-// var so tests can stub the machine's network layout.
-var localInterfaceAddrs = func() ([]net.Addr, error) {
-	return net.InterfaceAddrs()
-}
-
-// openVPNLocalBindAddress returns the address the OpenVPN daemon for ib
-// may bind via the `local` directive: the inbound's custom listen
-// address (RemoteHost) when it is an IP literal actually assigned to a
-// local interface. Hostnames and NAT-style public IPs (advertised but
-// not assigned locally) stay advertise-only — binding one of those
-// would kill the daemon at startup.
-func openVPNLocalBindAddress(ib *model.VpnInbound) string {
-	if ib == nil {
-		return ""
-	}
-	ip := net.ParseIP(strings.TrimSpace(ib.RemoteHost))
-	if ip == nil {
-		return ""
-	}
-	addrs, err := localInterfaceAddrs()
-	if err != nil {
-		return ""
-	}
-	for _, a := range addrs {
-		var aip net.IP
-		switch v := a.(type) {
-		case *net.IPNet:
-			aip = v.IP
-		case *net.IPAddr:
-			aip = v.IP
-		}
-		if aip != nil && aip.Equal(ip) {
-			return ip.String()
-		}
-	}
-	return ""
-}
+// NOTE: the rendered server config deliberately emits NO `local`
+// directive. RemoteHost is advertise-only: it controls the address
+// handed to clients (client config remote / subscription), never the
+// daemon's bind address. The daemon therefore binds 0.0.0.0 (all
+// interfaces), so tunnel-forwarded connections (e.g. frpc dialling
+// 127.0.0.1) and direct connections to the public IP both reach it
+// regardless of what RemoteHost is set to. Binding `local` to a
+// locally-assigned RemoteHost (the pre-fix behaviour) broke the
+// Iran-remote setup: with RemoteHost set to the public IP the daemon
+// bound only to that IP and the tunnel path to 127.0.0.1 died.
+// This restores the v2.10.14 behaviour (no `local` line).
 
 func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSettings) string {
 	rt := ovpnInboundRuntime(ib)
@@ -314,9 +287,6 @@ func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSetting
 	var b strings.Builder
 	fmt.Fprintf(&b, "port %d\n", port)
 	fmt.Fprintf(&b, "proto %s\n", proto)
-	if bind := openVPNLocalBindAddress(ib); bind != "" {
-		fmt.Fprintf(&b, "local %s\n", bind)
-	}
 	b.WriteString("dev tun\n")
 	b.WriteString("topology subnet\n\n")
 	b.WriteString("ca /etc/openvpn/server/ca.crt\n")

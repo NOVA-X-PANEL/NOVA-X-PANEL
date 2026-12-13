@@ -204,14 +204,14 @@ export default function AdminsPage() {
       toast.success(t('success', { defaultValue: 'Success' }), {
         description: t('admins.resetUsageSuccess', {
           name: admin.username,
-          defaultValue: `Admin "{name}" user usage has been reset successfully`,
+          defaultValue: `Admin "{name}" traffic quota has been reset successfully`,
         }),
       })
     } catch (error) {
       toast.error(t('error', { defaultValue: 'Error' }), {
         description: t('admins.resetUsageFailed', {
           name: admin.username,
-          defaultValue: `Failed to reset admin "{name}" user usage`,
+          defaultValue: `Failed to reset admin "{name}" traffic quota`,
         }),
       })
     }

@@ -408,7 +408,7 @@ func (a *AdminController) canManageAdminUsers(c *gin.Context, targetAdminId int,
 	return false
 }
 
-// resetUsage zeroes the traffic of every client owned by the admin.
+// resetUsage resets only the admin's traffic quota; client counters are untouched.
 func (a *AdminController) resetUsage(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {

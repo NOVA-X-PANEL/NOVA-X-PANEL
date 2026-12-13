@@ -2110,7 +2110,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/admins/resetUsage/:id',
         summary:
-          'Reset the traffic of every client owned by this administrator and clear its usage counter.',
+          'Reset this administrator\'s traffic quota without changing any client\'s traffic counters.',
         params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Administrator ID.' }],
       },
       {

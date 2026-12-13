@@ -14053,7 +14053,7 @@
         "tags": [
           "Admins"
         ],
-        "summary": "Reset the traffic of every client owned by this administrator and clear its usage counter.",
+        "summary": "Reset this administrator's traffic quota without changing any client's traffic counters.",
         "operationId": "post_panel_api_admins_resetUsage_id",
         "parameters": [
           {

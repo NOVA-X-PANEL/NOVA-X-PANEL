@@ -1,7 +1,6 @@
 package service
 
 import (
-	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -129,18 +128,13 @@ func TestVpnListenAddressDelivery(t *testing.T) {
 }
 
 // TestOpenVPNLocalBindDirective pins the daemon side of Feature A: the
-// rendered server config gains a `local` line only when the custom
-// listen address is an IP literal assigned to a local interface.
+// rendered server config NEVER contains a `local` directive. RemoteHost
+// is advertise-only (it controls the address handed to clients), never
+// the daemon's bind address, so the daemon binds 0.0.0.0 and both
+// tunnel-forwarded (127.0.0.1) and direct (public IP) connections reach
+// it regardless of RemoteHost. Binding `local` to a locally-assigned
+// RemoteHost broke the Iran-remote setup (see fix/ovpn-no-local-bind).
 func TestOpenVPNLocalBindDirective(t *testing.T) {
-	orig := localInterfaceAddrs
-	localInterfaceAddrs = func() ([]net.Addr, error) {
-		return []net.Addr{
-			&net.IPNet{IP: net.ParseIP("10.0.0.5"), Mask: net.CIDRMask(8, 32)},
-			&net.IPNet{IP: net.ParseIP("192.168.1.10"), Mask: net.CIDRMask(24, 32)},
-		}, nil
-	}
-	t.Cleanup(func() { localInterfaceAddrs = orig })
-
 	settings := OvpnInboundSettings{AuthMode: "userpass"}
 	mk := func(remoteHost string) *model.VpnInbound {
 		return &model.VpnInbound{
@@ -149,17 +143,10 @@ func TestOpenVPNLocalBindDirective(t *testing.T) {
 		}
 	}
 
-	if cfg := RenderOpenVPNServerConfig(mk("192.168.1.10"), settings); !strings.Contains(cfg, "local 192.168.1.10\n") {
-		t.Fatalf("locally assigned listen IP must render a local directive:\n%s", cfg)
-	}
-	if cfg := RenderOpenVPNServerConfig(mk("203.0.113.9"), settings); strings.Contains(cfg, "\nlocal ") {
-		t.Fatalf("non-local listen IP must stay advertise-only:\n%s", cfg)
-	}
-	if cfg := RenderOpenVPNServerConfig(mk("vpn.example.com"), settings); strings.Contains(cfg, "\nlocal ") {
-		t.Fatalf("hostname listen address must stay advertise-only:\n%s", cfg)
-	}
-	if cfg := RenderOpenVPNServerConfig(mk(""), settings); strings.Contains(cfg, "\nlocal ") {
-		t.Fatalf("automatic mode must not render a local directive:\n%s", cfg)
+	for _, remoteHost := range []string{"192.168.1.10", "203.0.113.9", "vpn.example.com", ""} {
+		if cfg := RenderOpenVPNServerConfig(mk(remoteHost), settings); strings.Contains(cfg, "\nlocal ") {
+			t.Fatalf("RemoteHost %q must not render a local directive (daemon binds 0.0.0.0):\n%s", remoteHost, cfg)
+		}
 	}
 }
 

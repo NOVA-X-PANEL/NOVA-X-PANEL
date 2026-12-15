@@ -619,6 +619,31 @@ require_repo_files() {
     done
 }
 
+# restart_telegram_shop brings the Telegram shop bot back after a panel
+# update. The bot (mirzabot-poller) and its web panel (novabot-web) are
+# separate units the update otherwise never touches; if either died or was
+# disabled during the update window the shop stayed offline until a manual
+# restart from the panel. Only acts when the shop is actually installed
+# (real token in config.php) and was not deliberately stopped.
+restart_telegram_shop() {
+    [[ "$release" == "alpine" ]] && return 0
+    local cfg="/var/www/mirzabot/config.php"
+    [[ -f "$cfg" ]] || return 0
+    grep -Eq "\$APIKEY[[:space:]]*=[[:space:]]*['\"][^'\"]+['\"];" "$cfg" || return 0
+    grep -q "{API_KEY}" "$cfg" && return 0
+    echo -e "${green}Restarting Telegram shop bot...${plain}"
+    systemctl enable --now mariadb > /dev/null 2>&1 || systemctl enable --now mysql > /dev/null 2>&1 || true
+    if [[ -f /etc/systemd/system/mirzabot-poller.service ]]; then
+        systemctl enable --now mirzabot-poller.service > /dev/null 2>&1 || true
+        systemctl restart mirzabot-poller.service > /dev/null 2>&1 || true
+    fi
+    if [[ -f /etc/systemd/system/novabot-web.service ]]; then
+        systemctl enable --now novabot-web.service > /dev/null 2>&1 || true
+        systemctl restart novabot-web.service > /dev/null 2>&1 || true
+    fi
+    return 0
+}
+
 update_docker() {
     local tag_version="$1"
     echo -e "${green}Running Docker container update for ${tag_version}...${plain}"
@@ -981,6 +1006,7 @@ update_x-ui() {
     # Never fatal.
     setup_fail2ban
     setup_openvpn
+    restart_telegram_shop
 
     echo -e "${green}x-ui ${tag_version}${plain} updating finished, it is running now..."
     echo -e ""

@@ -531,6 +531,9 @@ start() {
             if [[ -f /etc/systemd/system/novabot-web.service ]]; then
                 systemctl start novabot-web.service 2>/dev/null || true
             fi
+            if [[ -f /etc/systemd/system/mirzabot-poller.service ]]; then
+                systemctl start mirzabot-poller.service 2>/dev/null || true
+            fi
         fi
         sleep 2
         check_status
@@ -607,6 +610,9 @@ restart() {
         systemctl restart x-ui
         if [[ -f /etc/systemd/system/novabot-web.service ]]; then
             systemctl restart novabot-web.service 2>/dev/null || true
+        fi
+        if [[ -f /etc/systemd/system/mirzabot-poller.service ]]; then
+            systemctl restart mirzabot-poller.service 2>/dev/null || true
         fi
     fi
     sleep 2

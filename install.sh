@@ -2202,6 +2202,10 @@ install_x-ui() {
             if [ -d "/var/www/mirzabot" ] && [ -f "/etc/systemd/system/novabot-web.service" ]; then
                 systemctl enable --now novabot-web.service > /dev/null 2>&1 || true
             fi
+            if [ -d "/var/www/mirzabot" ] && [ -f "/etc/systemd/system/mirzabot-poller.service" ]; then
+                systemctl enable --now mirzabot-poller.service > /dev/null 2>&1 || true
+                systemctl restart mirzabot-poller.service > /dev/null 2>&1 || true
+            fi
         else
             echo -e "${red}Failed to install x-ui.service file${plain}"
             exit 1

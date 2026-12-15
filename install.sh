@@ -1740,7 +1740,7 @@ _xui_service_write_paths_dropin() {
         escaped_path="${path//%/%%}"
         line="${line} -${escaped_path}"
     done
-    line="${line} -/etc/openvpn -/run/openvpn"
+    line="${line} -/etc/openvpn -/run/openvpn -/etc/ppp -/etc/xl2tpd -/etc/ipsec.conf -/etc/ipsec.secrets -/etc/ipsec.d -/etc/ocserv -/etc/frp -/etc/backhaul -/etc/gre-panel -/etc/systemd/system -/etc/logrotate.d -/etc/dark-shop"
     if [[ -n "$whitespace_paths" ]]; then
         echo "Warning: these folders contain whitespace and were left out of" >&2
         echo "         10-xui-sandbox.conf: $whitespace_paths" >&2

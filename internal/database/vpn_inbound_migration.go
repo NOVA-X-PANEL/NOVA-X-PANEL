@@ -1,6 +1,7 @@
 package database
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"os"
 	"strconv"
@@ -242,6 +243,56 @@ func normalizeIPsecInboundPorts() error {
 		Update("port", model.VpnInboundIPsecPort).Error
 }
 
+
+// generateL2TPPSK returns a fresh random L2TP pre-shared key. A default
+// L2TP inbound created without one can never work: ipsec.secrets carries
+// no PSK and the Apple profile generator refuses to render ("L2TP PSK is
+// not configured"), so iOS reports the shared secret as missing.
+func generateL2TPPSK() string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	for i, b := range buf {
+		buf[i] = alphabet[int(b)%len(alphabet)]
+	}
+	return string(buf)
+}
+
+// ensureL2TPInboundPSK repairs a default L2TP inbound whose stored PSK
+// is empty (fresh installs bootstrapped before any PSK existed) by
+// generating and persisting one. A configured PSK is left untouched.
+func ensureL2TPInboundPSK(ib *model.VpnInbound) {
+	if ib == nil || ib.Kind != model.VpnInboundKindL2TP {
+		return
+	}
+	settings := map[string]any{}
+	_ = json.Unmarshal([]byte(ib.Settings), &settings)
+	if psk, _ := settings["psk"].(string); strings.TrimSpace(psk) != "" {
+		return
+	}
+	if v, ok := vpnSettingValue("l2tp_psk"); ok && strings.TrimSpace(v) != "" {
+		settings["psk"] = strings.TrimSpace(v)
+	} else {
+		settings["psk"] = generateL2TPPSK()
+	}
+	if settings["psk"] == "" {
+		return
+	}
+	ib.Settings = mustJSON(settings)
+	_ = db.Model(ib).Update("settings", ib.Settings).Error
+}
+
+
+// l2tpPSKOrGenerate keeps a configured PSK and generates one otherwise.
+func l2tpPSKOrGenerate(psk string) string {
+	if strings.TrimSpace(psk) != "" {
+		return strings.TrimSpace(psk)
+	}
+	return generateL2TPPSK()
+}
+
 // ensureDefaultVpnInbound returns the kind's default inbound, creating it
 // from the module's current parameters when missing — but only for a
 // kind that has never been initialised. An initialised kind with no
@@ -263,6 +314,7 @@ func ensureDefaultVpnInbound(kind string, settings map[string]string) (*model.Vp
 		// persist the marker so a later delete of the kind's last
 		// inbound is honoured (upgrade path for marker-less builds).
 		_ = setVpnSettingValue(VpnBootstrappedSettingKey(kind), "1")
+		ensureL2TPInboundPSK(&existing)
 		return &existing, nil
 	}
 	initialized, err := vpnKindInitialized(kind)
@@ -393,7 +445,7 @@ func buildDefaultVpnInbound(kind string, settings map[string]string) *model.VpnI
 		}
 		ib.RemoteHost = settings["l2tp_remote_host"]
 		ib.Settings = mustJSON(map[string]any{
-			"psk":  settings["l2tp_psk"],
+			"psk":  l2tpPSKOrGenerate(settings["l2tp_psk"]),
 			"dns1": settings["l2tp_dns1"],
 			"dns2": settings["l2tp_dns2"],
 		})

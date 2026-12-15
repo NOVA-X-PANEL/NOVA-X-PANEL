@@ -530,6 +530,23 @@ _xui_service_write_paths_dropin() {
     line="${line# }"
     [[ -n "$line" ]] || return 1
 
+    # ReadWritePaths entries prefixed with "-" are silently skipped by
+    # systemd when the path does not exist yet, and ProtectSystem=full then
+    # keeps /etc read-only, so the panel can never create them itself
+    # (mkdir /etc/ppp: read-only file system -- L2TP/IKEv2/OpenConnect sync
+    # failed forever on fresh installs). Create every whitelisted module
+    # path here, outside the sandbox, before the service (re)starts.
+    mkdir -p /etc/openvpn /etc/ppp /etc/xl2tpd /etc/ipsec.d /etc/ocserv \
+        /etc/frp /etc/backhaul /etc/gre-panel /etc/dark-shop /run/openvpn || return 1
+    [[ -e /etc/ipsec.conf ]] || : > /etc/ipsec.conf || return 1
+    if [[ ! -e /etc/ipsec.secrets ]]; then
+        install -m 600 /dev/null /etc/ipsec.secrets || return 1
+    fi
+    # /run is tmpfs: recreate /run/openvpn at boot, before x-ui starts,
+    # or its ReadWritePaths entry is skipped the same way after a reboot.
+    mkdir -p /etc/tmpfiles.d || return 1
+    printf 'd /run/openvpn 0755 root root -\n' > /etc/tmpfiles.d/x-ui.conf || return 1
+
     dropin_dir="${xui_service}/x-ui.service.d"
     dropin="${dropin_dir}/10-xui-sandbox.conf"
     temp_file="${dropin}.tmp.$$"

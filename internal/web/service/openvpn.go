@@ -1781,6 +1781,21 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 	status.RemoteHost = savedHost
 	status.RemotePort = savedPort
 
+	// The module default inbound's own endpoint wins over the legacy
+	// settings: an admin who set the public remote (host/port) on the
+	// inbound row — e.g. an Iran entry forwarded on a different port
+	// than the daemon listens on — expects status and generated
+	// profiles to advertise THAT endpoint. The settings table is only
+	// the fallback for installs with no default inbound row.
+	if def := s.defaultOpenVPNInboundForScope(model.VpnScopeModule); def != nil {
+		if def.RemoteHost != "" {
+			status.RemoteHost = def.RemoteHost
+		}
+		if rp := def.PublicRemotePort(); rp > 0 {
+			status.RemotePort = rp
+		}
+	}
+
 	// A scoped view describes the resolved inbound's own endpoint.
 	if scopedIB != nil {
 		if scopedIB.Port > 0 {
@@ -2551,15 +2566,23 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 	var user model.OpenVPNUser
 	_ = db.Where("name = ?", name).First(&user)
 
-	// A Host attached to the default inbound of the user's own scope
-	// overrides the module-level endpoint for this legacy profile too —
-	// the unified subscription's headline download URL points here.
-	hostOverridePort := 0
+	// Endpoint resolution mirrors openVPNInboundRemote for the
+	// default inbound of the user's own scope: attached Host override
+	// → inbound RemoteHost/RemotePort → legacy module settings →
+	// detected IP/1194. The inbound row must win over the settings
+	// table: when the public entry is forwarded on a different port
+	// than the daemon listens on (Iran entry 8443 → daemon 1194),
+	// the row carries 8443 while the legacy setting still says 1194,
+	// and a profile generated from the setting alone points at a
+	// filtered port and never connects.
 	if user.Id > 0 {
 		if def := s.defaultOpenVPNInboundForScope(user.EffectiveScope()); def != nil {
-			if addr, hostPort, _, ok := VpnInboundHostOverride(def); ok && remoteIP == "" {
-				remoteIP = addr
-				hostOverridePort = hostPort
+			host, port, _ := openVPNInboundRemote(def)
+			if remoteIP == "" {
+				remoteIP = host
+			}
+			if remotePort <= 0 {
+				remotePort = port
 			}
 		}
 	}
@@ -2567,15 +2590,11 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 		remoteIP = getOpenVPNSetting("openvpn_remote_host", detectServerIP())
 	}
 	if remotePort <= 0 {
-		if hostOverridePort > 0 {
-			remotePort = hostOverridePort
-		} else {
-			savedPort, _ := strconv.Atoi(getOpenVPNSetting("openvpn_remote_port", "1194"))
-			if savedPort <= 0 {
-				savedPort = 1194
-			}
-			remotePort = savedPort
+		savedPort, _ := strconv.Atoi(getOpenVPNSetting("openvpn_remote_port", "1194"))
+		if savedPort <= 0 {
+			savedPort = 1194
 		}
+		remotePort = savedPort
 	}
 
 	caData, cleanCert, keyData, err := readClientCertMaterial(name)
@@ -2600,6 +2619,17 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 
 // GetGenericClientConfig returns a generic .ovpn profile template that authenticates via username and password.
 func (s *OpenVPNService) GetGenericClientConfig(remoteIP string, remotePort int) (string, error) {
+	// Same endpoint rule as GetClientConfig: the module default
+	// inbound's public remote wins over the legacy settings.
+	if def := s.defaultOpenVPNInbound(); def != nil {
+		host, port, _ := openVPNInboundRemote(def)
+		if remoteIP == "" {
+			remoteIP = host
+		}
+		if remotePort <= 0 {
+			remotePort = port
+		}
+	}
 	if remoteIP == "" {
 		remoteIP = getOpenVPNSetting("openvpn_remote_host", detectServerIP())
 	}
@@ -2751,6 +2781,28 @@ func (s *OpenVPNService) SaveSettings(remoteHost string, remotePort int, serverP
 	if remotePort > 0 && remotePort <= 65535 {
 		if err := setOpenVPNSetting("openvpn_remote_port", strconv.Itoa(remotePort)); err != nil {
 			return fmt.Errorf("failed to save remote port: %w", err)
+		}
+	}
+
+	// Keep the module default inbound's public remote in step with
+	// the settings saved here, so the two endpoint sources can never
+	// diverge again (status/profiles read the inbound row first).
+	if remoteHost != "" || (remotePort > 0 && remotePort <= 65535) {
+		if def, err := s.ensureModuleDefaultInbound(); err == nil && def != nil {
+			changed := false
+			if remoteHost != "" && def.RemoteHost != remoteHost {
+				def.RemoteHost = remoteHost
+				changed = true
+			}
+			if remotePort > 0 && remotePort <= 65535 && def.RemotePort != remotePort {
+				def.RemotePort = remotePort
+				changed = true
+			}
+			if changed {
+				if err := NewVpnInboundService().UpdateInbound(def); err != nil {
+					return fmt.Errorf("failed to sync the module default inbound remote: %w", err)
+				}
+			}
 		}
 	}
 

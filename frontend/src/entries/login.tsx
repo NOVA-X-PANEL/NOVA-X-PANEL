@@ -7,9 +7,7 @@ import { applyDocumentTitle } from '@/utils';
 import { readyI18n } from '@/i18n/react';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { QueryProvider } from '@/api/QueryProvider';
-import ChristmasOverlay from '@/components/christmas/ChristmasOverlay';
 import LoginPage from '@/pages/login/LoginPage';
-import '@/styles/christmas.css';
 
 setupHttp();
 applyDocumentTitle();
@@ -26,7 +24,6 @@ readyI18n().then(() => {
       <ThemeProvider>
         <QueryProvider>
           <LoginPage />
-          <ChristmasOverlay />
         </QueryProvider>
       </ThemeProvider>,
     );

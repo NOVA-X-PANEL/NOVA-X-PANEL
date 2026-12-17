@@ -2316,13 +2316,13 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 		// EnableOpenVPN path generates one itself).
 		CertOnly: password == "",
 	}
-	if err := db.Create(user).Error; err != nil {
+	if err := createLinkedVPNUser(db, user, subId); err != nil {
 		return fmt.Errorf("failed to save openvpn user to database: %w", err)
 	}
 	// Fresh user: baseline the entitled set at zero.
 	initVpnUserBaselines(vpnBaselineUserOpenVPN, model.VpnScopeInbound, user.Name, user.InboundIds)
 
-	_ = setClientBlockedForUser(user, false)
+	_ = setClientBlockedForUser(user, !user.Enable)
 	return nil
 }
 

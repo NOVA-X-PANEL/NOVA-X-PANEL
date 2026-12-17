@@ -805,7 +805,7 @@ func (s *OpenConnectService) addClientInternal(name string, password string, tot
 	// moves to the durable client-sync queue. The old ordering ran
 	// ocpasswd inline before the insert, so on a host with dead dbus
 	// the create burned the whole exec deadline and rolled back.
-	if err := db.Create(user).Error; err != nil {
+	if err := createLinkedVPNUser(db, user, subId); err != nil {
 		return fmt.Errorf("failed to save client to database: %w", err)
 	}
 	// Fresh user: baseline the entitled set at zero.

@@ -988,7 +988,7 @@ func (s *L2TPService) addClientInternal(name string, password string, totalGB in
 	if user.SubId == "" {
 		user.SubId = RandomOpenVPNSubId()
 	}
-	if err := db.Create(user).Error; err != nil {
+	if err := createLinkedVPNUser(db, user, subId); err != nil {
 		return err
 	}
 	// Fresh user: baseline the entitled set at zero.

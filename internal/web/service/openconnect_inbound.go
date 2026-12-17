@@ -21,7 +21,7 @@ import (
 // installs are untouched; every additional inbound gets its own ocserv
 // instance under /etc/ocserv/instances/<name>/, driven by a systemd
 // template unit (nova-oc@<name>) and addressed through its own occtl
-// socket (OCCTL_SOCKET) and disconnect spool.
+// socket and disconnect spool.
 
 const (
 	ocInstancesDir     = "/etc/ocserv/instances"
@@ -484,8 +484,8 @@ func (s *OpenConnectService) syncOcpasswdFor(rt ocRuntime) error {
 
 // --- occtl per inbound ---------------------------------------------------------
 
-func occtlEnv(rt ocRuntime) map[string]string {
-	return map[string]string{"OCCTL_SOCKET": rt.SocketPath}
+func occtlArgs(rt ocRuntime, args ...string) []string {
+	return append([]string{"--socket-file", rt.SocketPath}, args...)
 }
 
 // QueryLiveSessionsFor returns the sessions one inbound's occtl reports.
@@ -498,11 +498,16 @@ func (s *OpenConnectService) QueryLiveSessionsFor(rt ocRuntime) ([]OpenConnectLi
 	// default runtime's socket /var/run/ocserv-socket is absent
 	// while ocserv is stopped, with no OC inbounds at all.)
 	if _, err := os.Stat(rt.SocketPath); err != nil {
-		return []OpenConnectLiveSession{}, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return []OpenConnectLiveSession{}, nil
+		}
+		return nil, fmt.Errorf("check occtl socket: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Leave a full poll budget for direct execution if the systemd-run
+	// probe hangs and needs its entire timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), systemdRunProbeTimeout+5*time.Second)
 	defer cancel()
-	out, err := execModulePrivilegedEnv(ctx, occtlEnv(rt), "occtl", "--json", "show", "users")
+	out, err := execModulePrivileged(ctx, "occtl", occtlArgs(rt, "--json", "show", "users")...)
 	if err != nil {
 		return nil, fmt.Errorf("occtl show users: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
@@ -513,7 +518,7 @@ func (s *OpenConnectService) QueryLiveSessionsFor(rt ocRuntime) ([]OpenConnectLi
 func (s *OpenConnectService) occtlRunFor(rt ocRuntime, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := execModulePrivilegedEnv(ctx, occtlEnv(rt), "occtl", args...)
+	out, err := execModulePrivileged(ctx, "occtl", occtlArgs(rt, args...)...)
 	if err != nil {
 		return fmt.Errorf("occtl %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}

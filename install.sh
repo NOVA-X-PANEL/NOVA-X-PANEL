@@ -1955,10 +1955,10 @@ install_x-ui() {
         verify_release_checksum "${url}" "${xui_folder}-linux-$(arch).tar.gz"
     fi
     # x-ui.sh, x-ui.rc and the unit files must come from the same release as
-    # the binary; only the rolling dev build tracks main.
+    # the binary; the rolling dev build tracks the dev branch.
     local script_ref="${tag_version}"
     if [[ "${tag_version}" == "dev-latest" ]]; then
-        script_ref="main"
+        script_ref="dev"
     fi
     # The unit files are only fetched when the release tarball lacks them, so
     # they are checked at that point instead of here.
@@ -2214,15 +2214,8 @@ install_x-ui() {
             chmod 644 ${xui_service}/x-ui.service > /dev/null 2>&1
             systemctl daemon-reload
             systemctl enable x-ui
+            # Panel startup restores the shop only if the bot is enabled.
             systemctl start x-ui
-
-            if [ -d "/var/www/mirzabot" ] && [ -f "/etc/systemd/system/novabot-web.service" ]; then
-                systemctl enable --now novabot-web.service > /dev/null 2>&1 || true
-            fi
-            if [ -d "/var/www/mirzabot" ] && [ -f "/etc/systemd/system/mirzabot-poller.service" ]; then
-                systemctl enable --now mirzabot-poller.service > /dev/null 2>&1 || true
-                systemctl restart mirzabot-poller.service > /dev/null 2>&1 || true
-            fi
         else
             echo -e "${red}Failed to install x-ui.service file${plain}"
             exit 1

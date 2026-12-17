@@ -990,16 +990,9 @@ func adjustSummaryForFoldedRecords(q clientQuery, summary ClientsSummary, identi
 	return summary
 }
 
-// liveModuleSessionNames returns the module usernames with a live
-// session, keyed "kind:lower(name)". Two module families keep a
-// database session table the panel itself maintains: OpenVPN
-// (open_vpn_sessions — one row per live daemon session, pruned by
-// OpenVPNService.SyncTrafficAndEnforceLimits when the session ends)
-// and L2TP/IPsec (l2tp_sessions with ended = false — the same signal
-// the L2TP status page reads). OpenConnect keeps no such table; its
-// only live signal is an occtl exec per inbound, which the polled
-// clients list cannot afford, so OpenConnect online state is not
-// folded here.
+// liveModuleSessionNames returns module usernames with a live session,
+// keyed by "kind:lower(name)". Read the session tables maintained by the
+// accounting jobs so the Clients list does not need to poll daemons itself.
 func liveModuleSessionNames(db *gorm.DB) map[string]bool {
 	out := map[string]bool{}
 	var ovpn []model.OpenVPNSession
@@ -1015,6 +1008,14 @@ func liveModuleSessionNames(db *gorm.DB) map[string]bool {
 		for _, s := range l2tp {
 			if s.Name != "" {
 				out["ipsec:"+strings.ToLower(s.Name)] = true
+			}
+		}
+	}
+	var oc []model.OpenConnectSession
+	if err := db.Where("ended = ?", false).Find(&oc).Error; err == nil {
+		for _, s := range oc {
+			if s.Name != "" {
+				out["openconnect:"+strings.ToLower(s.Name)] = true
 			}
 		}
 	}
@@ -1074,7 +1075,7 @@ func resolveModuleOnlineKeys(db *gorm.DB, rows []moduleUserRow) (recordEmails, r
 }
 
 // ModuleOnlineRowKeys returns the clients-list row keys of every
-// module identity with a live OpenVPN or L2TP session: the folded
+// module identity with a live VPN session: the folded
 // record's email, or the module-only identity's key. It backs the
 // /clients/onlines endpoint, whose payload the Clients page checks
 // row-by-row for the online dot.

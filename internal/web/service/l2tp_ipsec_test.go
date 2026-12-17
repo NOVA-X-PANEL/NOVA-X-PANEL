@@ -4,11 +4,65 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+func TestDefaultIKEv2InboundKeepsCertPathAndUsesInboundIdentity(t *testing.T) {
+	ib := model.VpnInbound{IsDefault: true, Enable: true, RemoteHost: " public.example.test "}
+	moduleHost := "module.example.test"
+	host := ikev2ConfiguredHost(&ib, moduleHost)
+	if host != "public.example.test" || ikev2CertPath(&ib) != l2tpServerCertPath {
+		t.Fatalf("default certificate target = %q, %q", host, ikev2CertPath(&ib))
+	}
+	conf := RenderIPSecConfMulti([]model.VpnInbound{ib}, nil, moduleHost)
+	if !strings.Contains(conf, "leftid="+host+"\n") || !strings.Contains(conf, "leftcert="+l2tpServerCertPath+"\n") {
+		t.Fatalf("default IKEv2 responder does not use matching identity and path: %s", conf)
+	}
+	ib.RemoteHost = " "
+	if got := ikev2ConfiguredHost(&ib, moduleHost); got != moduleHost {
+		t.Fatalf("missing inbound host = %q, want %q", got, moduleHost)
+	}
+}
+
+func TestIKEv2TrafficTracksConcurrentSAsAndRepeatedPolls(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	client := model.L2TPUser{Name: "test-client", Password: "fixture-only", Enable: true}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	const iface = "ikev2:IKEv2-EAP"
+	observe := func(id string, rx, tx int64) {
+		t.Helper()
+		sample := IPSecLiveSession{UniqueId: id, Identity: client.Name, BytesIn: rx, BytesOut: tx}
+		if err := foldIKEv2Traffic(db, iface, sample, 100, 100_000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("10", 100, 300)
+	observe("11", 150, 400)
+	observe("11", 150, 400)
+	observe("10", 100, 300)
+	observe("11", 180, 420)
+	observe("10", 175, 340)
+	var got model.L2TPUser
+	if err := db.First(&got, client.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Up != 355 || got.Down != 760 {
+		t.Fatalf("got upload/download = %d/%d, want 355/760", got.Up, got.Down)
+	}
+	var count int64
+	if err := db.Model(&model.L2TPSession{}).Where("interface = ? AND ended = ?", iface, false).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("live SA baselines = %d, err=%v", count, err)
+	}
+}
 
 func TestRenderIPSecConfMulti(t *testing.T) {
 	ikev2 := []model.VpnInbound{

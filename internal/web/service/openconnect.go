@@ -209,6 +209,13 @@ func normalizeOcctlKey(k string) string {
 
 func occtlField(m map[string]any, names ...string) (any, bool) {
 	for k, v := range m {
+		// occtl emits raw RX/TX byte counters and _RX/_TX display strings
+		// together. The normalized names collide; never treat the display
+		// strings as byte counters. Other underscore fields (e.g. the
+		// connection timestamp) still fall through.
+		if strings.EqualFold(k, "_RX") || strings.EqualFold(k, "_TX") {
+			continue
+		}
 		nk := normalizeOcctlKey(k)
 		for _, n := range names {
 			if nk == n {
@@ -921,6 +928,10 @@ func (s *OpenConnectService) FindUserBySubIdOrEmail(id string) (*model.OpenConne
 // maintains open_connect_sessions. Sessions that vanished from occtl output
 // are marked Ended (their final totals arrive via the disconnect spool).
 func (s *OpenConnectService) ApplyLiveSessionDeltas(liveSessions []OpenConnectLiveSession) error {
+	return s.applyLiveSessionDeltas(liveSessions, true)
+}
+
+func (s *OpenConnectService) applyLiveSessionDeltas(liveSessions []OpenConnectLiveSession, completeSnapshot bool) error {
 	ocservTrafficMu.Lock()
 	defer ocservTrafficMu.Unlock()
 
@@ -929,8 +940,18 @@ func (s *OpenConnectService) ApplyLiveSessionDeltas(liveSessions []OpenConnectLi
 		return errors.New("db not initialized")
 	}
 
+	// Never advance a session baseline without committing the corresponding
+	// client traffic, otherwise a failed write permanently loses that delta.
+	return db.Transaction(func(tx *gorm.DB) error {
+		return persistOpenConnectLiveDeltas(tx, liveSessions, completeSnapshot)
+	})
+}
+
+func persistOpenConnectLiveDeltas(db *gorm.DB, liveSessions []OpenConnectLiveSession, completeSnapshot bool) error {
 	var existing []model.OpenConnectSession
-	_ = db.Where("ended = ?", false).Find(&existing).Error
+	if err := db.Where("ended = ?", false).Find(&existing).Error; err != nil {
+		return err
+	}
 	byKey := make(map[string]*model.OpenConnectSession, len(existing))
 	for i := range existing {
 		sess := &existing[i]
@@ -958,10 +979,12 @@ func (s *OpenConnectService) ApplyLiveSessionDeltas(liveSessions []OpenConnectLi
 			row.LastTx = sess.BytesSent
 			row.RealIp = sess.RealAddress
 			row.UpdatedAt = nowMs
-			_ = db.Model(row).Updates(map[string]any{
+			if err := db.Model(row).Updates(map[string]any{
 				"last_rx": sess.BytesReceived, "last_tx": sess.BytesSent,
 				"real_ip": sess.RealAddress, "updated_at": nowMs,
-			}).Error
+			}).Error; err != nil {
+				return err
+			}
 		} else {
 			// First sighting: the session's counters so far belong to this
 			// session (occtl counters start at 0 per session).
@@ -981,7 +1004,9 @@ func (s *OpenConnectService) ApplyLiveSessionDeltas(liveSessions []OpenConnectLi
 				ConnectedAt: connectedAt,
 				UpdatedAt:   nowMs,
 			}
-			_ = db.Create(row).Error
+			if err := db.Create(row).Error; err != nil {
+				return err
+			}
 			byKey[key] = row
 		}
 		if dRx > 0 || dTx > 0 {
@@ -995,22 +1020,29 @@ func (s *OpenConnectService) ApplyLiveSessionDeltas(liveSessions []OpenConnectLi
 		}
 	}
 
-	// Sessions no longer reported: mark ended; the disconnect spool will
-	// finalize them (see processDisconnectSpool).
-	for key, row := range byKey {
-		if !activeKeys[key] && !row.Ended {
-			_ = db.Model(row).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error
+	// A failed inbound poll is not a disconnect. Keep its missing rows
+	// live until a complete snapshot or final spool record can settle them.
+	// Ending them here would count the old bytes again on the next poll.
+	if completeSnapshot {
+		for key, row := range byKey {
+			if !activeKeys[key] && !row.Ended {
+				if err := db.Model(row).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error; err != nil {
+					return err
+				}
+			}
 		}
 	}
 
 	for name, d := range userDeltas {
 		if d.up > 0 || d.down > 0 {
-			_ = db.Model(&model.OpenConnectUser{}).
+			if err := db.Model(&model.OpenConnectUser{}).
 				Where("LOWER(name) = ?", strings.ToLower(name)).
 				Updates(map[string]any{
 					"up":   gorm.Expr("up + ?", d.up),
 					"down": gorm.Expr("down + ?", d.down),
-				}).Error
+				}).Error; err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1147,10 +1179,7 @@ func (s *OpenConnectService) SyncTraffic() error {
 	if len(rts) == 1 && firstErr != nil {
 		return firstErr
 	}
-	if sessions == nil {
-		sessions = []OpenConnectLiveSession{}
-	}
-	return s.ApplyLiveSessionDeltas(sessions)
+	return errors.Join(firstErr, s.applyLiveSessionDeltas(sessions, firstErr == nil))
 }
 
 // SyncTrafficAndEnforceLimits is the module job body: accounting + quota /

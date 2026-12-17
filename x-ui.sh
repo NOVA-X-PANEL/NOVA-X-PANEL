@@ -166,7 +166,7 @@ update_dev() {
     fi
     # XUI_UPDATE_TAG tells update.sh to install the dev-latest pre-release
     # instead of the latest stable tag.
-    XUI_UPDATE_TAG="dev-latest" bash <(curl -Ls https://raw.githubusercontent.com/NOVA-X-PANEL/NOVA-X-PANEL/main/update.sh)
+    XUI_UPDATE_TAG="dev-latest" bash <(curl -Ls https://raw.githubusercontent.com/NOVA-X-PANEL/NOVA-X-PANEL/dev/update.sh)
     if [[ $? == 0 ]]; then
         LOGI "Dev update is complete, Panel has automatically restarted "
         before_show_menu
@@ -528,12 +528,6 @@ start() {
             rc-service x-ui start
         else
             systemctl start x-ui
-            if [[ -f /etc/systemd/system/novabot-web.service ]]; then
-                systemctl start novabot-web.service 2>/dev/null || true
-            fi
-            if [[ -f /etc/systemd/system/mirzabot-poller.service ]]; then
-                systemctl start mirzabot-poller.service 2>/dev/null || true
-            fi
         fi
         sleep 2
         check_status
@@ -608,12 +602,6 @@ restart() {
         rc-service x-ui restart
     else
         systemctl restart x-ui
-        if [[ -f /etc/systemd/system/novabot-web.service ]]; then
-            systemctl restart novabot-web.service 2>/dev/null || true
-        fi
-        if [[ -f /etc/systemd/system/mirzabot-poller.service ]]; then
-            systemctl restart mirzabot-poller.service 2>/dev/null || true
-        fi
     fi
     sleep 2
     check_status

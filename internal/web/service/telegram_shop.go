@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"database/sql"
@@ -86,9 +87,10 @@ func shopInstalled() bool {
 	return len(m) > 1 && strings.TrimSpace(m[1]) != "" && strings.TrimSpace(m[1]) != "{API_KEY}"
 }
 
-// botStoppedByUser asks the helper whether the shop was deliberately stopped
-// (Bot_Status=botstatusoff). Auto-healing must never override that choice.
-func (s *TelegramShopService) botStoppedByUser() bool {
+// botEnabledByUser requires an explicit enabled state from the bot database.
+// A missing helper, unavailable database, or stopped shop is not permission
+// to start the poller.
+func (s *TelegramShopService) botEnabledByUser() bool {
 	if _, err := os.Stat(mirzaHelperPath); err != nil {
 		return false
 	}
@@ -96,14 +98,21 @@ func (s *TelegramShopService) botStoppedByUser() bool {
 	if err != nil {
 		return false
 	}
+	return shopAllowsAutomaticStart(out)
+}
+
+func shopAllowsAutomaticStart(status []byte) bool {
 	var m struct {
 		BotStatus string `json:"bot_status"`
 	}
-	return json.Unmarshal(out, &m) == nil && m.BotStatus == "botstatusoff"
+	return json.Unmarshal(status, &m) == nil && m.BotStatus == "botstatuson"
 }
 
 func (s *TelegramShopService) ensureMirzaHelper() {
 	if len(defaultMirzaHelper) == 0 {
+		return
+	}
+	if current, err := os.ReadFile(mirzaHelperPath); err == nil && bytes.Equal(current, defaultMirzaHelper) {
 		return
 	}
 	tmpHelper := fmt.Sprintf("/tmp/mirza_helper_%d.php", time.Now().UnixNano())
@@ -117,94 +126,37 @@ func (s *TelegramShopService) EnsureWebUnit() {
 	s.ensureMu.Lock()
 	defer s.ensureMu.Unlock()
 
-	// Never create a bot tree/units on a panel where the shop was not
-	// installed. Install creates the tree first, then calls this.
+	// The v2.10.14 helper does not expose Bot_Status. Refresh it before
+	// checking intent even when the bundle marker was already current.
+	// An uninstalled or stopped shop needs neither migration nor recovery.
 	if !shopInstalled() {
-		if _, err := os.Stat("/var/www/mirzabot/index.php"); os.IsNotExist(err) {
-			return
-		}
+		return
+	}
+	s.ensureMirzaHelper()
+	if !s.botEnabledByUser() {
+		return
 	}
 
-	if len(defaultMirzaBotTarGz) > 0 && shopInstalled() {
-		shouldSync := false
-		if _, err := os.Stat("/var/www/mirzabot/index.php"); os.IsNotExist(err) {
-			shouldSync = true
-		} else {
-			verFile := "/var/www/mirzabot/.nova_bot_version"
-			curVer, _ := os.ReadFile(verFile)
-			if strings.TrimSpace(string(curVer)) != config.GetBaseVersion() {
-				shouldSync = true
-			}
-		}
-
-		if shouldSync {
+	bundleUpdated := false
+	if len(defaultMirzaBotTarGz) > 0 {
+		verFile := "/var/www/mirzabot/.nova_bot_version"
+		curVer, _ := os.ReadFile(verFile)
+		_, indexErr := os.Stat("/var/www/mirzabot/index.php")
+		if os.IsNotExist(indexErr) || strings.TrimSpace(string(curVer)) != config.GetBaseVersion() {
 			tmpTar := fmt.Sprintf("/tmp/novabot_sync_%d.tar.gz", time.Now().UnixNano())
 			if err := os.WriteFile(tmpTar, defaultMirzaBotTarGz, 0o644); err != nil {
 				logger.Warningf("[TelegramShop] bot sync: cannot stage archive: %v", err)
-			} else {
-				defer os.Remove(tmpTar)
-				// The version marker is written only after the extract and
-				// chown succeed, so a failed sync is retried on the next
-				// panel start/status instead of being marked done forever.
-				cmd := fmt.Sprintf("tar --exclude='config.php' -zxf %s -C /var/www/mirzabot && chown -R www-data:www-data /var/www/mirzabot && echo '%s' > /var/www/mirzabot/.nova_bot_version", tmpTar, config.GetBaseVersion())
-				if out, err := s.execPrivilegedBash(context.Background(), cmd); err != nil {
-					logger.Warningf("[TelegramShop] bot sync failed, will retry: %v (%s)", err, strings.TrimSpace(string(out)))
-				} else {
-					if out, err := s.execPrivilegedBash(context.Background(), "php /var/www/mirzabot/table.php"); err != nil {
-						logger.Warningf("[TelegramShop] bot table.php after sync: %v (%s)", err, strings.TrimSpace(string(out)))
-					}
-					s.ensureMirzaHelper()
-					if !s.botStoppedByUser() {
-						s.EnsurePollerUnit()
-						if out, err := s.execPrivilegedBash(context.Background(), "systemctl daemon-reload; systemctl enable --now mirzabot-poller.service novabot-web.service; systemctl restart mirzabot-poller.service novabot-web.service"); err != nil {
-							logger.Warningf("[TelegramShop] restarting bot services after sync: %v (%s)", err, strings.TrimSpace(string(out)))
-						}
-					}
-				}
+				return
 			}
+			defer os.Remove(tmpTar)
+			// Do not mark the bundle synced before its schema setup succeeds.
+			cmd := fmt.Sprintf("tar --exclude='config.php' -zxf %s -C /var/www/mirzabot && chown -R www-data:www-data /var/www/mirzabot && php /var/www/mirzabot/table.php && echo '%s' > /var/www/mirzabot/.nova_bot_version", tmpTar, config.GetBaseVersion())
+			if _, err := s.execPrivilegedBash(context.Background(), cmd); err != nil {
+				logger.Warningf("[TelegramShop] bot sync failed, will retry: %v", err)
+				return
+			}
+			bundleUpdated = true
 		}
-	}
-	if _, err := os.Stat("/var/www/mirzabot"); os.IsNotExist(err) {
-		return
-	}
-
-	// Guarantee config.php exists so PHP never throws fatal error
-	if _, err := os.Stat("/var/www/mirzabot/config.php"); os.IsNotExist(err) {
-		defaultConfig := `<?php
-$request_exec_timeout = null;
-$dbhost = getenv('DB_HOST') ?: '127.0.0.1';
-$dbname = getenv('DB_NAME') ?: 'mirzabot';
-$usernamedb = getenv('DB_USER') ?: 'mirzauser';
-$passworddb = getenv('DB_PASS') ?: 'MirzaDbSecure_Nova!';
-
-$options = [
-    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-    PDO::ATTR_EMULATE_PREPARES => false,
-    PDO::MYSQL_ATTR_INIT_COMMAND => "SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci",
-];
-$dsn = "mysql:host=$dbhost;dbname=$dbname;charset=utf8mb4";
-try {
-    $pdo = new PDO($dsn, $usernamedb, $passworddb, $options);
-} catch (\PDOException $e) {
-    try {
-        $pdo = new PDO("mysql:host=127.0.0.1;dbname=$dbname;charset=utf8mb4", 'root', '', $options);
-    } catch (\PDOException $e2) {
-        $pdo = null;
-    }
-}
-$APIKEY = '';
-$adminnumber = '';
-$domainhosts = '';
-$usernamebot = '';
-`
-		_ = os.WriteFile("/var/www/mirzabot/config.php", []byte(defaultConfig), 0o644)
-	}
-
-	// Do not revive the web service after Stop/Uninstall, and do not create
-	// units for a shop that is not installed.
-	if !shopInstalled() || s.botStoppedByUser() {
-		return
 	}
 
 	script := `
@@ -261,6 +213,20 @@ EOF
 fi
 `
 	_, _ = s.execPrivilegedBash(context.Background(), script)
+
+	// Startup must repair a stopped poller even when the bundle did not
+	// change; no visit to the Telegram Shop page should be required.
+	if bundleUpdated {
+		s.EnsurePollerUnit()
+		if _, err := s.execPrivilegedBash(context.Background(), "systemctl restart mirzabot-poller.service novabot-web.service"); err != nil {
+			logger.Warningf("[TelegramShop] restarting bot services after sync: %v", err)
+		}
+	} else if _, err := s.execPrivilegedBash(context.Background(), "systemctl is-active --quiet "+mirzaPollerUnit); err != nil {
+		s.EnsurePollerUnit()
+		if _, err := s.execPrivilegedBash(context.Background(), "systemctl start "+mirzaPollerUnit); err != nil {
+			logger.Warningf("[TelegramShop] starting bot poller: %v", err)
+		}
+	}
 
 	// Check if port 9099 is listening now. If not, start direct process fallback
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:9099", 250*time.Millisecond)
@@ -465,24 +431,8 @@ func (s *TelegramShopService) GetStatus() (*TelegramShopStatus, error) {
 		}
 	}
 
-	// Self-heal after a panel update/reboot: an installed shop that was not
-	// deliberately stopped gets its poller (the bot itself) and web service
-	// back, instead of staying offline until a manual Restart.
-	if status.Installed && !botStopped && !status.Running {
-		s.EnsurePollerUnit()
-		if out, err := s.execPrivilegedBash(context.Background(), "systemctl daemon-reload; systemctl enable --now mirzabot-poller.service novabot-web.service"); err != nil {
-			logger.Warningf("[TelegramShop] auto-starting bot services: %v (%s)", err, strings.TrimSpace(string(out)))
-		} else if out, err := s.execPrivilegedBash(context.Background(), "systemctl is-active "+mirzaPollerUnit); err == nil && strings.TrimSpace(string(out)) == "active" {
-			status.Running = true
-		}
-	}
-
 	if status.BotToken != "" && (status.BotUsername == "" || status.BotFirstName == "") {
 		s.fetchBotInfo(status.BotToken, status)
-	}
-
-	if status.Installed && !botStopped {
-		_, _ = s.execPrivilegedBash(context.Background(), "if ! systemctl is-active --quiet novabot-web.service 2>/dev/null; then systemctl enable --now novabot-web.service 2>/dev/null; fi")
 	}
 
 	return status, nil
@@ -905,7 +855,7 @@ func (s *TelegramShopService) Action(action string) error {
 	case "start":
 		_, _ = s.execPrivilegedBash(context.Background(), "systemctl enable --now mirzabot-poller.service novabot-web.service && systemctl restart mirzabot-poller.service novabot-web.service")
 	case "stop":
-		_, _ = s.execPrivilegedBash(context.Background(), "systemctl stop mirzabot-poller.service novabot-web.service")
+		_, _ = s.execPrivilegedBash(context.Background(), "systemctl disable --now mirzabot-poller.service novabot-web.service")
 	case "restart":
 		_, _ = s.execPrivilegedBash(context.Background(), "systemctl enable --now mirzabot-poller.service novabot-web.service && systemctl restart mirzabot-poller.service novabot-web.service")
 	case "uninstall":

@@ -100,6 +100,17 @@ func ikev2ConnName(ib *model.VpnInbound) string {
 	return "IKEv2-" + ib.Name
 }
 
+// ikev2ConfiguredHost is the identity paired with the responder certificate.
+// A default inbound can override the module host while retaining the legacy certificate path.
+func ikev2ConfiguredHost(ib *model.VpnInbound, moduleHost string) string {
+	if ib != nil {
+		if host := strings.TrimSpace(ib.RemoteHost); host != "" {
+			return host
+		}
+	}
+	return strings.TrimSpace(moduleHost)
+}
+
 // ikev2CertPath / ikev2KeyPath locate an inbound's server certificate. The
 // default inbound keeps the historic nova-server paths.
 func ikev2CertPath(ib *model.VpnInbound) string {
@@ -251,10 +262,7 @@ config setup
 	}
 	for i := range ikev2Inbounds {
 		ib := &ikev2Inbounds[i]
-		leftID := strings.TrimSpace(ib.RemoteHost)
-		if leftID == "" {
-			leftID = serverHost
-		}
+		leftID := ikev2ConfiguredHost(ib, serverHost)
 		fmt.Fprintf(&b, `
 conn %s
     keyexchange=ikev2
@@ -366,17 +374,10 @@ func RenderIPSecSecretsMultiForInbounds(psk string, users []model.L2TPUser, inbo
 }
 
 // ensureIKEv2InboundCert makes sure an IKEv2 inbound's server certificate
-// exists. The default inbound defers to the historic helper; named inbounds
-// get their own self-signed cert via openssl, mirroring that helper's
-// parameters (RSA-2048, 10 years, SAN = the inbound's public host).
+// exists. The default inbound uses the historic paths, but, like named
+// inbounds, its certificate must identify the same host as its leftid.
 func (s *L2TPService) ensureIKEv2InboundCert(ib *model.VpnInbound) error {
-	if ib == nil || ib.IsDefault {
-		return s.ensureIPSecCertificate()
-	}
-	host := strings.TrimSpace(ib.RemoteHost)
-	if host == "" {
-		host = loadL2TPSettings().remoteHost()
-	}
+	host := ikev2ConfiguredHost(ib, loadL2TPSettings().remoteHost())
 	return ensureCertForHost(ikev2CertPath(ib), ikev2KeyPath(ib), host)
 }
 
@@ -737,7 +738,7 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 	ikev2Inbounds, l2tpInbound := loadIPSecInbounds()
 	wantConns := configuredIPSecConnNames(ikev2Inbounds, l2tpInbound, hasIPSecRegistry())
 
-	liveKeys := map[string]bool{}
+	liveKeys := map[[3]string]bool{}
 	for _, sess := range sessions {
 		if !wantConns[sess.ConnName] {
 			downCtx, downCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -749,7 +750,7 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 			continue // cannot attribute bytes without an EAP identity
 		}
 		iface := "ikev2:" + sess.ConnName
-		liveKeys[iface+"|"+strings.ToLower(sess.Identity)] = true
+		liveKeys[ikev2SessionKey(iface, sess.Identity, sess.UniqueId)] = true
 
 		if !eligible[strings.ToLower(sess.Identity)] {
 			// Blocked / disabled / expired / over quota: tear the SA down
@@ -760,50 +761,8 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 			continue
 		}
 
-		var row model.L2TPSession
-		err := db.Where("LOWER(name) = ? AND interface = ?", strings.ToLower(sess.Identity), iface).
-			Order("connected_at DESC").First(&row).Error
-		if err != nil {
-			row = model.L2TPSession{
-				Name: sess.Identity, Interface: iface,
-				RemoteIp: sess.UniqueId, ConnectedAt: nowSec,
-				LastRx: sess.BytesIn, LastTx: sess.BytesOut, UpdatedAt: nowMs,
-			}
-			if sess.BytesIn > 0 || sess.BytesOut > 0 {
-				if err := db.Model(&model.L2TPUser{}).
-					Where("LOWER(name) = ?", strings.ToLower(sess.Identity)).
-					Updates(map[string]any{
-						"up":   gorm.Expr("up + ?", sess.BytesIn),
-						"down": gorm.Expr("down + ?", sess.BytesOut),
-					}).Error; err != nil {
-					logger.Errorf("l2tp: folding IKEv2 counters for %s failed: %v", sess.Identity, err)
-				}
-			}
-			if err := db.Create(&row).Error; err != nil {
-				logger.Errorf("l2tp: creating IKEv2 session row for %s failed: %v", sess.Identity, err)
-			}
-			continue
-		}
-		// A different UniqueId under the same row key means a NEW SA: its
-		// counters restarted at zero, so counterDelta's reset handling
-		// (cur < last ⇒ cur is all new) is the right approximation.
-		dRx := counterDelta(row.LastRx, sess.BytesIn)
-		dTx := counterDelta(row.LastTx, sess.BytesOut)
-		if dRx > 0 || dTx > 0 {
-			if err := db.Model(&model.L2TPUser{}).
-				Where("LOWER(name) = ?", strings.ToLower(sess.Identity)).
-				Updates(map[string]any{
-					"up":   gorm.Expr("up + ?", dRx),
-					"down": gorm.Expr("down + ?", dTx),
-				}).Error; err != nil {
-				logger.Errorf("l2tp: folding IKEv2 counters for %s failed: %v", sess.Identity, err)
-			}
-		}
-		if err := db.Model(&row).Updates(map[string]any{
-			"last_rx": sess.BytesIn, "last_tx": sess.BytesOut,
-			"remote_ip": sess.UniqueId, "updated_at": nowMs, "ended": false,
-		}).Error; err != nil {
-			logger.Errorf("l2tp: updating IKEv2 session row for %s failed: %v", sess.Identity, err)
+		if err := foldIKEv2Traffic(db, iface, sess, nowSec, nowMs); err != nil {
+			logger.Errorf("l2tp: folding IKEv2 counters for %s failed: %v", sess.Identity, err)
 		}
 	}
 
@@ -814,13 +773,59 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 		logger.Errorf("l2tp: listing IKEv2 session rows for sweep failed: %v", err)
 	}
 	for i := range rows {
-		key := rows[i].Interface + "|" + strings.ToLower(rows[i].Name)
+		key := ikev2SessionKey(rows[i].Interface, rows[i].Name, rows[i].RemoteIp)
 		if !liveKeys[key] {
 			if err := db.Model(&rows[i]).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error; err != nil {
 				logger.Errorf("l2tp: ending stale IKEv2 session row for %s failed: %v", rows[i].Name, err)
 			}
 		}
 	}
+}
+
+func ikev2SessionKey(iface, name, saID string) [3]string {
+	return [3]string{iface, strings.ToLower(name), saID}
+}
+
+// foldIKEv2Traffic records a baseline per SA. Multiple SAs for the same
+// client and inbound can coexist during reconnect/rekey; they must never
+// replace each other's baseline. Commit the baseline and the delta together.
+func foldIKEv2Traffic(db *gorm.DB, iface string, sess IPSecLiveSession, nowSec, nowMs int64) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		name := strings.ToLower(sess.Identity)
+		var row model.L2TPSession
+		err := tx.Where("LOWER(name) = ? AND interface = ? AND remote_ip = ? AND ended = ?", name, iface, sess.UniqueId, false).
+			Order("connected_at DESC, id DESC").First(&row).Error
+		var dRx, dTx int64
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			dRx, dTx = sess.BytesIn, sess.BytesOut
+			row = model.L2TPSession{
+				Name: sess.Identity, Interface: iface, RemoteIp: sess.UniqueId, ConnectedAt: nowSec,
+				LastRx: sess.BytesIn, LastTx: sess.BytesOut, UpdatedAt: nowMs,
+			}
+			if err := tx.Create(&row).Error; err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		default:
+			dRx = counterDelta(row.LastRx, sess.BytesIn)
+			dTx = counterDelta(row.LastTx, sess.BytesOut)
+			if err := tx.Model(&row).Updates(map[string]any{
+				"last_rx": sess.BytesIn, "last_tx": sess.BytesOut, "updated_at": nowMs,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		if dRx == 0 && dTx == 0 {
+			return nil
+		}
+		return tx.Model(&model.L2TPUser{}).Where("LOWER(name) = ?", name).
+			Updates(map[string]any{
+				"up":   gorm.Expr("up + ?", dRx),
+				"down": gorm.Expr("down + ?", dTx),
+			}).Error
+	})
 }
 
 // SetClientInbounds replaces a client's stored inbound entitlement (ids
@@ -858,10 +863,7 @@ func (s *L2TPService) ResolveIPSecInbound(kind, ref string) (*model.VpnInbound, 
 // IKEv2ServerFor returns the public server address + remote identifier for
 // an IKEv2 inbound (inbound RemoteHost wins, then the module remote host).
 func (s *L2TPService) IKEv2ServerFor(ib *model.VpnInbound) (server, remoteId string) {
-	server = loadL2TPSettings().remoteHost()
-	if ib != nil && strings.TrimSpace(ib.RemoteHost) != "" {
-		server = strings.TrimSpace(ib.RemoteHost)
-	}
+	server = ikev2ConfiguredHost(ib, loadL2TPSettings().remoteHost())
 	// A Host attached to this inbound overrides the connect address; its
 	// SNI, when set, becomes the remote identity (the name the client
 	// expects the gateway to present), mirroring how Xray hosts split

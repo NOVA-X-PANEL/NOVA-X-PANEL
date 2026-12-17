@@ -162,3 +162,33 @@ func TestListPagedOpenVPNOnline(t *testing.T) {
 		t.Fatalf("ModuleOnlineRowKeys = %v, want online@x and solo_ovpn", keys)
 	}
 }
+
+func TestListPagedOpenConnectOnline(t *testing.T) {
+	svc, inboundSvc, settingSvc := setupPagingServices(t)
+	db := database.GetDB()
+	for _, state := range []struct {
+		name  string
+		ended bool
+	}{
+		{name: "active_oc"},
+		{name: "ended_oc", ended: true},
+	} {
+		if err := db.Create(&model.OpenConnectUser{Name: state.name, Password: "pw", Enable: true}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&model.OpenConnectSession{Name: state.name, Ended: state.ended}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, err := svc.ListPaged(inboundSvc, settingSvc, ClientPageParams{Page: 1, PageSize: 25, Filter: "online"}, allClientScope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findRow(resp.Items, "active_oc") == nil || findRow(resp.Items, "ended_oc") != nil {
+		t.Fatalf("online filter items = %v, want only the active OpenConnect row", pagedEmails(resp.Items))
+	}
+	keys := ModuleOnlineRowKeys()
+	if !slices.Contains(keys, "active_oc") || slices.Contains(keys, "ended_oc") {
+		t.Fatalf("ModuleOnlineRowKeys = %v, want only the active OpenConnect key", keys)
+	}
+}

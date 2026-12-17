@@ -48,6 +48,21 @@ func TestParseOcctlUsersArrayForm(t *testing.T) {
 	}
 }
 
+func TestParseOcctlUsersUsesRawByteCounters(t *testing.T) {
+	// Stock occtl emits both numeric byte strings and an additional
+	// human-readable rendering for each counter.
+	raw := []byte(`[{"Username":"alice","ID":23,"RX":"524288","TX":"2097152","_RX":"524.3KB","_TX":"2.1MB"}]`)
+	for range 100 {
+		users, err := ParseOcctlUsers(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(users) != 1 || users[0].BytesReceived != 524288 || users[0].BytesSent != 2097152 {
+			t.Fatalf("must account raw byte counters, got %+v", users)
+		}
+	}
+}
+
 func TestParseOcctlUsersWrappedAndStringCounters(t *testing.T) {
 	raw := []byte(`{"users":[{"Username":"carol","SessionID":"s1","BytesIn":"5000","BytesOut":"7000"}]}`)
 	users, err := ParseOcctlUsers(raw)
@@ -113,6 +128,71 @@ func TestParseOcservDisconnectRecord(t *testing.T) {
 	}
 	if _, err := parseOcservDisconnectRecord([]byte(`{"user":""}`)); err == nil {
 		t.Fatal("expected error for empty user")
+	}
+}
+
+func TestOpenConnectPartialPollKeepsMissingSessionBaseline(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	client := model.OpenConnectUser{Name: "test-client", Password: "fixture-only", Enable: true}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewOpenConnectService()
+	sample := OpenConnectLiveSession{Name: client.Name, SessionId: "sess1", BytesReceived: 200, BytesSent: 500}
+	if err := svc.ApplyLiveSessionDeltas([]OpenConnectLiveSession{sample}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.applyLiveSessionDeltas(nil, false); err != nil {
+		t.Fatal(err)
+	}
+	sample.BytesReceived, sample.BytesSent = 240, 560
+	for range 2 {
+		if err := svc.ApplyLiveSessionDeltas([]OpenConnectLiveSession{sample}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got model.OpenConnectUser
+	if err := db.First(&got, client.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Up != 240 || got.Down != 560 {
+		t.Fatalf("got upload/download = %d/%d, want 240/560", got.Up, got.Down)
+	}
+}
+
+func TestOpenConnectTrafficWriteFailureRollsBackBaseline(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	client := model.OpenConnectUser{Name: "test-client", Password: "fixture-only", Enable: true}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TRIGGER reject_test_traffic BEFORE UPDATE ON open_connect_users
+		BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewOpenConnectService()
+	sample := []OpenConnectLiveSession{{Name: client.Name, SessionId: "sess1", BytesReceived: 200, BytesSent: 500}}
+	if err := svc.ApplyLiveSessionDeltas(sample); err == nil {
+		t.Fatal("traffic write failure must be returned")
+	}
+	var rows int64
+	if err := db.Model(&model.OpenConnectSession{}).Count(&rows).Error; err != nil || rows != 0 {
+		t.Fatalf("failed traffic write persisted a baseline: rows=%d, err=%v", rows, err)
+	}
+	if err := db.Exec(`DROP TRIGGER reject_test_traffic`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ApplyLiveSessionDeltas(sample); err != nil {
+		t.Fatal(err)
+	}
+	var got model.OpenConnectUser
+	if err := db.First(&got, client.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Up != 200 || got.Down != 500 {
+		t.Fatalf("upload/download after retry = %d/%d, want 200/500", got.Up, got.Down)
 	}
 }
 
@@ -221,5 +301,46 @@ func TestRenderOcservConfig(t *testing.T) {
 	conf2 := RenderOcservConfig(OpenConnectSettings{TCPPort: 443, UDPPort: 443, Subnet: "10.11.0.0/24", CamouflageSecret: "s3cret"})
 	if !strings.Contains(conf2, `camouflage-secret = "s3cret"`) {
 		t.Fatal("camouflage block must appear with a secret")
+	}
+}
+
+func TestOpenConnectRawSamplesDriveUsageAndQuota(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	user := model.OpenConnectUser{Name: "alice", Password: "pw", Enable: true, TotalGB: 1}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := NewOpenConnectService()
+	for _, sample := range []struct {
+		rx, tx   int64
+		breached bool
+	}{
+		{rx: 1 << 19, tx: 1 << 21},
+		{rx: 1 << 19, tx: 1 << 21}, // repeated snapshot must not add traffic
+		{rx: 1 << 18 * 3, tx: 1 << 22},
+		{rx: 1 << 18 * 3, tx: 1 << 30, breached: true},
+		{rx: 1 << 18 * 3, tx: 1 << 30, breached: true},
+	} {
+		raw := []byte(fmt.Sprintf(`[{"Username":"alice","ID":23,"IPv4":"10.11.0.2","RX":"%d","TX":"%d","_RX":"524.3KB","_TX":"2.1MB"}]`, sample.rx, sample.tx))
+		live, err := ParseOcctlUsers(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.ApplyLiveSessionDeltas(live); err != nil {
+			t.Fatal(err)
+		}
+		var got model.OpenConnectUser
+		if err := db.First(&got, user.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got.Up != sample.rx || got.Down != sample.tx {
+			t.Fatalf("RX/upload and TX/download after sample %+v: got %d/%d", sample, got.Up, got.Down)
+		}
+		now := time.Now().UnixMilli()
+		sum := SummarizeIdentity([]ModuleUsageRow{{Up: got.Up, Down: got.Down, TotalGB: got.TotalGB}}, 0, 0, 0, now)
+		if sum.Used != sample.rx+sample.tx || sum.Limit != 1<<30 || sum.Breached != sample.breached {
+			t.Fatalf("combined quota after sample %+v: got %+v", sample, sum)
+		}
 	}
 }

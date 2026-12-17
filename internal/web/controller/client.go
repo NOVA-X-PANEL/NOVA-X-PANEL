@@ -1550,7 +1550,7 @@ func (a *ClientController) onlines(c *gin.Context) {
 	// list of client emails.
 	scope := a.clientScope(c, "view")
 	// Xray-connected clients plus module identities with a live VPN
-	// session (OpenVPN / L2TP), resolved to the same row keys the
+	// session (OpenVPN / IPsec / OpenConnect), resolved to the same row keys the
 	// clients list renders — a folded identity's record email, a
 	// module-only identity's module key.
 	online := a.inboundService.GetOnlineClients()

@@ -67,18 +67,17 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-// TestL2TPSyncSecretsRendersModuleSettingsPSK is the regression test for
-// the live failure where /etc/ipsec.secrets ended up header-only (or was
-// never updated): the admin sets the PSK through the module settings
-// endpoint, which persists ONLY the l2tp_psk setting — the migrated L2TP
-// inbound's own settings keep the empty PSK they were seeded with. The
-// render must still emit the PSK line (module-setting fallback) plus one
-// EAP line per entitled user, and chap-secrets must carry the L2TP users.
+// TestL2TPSyncSecretsRendersModuleSettingsPSK covers the legacy fallback
+// when an existing inbound has no override. New migrations may generate
+// an inbound PSK, so explicitly model the older row here.
 func TestL2TPSyncSecretsRendersModuleSettingsPSK(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	ikev2, l2tp := seedMigratedIPSecPanel(t)
 
-	// Exactly what SaveSettings does with a new PSK.
+	if err := database.GetDB().Model(&l2tp).Update("settings", `{}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	// A legacy configuration with only the module setting saved.
 	if err := moduleSettingSet("l2tp_psk", "ModulePSK-123"); err != nil {
 		t.Fatalf("set l2tp_psk: %v", err)
 	}
@@ -229,5 +228,58 @@ func TestWriteModuleConfigFileFallback(t *testing.T) {
 	}
 	if err := writeModuleConfigFile(filepath.Join(blocker, "child"), []byte("y"), 0600); err == nil {
 		t.Fatal("writeModuleConfigFile returned nil when both routes fail")
+	}
+}
+
+func TestL2TPModuleSettingUpdatesEffectiveInboundKey(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	_, inbound := seedMigratedIPSecPanel(t)
+	db := database.GetDB()
+	if err := db.Model(&inbound).Update("settings", `{"psk":"Old-Key","dns1":"192.0.2.53"}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := moduleSettingSet("l2tp_psk", "Old-Key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveL2TPModulePSK("New-Key"); err != nil {
+		t.Fatal(err)
+	}
+	_, updated := loadIPSecInbounds()
+	st := ParseL2tpInboundSettings(updated)
+	if st.PSK != "New-Key" || st.DNS1 != "192.0.2.53" || effectiveL2TPPSK(updated) != "New-Key" || loadL2TPSettings().PSK != "New-Key" {
+		t.Fatal("module and effective inbound keys must agree, preserving other inbound settings")
+	}
+	_, secrets := redirectL2TPSecretPaths(t)
+	if err := NewL2TPService().SyncSecrets(); err != nil {
+		t.Fatal(err)
+	}
+	render := readFile(t, secrets)
+	if !strings.Contains(render, `PSK "New-Key"`) || strings.Contains(render, `PSK "Old-Key"`) {
+		t.Fatal("daemon secrets must use the explicitly updated key")
+	}
+}
+
+func TestL2TPModuleSettingPreservesIndependentInboundKey(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	_, inbound := seedMigratedIPSecPanel(t)
+
+	// A generated key on a pre-existing inbound is not distinguishable
+	// from an independently configured key. Do not rotate either.
+	existing := ParseL2tpInboundSettings(&inbound).PSK
+	if existing == "" {
+		t.Fatal("expected current migration to bootstrap a default key")
+	}
+	if err := moduleSettingSet("l2tp_psk", "Existing-Module-Key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveL2TPModulePSK("Existing-Module-Key"); err != nil {
+		t.Fatalf("re-sending the existing module key must be a no-op: %v", err)
+	}
+	if err := saveL2TPModulePSK("New-Module-Key"); err == nil || !strings.Contains(err.Error(), "Inbounds editor") {
+		t.Fatal("a different legacy key must not overwrite an ambiguous inbound override")
+	}
+	_, updated := loadIPSecInbounds()
+	if ParseL2tpInboundSettings(updated).PSK != existing || loadL2TPSettings().PSK != "Existing-Module-Key" {
+		t.Fatal("conflict or re-submission changed a saved key")
 	}
 }

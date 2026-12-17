@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,6 +51,15 @@ func TestOcInboundRuntimeMapping(t *testing.T) {
 		if gotWant[0] != gotWant[1] {
 			t.Fatalf("named runtime %s = %q, want %q", name, gotWant[0], gotWant[1])
 		}
+	}
+}
+
+func TestOcctlArgsAddressesNamedInboundSocket(t *testing.T) {
+	rt := ocInboundRuntime(&model.VpnInbound{Kind: "openconnect", Name: "named"})
+	got := occtlArgs(rt, "--json", "show", "users")
+	want := []string{"--socket-file", "/var/run/ocserv-socket-named", "--json", "show", "users"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("occtl arguments = %q, want %q", got, want)
 	}
 }
 
@@ -169,5 +179,20 @@ func TestParseInboundIdsInput(t *testing.T) {
 	}
 	if got := normalizeInboundIdsInput(""); got != "" {
 		t.Fatalf("empty must normalize to empty (default semantics), got %q", got)
+	}
+}
+
+func TestOpenConnectSocketCheckErrorIsNotAnEmptySnapshot(t *testing.T) {
+	svc := NewOpenConnectService()
+	path := filepath.Join(t.TempDir(), "control.sock")
+	rt := ocRuntime{SocketPath: path}
+	if rows, err := svc.QueryLiveSessionsFor(rt); err != nil || len(rows) != 0 {
+		t.Fatalf("missing socket should be idle: rows=%v err=%v", rows, err)
+	}
+	if err := os.Symlink(path, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.QueryLiveSessionsFor(rt); err == nil {
+		t.Fatal("an unreadable socket must fail the poll, not return an empty snapshot")
 	}
 }

@@ -1677,7 +1677,73 @@ func ensureCertForHost(certPath, keyPath, host string) error {
 
 // ensureIPSecCertificate generates/regenerates (on CN/SAN mismatch, D5) the default IKEv2 cert.
 func (s *L2TPService) ensureIPSecCertificate() error {
-	return ensureCertForHost(l2tpServerCertPath, l2tpServerKeyPath, loadL2TPSettings().remoteHost())
+	inbounds, _ := loadIPSecInbounds()
+	for i := range inbounds {
+		if inbounds[i].IsDefault {
+			return s.ensureIKEv2InboundCert(&inbounds[i])
+		}
+	}
+	return s.ensureIKEv2InboundCert(nil)
+}
+
+// saveL2TPModulePSK updates the legacy key and its matching inbound override
+// atomically. A distinct inbound key may have been set independently: never
+// overwrite it from the legacy settings form.
+func saveL2TPModulePSK(psk string) error {
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("db not initialized")
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var setting model.Setting
+		err := tx.Where("key = ?", "l2tp_psk").First(&setting).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		oldKey := strings.TrimSpace(setting.Value)
+		if psk == oldKey {
+			return nil // An unrelated settings save may re-submit the stored key.
+		}
+
+		var inbound model.VpnInbound
+		err = tx.Where("kind = ?", model.VpnInboundKindL2TP).Order("is_default DESC, id ASC").First(&inbound).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil {
+			settings := map[string]json.RawMessage{}
+			if raw := strings.TrimSpace(inbound.Settings); raw != "" {
+				if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+					return fmt.Errorf("decode L2TP inbound settings: %w", err)
+				}
+			}
+			inboundKey := ParseL2tpInboundSettings(&inbound).PSK
+			if inboundKey != "" && inboundKey != oldKey && inboundKey != psk {
+				return errors.New("the L2TP inbound uses a separate pre-shared key; change it in the unified Inbounds editor")
+			}
+			if inboundKey != psk {
+				if settings == nil {
+					settings = map[string]json.RawMessage{}
+				}
+				encoded, err := json.Marshal(psk)
+				if err != nil {
+					return err
+				}
+				settings["psk"] = encoded
+				updated, err := json.Marshal(settings)
+				if err != nil {
+					return err
+				}
+				if err := tx.Model(&inbound).Update("settings", string(updated)).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if setting.Id != 0 {
+			return tx.Model(&setting).Update("value", psk).Error
+		}
+		return tx.Create(&model.Setting{Key: "l2tp_psk", Value: psk}).Error
+	})
 }
 
 // SaveSettings persists module settings, rewrites daemon configs + secrets
@@ -1686,16 +1752,16 @@ func (s *L2TPService) SaveSettings(remoteHost string, psk string, subnet string,
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
-	if err := moduleSettingSet("l2tp_remote_host", strings.TrimSpace(remoteHost)); err != nil {
-		return fmt.Errorf("save remote host: %w", err)
-	}
 	if psk = strings.TrimSpace(psk); psk != "" {
 		if !validL2TPSecret(psk) {
 			return errors.New("PSK must not contain spaces, quotes or backslashes")
 		}
-		if err := moduleSettingSet("l2tp_psk", psk); err != nil {
+		if err := saveL2TPModulePSK(psk); err != nil {
 			return fmt.Errorf("save PSK: %w", err)
 		}
+	}
+	if err := moduleSettingSet("l2tp_remote_host", strings.TrimSpace(remoteHost)); err != nil {
+		return fmt.Errorf("save remote host: %w", err)
 	}
 	if subnet = strings.TrimSpace(subnet); subnet != "" {
 		if _, _, _, err := subnetPool(subnet); err != nil {

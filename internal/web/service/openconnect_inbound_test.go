@@ -57,7 +57,7 @@ func TestOcInboundRuntimeMapping(t *testing.T) {
 func TestOcctlArgsAddressesNamedInboundSocket(t *testing.T) {
 	rt := ocInboundRuntime(&model.VpnInbound{Kind: "openconnect", Name: "named"})
 	got := occtlArgs(rt, "--json", "show", "users")
-	want := []string{"--socket-file", "/var/run/ocserv-socket-named", "--json", "show", "users"}
+	want := []string{"--socket-file", "/var/run/occtl-named.socket", "--json", "show", "users"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("occtl arguments = %q, want %q", got, want)
 	}
@@ -84,6 +84,7 @@ func TestRenderOcservConfigForKnobs(t *testing.T) {
 		"server-cert = /etc/ocserv/instances/eu-west/server-cert.pem",
 		"server-key = /etc/ocserv/instances/eu-west/server-key.pem",
 		"socket-file = /var/run/ocserv-socket-eu-west",
+		"occtl-socket-file = /var/run/occtl-eu-west.socket",
 	} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("config missing %q:\n%s", want, conf)
@@ -185,7 +186,7 @@ func TestParseInboundIdsInput(t *testing.T) {
 func TestOpenConnectSocketCheckErrorIsNotAnEmptySnapshot(t *testing.T) {
 	svc := NewOpenConnectService()
 	path := filepath.Join(t.TempDir(), "control.sock")
-	rt := ocRuntime{SocketPath: path}
+	rt := ocRuntime{ControlPath: path}
 	if rows, err := svc.QueryLiveSessionsFor(rt); err != nil || len(rows) != 0 {
 		t.Fatalf("missing socket should be idle: rows=%v err=%v", rows, err)
 	}

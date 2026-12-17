@@ -514,6 +514,7 @@ type l2tpSessionStart struct {
 
 // l2tpFinalRecord is one ip-down hook record with final interface counters.
 type l2tpFinalRecord struct {
+	Since     int64  `json:"since"`
 	User      string `json:"user"`
 	Interface string `json:"interface"`
 	Rx        int64  `json:"rx"` // iface rx_bytes (user upload)
@@ -1142,32 +1143,36 @@ func (s *L2TPService) processFinalRecords(db *gorm.DB) {
 			_ = os.Remove(path)
 			continue
 		}
-		var row model.L2TPSession
-		err = db.Where("LOWER(name) = ? AND interface = ?", strings.ToLower(rec.User), rec.Interface).
-			Order("connected_at DESC").First(&row).Error
-		if err == nil {
-			remRx := rec.Rx - row.LastRx
-			if remRx < 0 {
-				remRx = 0
+		err = commitVPNFinal(db, path, data, func(tx *gorm.DB) error {
+			var row model.L2TPSession
+			query := tx.Where("LOWER(name) = ? AND interface = ?", strings.ToLower(rec.User), rec.Interface)
+			if rec.Since > 0 {
+				query = query.Where("connected_at = ?", rec.Since)
+			} else if rec.At > 0 {
+				query = query.Where("connected_at <= ?", rec.At)
 			}
-			remTx := rec.Tx - row.LastTx
-			if remTx < 0 {
-				remTx = 0
+			err := query.Order("connected_at DESC, id DESC").First(&row).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
 			}
-			if remRx > 0 || remTx > 0 {
-				_ = db.Model(&model.L2TPUser{}).
-					Where("LOWER(name) = ?", strings.ToLower(rec.User)).
-					Updates(map[string]any{
-						"up":   gorm.Expr("up + ?", remRx),
-						"down": gorm.Expr("down + ?", remTx),
-					}).Error
+			if err := addVPNBytes(tx, &model.L2TPUser{}, rec.User, max(0, rec.Rx-row.LastRx), max(0, rec.Tx-row.LastTx)); err != nil {
+				return err
 			}
-			_ = db.Delete(&row).Error
+			if row.Id != 0 {
+				return tx.Delete(&row).Error
+			}
+			return nil
+		})
+		if err != nil {
+			logger.Errorf("l2tp: final accounting failed: %v", err)
+			continue
 		}
-		_ = os.Remove(path)
-		// The ip-down hook already removed the start record; clean up in
-		// case it could not.
-		_ = os.Remove(filepath.Join(l2tpSessionsDir(), rec.Interface+".json"))
+		startPath := filepath.Join(l2tpSessionsDir(), rec.Interface+".json")
+		if raw, err := os.ReadFile(startPath); err == nil {
+			if start, err := parseL2TPSessionStart(raw); err == nil && start.User == rec.User && ((rec.Since > 0 && start.Since == rec.Since) || (rec.Since == 0 && start.Since <= rec.At)) {
+				_ = os.Remove(startPath)
+			}
+		}
 	}
 }
 
@@ -1216,43 +1221,24 @@ func (s *L2TPService) SyncAccounting() error {
 			// stale-row sweep below) settles this session
 		}
 
-		var row model.L2TPSession
-		err = db.Where("interface = ? AND connected_at = ?", rec.Interface, rec.Since).First(&row).Error
-		if err != nil {
-			row = model.L2TPSession{
-				Name:        rec.User,
-				Interface:   rec.Interface,
-				RemoteIp:    rec.Remote,
-				ConnectedAt: rec.Since,
+		if err := db.Transaction(func(dbtx *gorm.DB) error {
+			var row model.L2TPSession
+			err := dbtx.Where("interface = ? AND connected_at = ? AND name = ?", rec.Interface, rec.Since, rec.User).First(&row).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				row = model.L2TPSession{Name: rec.User, Interface: rec.Interface, RemoteIp: rec.Remote, ConnectedAt: rec.Since}
+			} else if err != nil {
+				return err
 			}
-			// First sighting: counters started at 0 with the interface.
-			if rx > 0 || tx > 0 {
-				_ = db.Model(&model.L2TPUser{}).
-					Where("LOWER(name) = ?", strings.ToLower(rec.User)).
-					Updates(map[string]any{
-						"up":   gorm.Expr("up + ?", rx),
-						"down": gorm.Expr("down + ?", tx),
-					}).Error
+			if err := addVPNBytes(dbtx, &model.L2TPUser{}, rec.User, counterDelta(row.LastRx, rx), counterDelta(row.LastTx, tx)); err != nil {
+				return err
 			}
-			row.LastRx = rx
-			row.LastTx = tx
-			row.UpdatedAt = nowMs
-			_ = db.Create(&row).Error
-			continue
+			row.LastRx, row.LastTx, row.UpdatedAt = rx, tx, nowMs
+			row.Ended = false
+			row.EndedAt = 0
+			return dbtx.Save(&row).Error
+		}); err != nil {
+			return err
 		}
-		dRx := counterDelta(row.LastRx, rx)
-		dTx := counterDelta(row.LastTx, tx)
-		if dRx > 0 || dTx > 0 {
-			_ = db.Model(&model.L2TPUser{}).
-				Where("LOWER(name) = ?", strings.ToLower(rec.User)).
-				Updates(map[string]any{
-					"up":   gorm.Expr("up + ?", dRx),
-					"down": gorm.Expr("down + ?", dTx),
-				}).Error
-		}
-		_ = db.Model(&row).Updates(map[string]any{
-			"last_rx": rx, "last_tx": tx, "updated_at": nowMs,
-		}).Error
 	}
 
 	// Rows whose start record vanished without a final record (ip-down ran
@@ -1564,10 +1550,11 @@ func renderL2TPIPDownHook() string {
 # the panel's last polled values stand) and drops the session's final record.
 [ -n "$PEERNAME" ] || exit 0
 mkdir -p %[1]s
-RX=$(cat /sys/class/net/$1/statistics/rx_bytes 2>/dev/null || echo 0)
-TX=$(cat /sys/class/net/$1/statistics/tx_bytes 2>/dev/null || echo 0)
-f="%[1]s/$1-$(date +%%s).json"
-printf '{"user":"%%s","interface":"%%s","rx":%%s,"tx":%%s,"at":%%s}' "$PEERNAME" "$1" "$RX" "$TX" "$(date +%%s)" > "$f.tmp" && mv "$f.tmp" "$f"
+since=$(sed -n 's/.*"since":\([0-9]*\).*/\1/p' "%[2]s/$1.json" 2>/dev/null)
+RX=$(cat /sys/class/net/$1/statistics/rx_bytes 2>/dev/null || echo "$BYTES_RCVD")
+TX=$(cat /sys/class/net/$1/statistics/tx_bytes 2>/dev/null || echo "$BYTES_SENT")
+f="%[1]s/$1-$(date +%%s)-$$.json"
+printf '{"user":"%%s","interface":"%%s","since":%%s,"rx":%%s,"tx":%%s,"at":%%s}' "$PEERNAME" "$1" "${since:-0}" "${RX:-0}" "${TX:-0}" "$(date +%%s)" > "$f.tmp" && mv "$f.tmp" "$f"
 rm -f "%[2]s/$1.json"
 exit 0
 `, l2tpFinalDir(), l2tpSessionsDir())
@@ -1662,7 +1649,7 @@ func generateIPSecCert(certPath, keyPath, host string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	script := fmt.Sprintf("\nmkdir -p /etc/ipsec.d/certs /etc/ipsec.d/private\nopenssl req -new -x509 -days 3650 -nodes -newkey rsa:2048 \\n  -keyout %s -out %s -subj \"/CN=%s\" \\n  -addext \"subjectAltName=%s\" >/dev/null 2>&1\nchmod 600 %s\n", keyPath, certPath, host, san, keyPath)
+	script := fmt.Sprintf("set -e\nmkdir -p /etc/ipsec.d/certs /etc/ipsec.d/private\nopenssl req -new -x509 -days 3650 -nodes -newkey rsa:2048 -keyout %s -out %s -subj \"/CN=%s\" -addext \"subjectAltName=%s\" >/dev/null 2>&1\nchmod 600 %s\n", keyPath, certPath, host, san, keyPath)
 	_, err := execModuleBash(ctx, script)
 	return err
 }

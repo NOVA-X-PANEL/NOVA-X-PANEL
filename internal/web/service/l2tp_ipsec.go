@@ -593,11 +593,12 @@ Write-Host "Done. Reboot (or restart PolicyAgent/RasMan), then connect '%s' and 
 // IPSecLiveSession is one established IKE SA from `ipsec statusall`, with
 // its CHILD_SA byte counters summed.
 type IPSecLiveSession struct {
-	ConnName string
-	UniqueId string
-	Identity string
-	BytesIn  int64 // bytes_i: client -> server (user upload)
-	BytesOut int64 // bytes_o: server -> client (user download)
+	ConnName     string
+	UniqueId     string
+	Identity     string
+	hasRx, hasTx bool
+	BytesIn      int64 // bytes_i: client -> server (user upload)
+	BytesOut     int64 // bytes_o: server -> client (user download)
 }
 
 var (
@@ -688,9 +689,11 @@ func ParseIPSecStatusAll(output string) []IPSecLiveSession {
 			cur.Identity = m[1]
 		}
 		if n, ok := ipsecByteCount(ipsecBytesInRe, line); ok {
+			cur.hasRx = true
 			cur.BytesIn += n
 		}
 		if n, ok := ipsecByteCount(ipsecBytesOutRe, line); ok {
+			cur.hasTx = true
 			cur.BytesOut += n
 		}
 	}
@@ -723,6 +726,10 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 		return
 	}
 	sessions := ParseIPSecStatusAll(string(out))
+	if !completeIPSecSnapshot(string(out), sessions) {
+		logger.Warningf("l2tp: incomplete statusall, retaining previous session baselines")
+		return
+	}
 	nowMs := time.Now().UnixMilli()
 	nowSec := time.Now().Unix()
 
@@ -817,14 +824,7 @@ func foldIKEv2Traffic(db *gorm.DB, iface string, sess IPSecLiveSession, nowSec, 
 				return err
 			}
 		}
-		if dRx == 0 && dTx == 0 {
-			return nil
-		}
-		return tx.Model(&model.L2TPUser{}).Where("LOWER(name) = ?", name).
-			Updates(map[string]any{
-				"up":   gorm.Expr("up + ?", dRx),
-				"down": gorm.Expr("down + ?", dTx),
-			}).Error
+		return addVPNBytes(tx, &model.L2TPUser{}, name, dRx, dTx)
 	})
 }
 
@@ -1089,4 +1089,23 @@ func (s *L2TPService) ResyncDaemon() error {
 		s.KillAllL2TPClients()
 	}
 	return nil
+}
+
+var ipsecSummary = regexp.MustCompile("Security Associations [(]([0-9]+) up, ([0-9]+) connecting[)]:")
+
+func completeIPSecSnapshot(output string, sessions []IPSecLiveSession) bool {
+	summary := ipsecSummary.FindStringSubmatch(output)
+	if summary == nil {
+		return false
+	}
+	up, err := strconv.Atoi(summary[1])
+	if err != nil || up != len(sessions) || summary[2] != "0" {
+		return false
+	}
+	for _, session := range sessions {
+		if strings.HasPrefix(session.ConnName, "IKEv2-") && (session.Identity == "" || !session.hasRx || !session.hasTx) {
+			return false
+		}
+	}
+	return true
 }

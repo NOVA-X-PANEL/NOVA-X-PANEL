@@ -277,6 +277,8 @@ func ParseOcctlUsers(data []byte) ([]OpenConnectLiveSession, error) {
 					for _, item := range arr {
 						if m, ok := item.(map[string]any); ok {
 							rawList = append(rawList, m)
+						} else {
+							return nil, errors.New("invalid occtl user entry")
 						}
 					}
 					found = true
@@ -293,15 +295,20 @@ func ParseOcctlUsers(data []byte) ([]OpenConnectLiveSession, error) {
 	for _, m := range rawList {
 		name := occtlString(m, "username", "user", "name")
 		if name == "" {
-			continue
+			return nil, errors.New("missing occtl username")
+		}
+		rx, rxErr := strconv.ParseInt(occtlString(m, "rx", "bytesrx", "bytesin", "inbytes", "received"), 10, 64)
+		tx, txErr := strconv.ParseInt(occtlString(m, "tx", "bytestx", "bytesout", "outbytes", "sent"), 10, 64)
+		if rxErr != nil || txErr != nil || rx < 0 || tx < 0 {
+			return nil, errors.New("incomplete occtl counters")
 		}
 		sessions = append(sessions, OpenConnectLiveSession{
 			Name:          name,
 			SessionId:     occtlString(m, "id", "sessionid"),
 			RealAddress:   occtlString(m, "remoteip", "realip", "fromip"),
 			VirtualIp:     occtlString(m, "localip", "vpnip", "ipv4", "ip"),
-			BytesReceived: occtlInt(m, "rx", "bytesrx", "bytesin", "inbytes", "received"),
-			BytesSent:     occtlInt(m, "tx", "bytestx", "bytesout", "outbytes", "sent"),
+			BytesReceived: rx,
+			BytesSent:     tx,
 			ConnectedAt:   occtlInt(m, "connectedat", "connectedsince", "since"),
 		})
 	}
@@ -934,7 +941,9 @@ func (s *OpenConnectService) ApplyLiveSessionDeltas(liveSessions []OpenConnectLi
 func (s *OpenConnectService) applyLiveSessionDeltas(liveSessions []OpenConnectLiveSession, completeSnapshot bool) error {
 	ocservTrafficMu.Lock()
 	defer ocservTrafficMu.Unlock()
-
+	return commitOcSnapshot(liveSessions, completeSnapshot)
+}
+func commitOcSnapshot(liveSessions []OpenConnectLiveSession, completeSnapshot bool) error {
 	db := database.GetDB()
 	if db == nil {
 		return errors.New("db not initialized")
@@ -972,6 +981,12 @@ func persistOpenConnectLiveDeltas(db *gorm.DB, liveSessions []OpenConnectLiveSes
 		activeKeys[key] = true
 
 		var dRx, dTx int64
+		if prior := byKey[key]; prior != nil && sess.ConnectedAt > 0 && prior.ConnectedAt/1000 != sess.ConnectedAt {
+			if err := db.Model(prior).Updates(map[string]any{"ended": true, "ended_at": nowMs}).Error; err != nil {
+				return err
+			}
+			delete(byKey, key)
+		}
 		if row, found := byKey[key]; found {
 			dRx = counterDelta(row.LastRx, sess.BytesReceived)
 			dTx = counterDelta(row.LastTx, sess.BytesSent)
@@ -1034,15 +1049,8 @@ func persistOpenConnectLiveDeltas(db *gorm.DB, liveSessions []OpenConnectLiveSes
 	}
 
 	for name, d := range userDeltas {
-		if d.up > 0 || d.down > 0 {
-			if err := db.Model(&model.OpenConnectUser{}).
-				Where("LOWER(name) = ?", strings.ToLower(name)).
-				Updates(map[string]any{
-					"up":   gorm.Expr("up + ?", d.up),
-					"down": gorm.Expr("down + ?", d.down),
-				}).Error; err != nil {
-				return err
-			}
+		if err := addVPNBytes(db, &model.OpenConnectUser{}, name, d.up, d.down); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1067,11 +1075,12 @@ func counterDelta(last, cur int64) int64 {
 
 // ocservDisconnectRecord is one spool file written by the disconnect script.
 type ocservDisconnectRecord struct {
-	User     string `json:"user"`
-	BytesIn  int64  `json:"bytes_in"`  // client -> server (up)
-	BytesOut int64  `json:"bytes_out"` // server -> client (down)
-	Duration int64  `json:"duration"`
-	At       int64  `json:"at"` // unix seconds
+	VirtualIP string `json:"virtual_ip"`
+	User      string `json:"user"`
+	BytesIn   int64  `json:"bytes_in"`  // client -> server (up)
+	BytesOut  int64  `json:"bytes_out"` // server -> client (down)
+	Duration  int64  `json:"duration"`
+	At        int64  `json:"at"` // unix seconds
 }
 
 // parseOcservDisconnectRecord parses one spool file's JSON content.
@@ -1118,37 +1127,42 @@ func (s *OpenConnectService) processDisconnectSpoolFor(rt ocRuntime) {
 			_ = os.Remove(path) // malformed record: drop it, never retry forever
 			continue
 		}
-		var row model.OpenConnectSession
-		err = db.Where("LOWER(name) = ? AND ended = ?", strings.ToLower(rec.User), true).
-			Order("ended_at ASC").First(&row).Error
+		err = commitVPNFinal(db, path, data, func(tx *gorm.DB) error {
+			var candidates []model.OpenConnectSession
+			query := tx.Where("LOWER(name) = ?", strings.ToLower(rec.User))
+			if rec.VirtualIP != "" {
+				query = query.Where("virtual_ip = ? OR virtual_ip = ''", rec.VirtualIP)
+			}
+			if err := query.Order("ended DESC, ended_at ASC, id ASC").Find(&candidates).Error; err != nil {
+				return err
+			}
+			var row model.OpenConnectSession
+			for _, candidate := range candidates {
+				scope, _, named := strings.Cut(candidate.SessionId, "|")
+				if named && (rt.IsDefault || scope != rt.Name) || !named && !rt.IsDefault {
+					continue
+				}
+				if rec.At > 0 && candidate.ConnectedAt/1000 > rec.At {
+					continue
+				}
+				if row.Id != 0 && row.Ended == candidate.Ended {
+					return errors.New("ambiguous OpenConnect final session")
+				}
+				if row.Id == 0 {
+					row = candidate
+				}
+			}
+			if err := addVPNBytes(tx, &model.OpenConnectUser{}, rec.User, max(0, rec.BytesIn-row.LastRx), max(0, rec.BytesOut-row.LastTx)); err != nil {
+				return err
+			}
+			if row.Id != 0 {
+				return tx.Delete(&row).Error
+			}
+			return nil
+		})
 		if err != nil {
-			// The live sync has not marked the row ended yet (this spool
-			// pass runs first in the job cycle): finalize the user's
-			// oldest still-open row instead of dropping the record and
-			// losing the session's tail.
-			err = db.Where("LOWER(name) = ? AND ended = ?", strings.ToLower(rec.User), false).
-				Order("id ASC").First(&row).Error
+			logger.Errorf("openconnect: final accounting failed: %v", err)
 		}
-		if err == nil {
-			remUp := rec.BytesIn - row.LastRx
-			if remUp < 0 {
-				remUp = 0
-			}
-			remDown := rec.BytesOut - row.LastTx
-			if remDown < 0 {
-				remDown = 0
-			}
-			if remUp > 0 || remDown > 0 {
-				_ = db.Model(&model.OpenConnectUser{}).
-					Where("LOWER(name) = ?", strings.ToLower(rec.User)).
-					Updates(map[string]any{
-						"up":   gorm.Expr("up + ?", remUp),
-						"down": gorm.Expr("down + ?", remDown),
-					}).Error
-			}
-			_ = db.Delete(&row).Error
-		}
-		_ = os.Remove(path)
 	}
 
 	// Drop ended rows whose spool record never arrived (script disabled or
@@ -1162,6 +1176,8 @@ func (s *OpenConnectService) processDisconnectSpoolFor(rt ocRuntime) {
 // SyncTraffic polls every inbound's occtl, folds deltas, and finalizes
 // ended sessions from every inbound's disconnect spool.
 func (s *OpenConnectService) SyncTraffic() error {
+	ocservTrafficMu.Lock()
+	defer ocservTrafficMu.Unlock()
 	rts := s.allOcRuntimes()
 	var sessions []OpenConnectLiveSession
 	var firstErr error
@@ -1174,12 +1190,21 @@ func (s *OpenConnectService) SyncTraffic() error {
 			}
 			continue
 		}
+		if !rt.IsDefault {
+			for i := range live {
+				id := live[i].SessionId
+				if id == "" {
+					id = live[i].VirtualIp
+				}
+				live[i].SessionId = rt.Name + "|" + id
+			}
+		}
 		sessions = append(sessions, live...)
 	}
 	if len(rts) == 1 && firstErr != nil {
 		return firstErr
 	}
-	return errors.Join(firstErr, s.applyLiveSessionDeltas(sessions, firstErr == nil))
+	return errors.Join(firstErr, commitOcSnapshot(sessions, firstErr == nil))
 }
 
 // SyncTrafficAndEnforceLimits is the module job body: accounting + quota /
@@ -1272,8 +1297,8 @@ func (s *OpenConnectService) writeConfigAndScripts() error {
 [ -n "$USERNAME" ] || exit 0
 mkdir -p %[1]s
 f="%[1]s/disc-$(date +%%s)-$$.json"
-printf '{"user":"%%s","bytes_in":%%s,"bytes_out":%%s,"duration":%%s,"at":%%s}' \
-  "$USERNAME" "${STATS_BYTES_IN:-0}" "${STATS_BYTES_OUT:-0}" "${STATS_DURATION:-0}" "$(date +%%s)" \
+printf '{"user":"%%s","virtual_ip":"%%s","bytes_in":%%s,"bytes_out":%%s,"duration":%%s,"at":%%s}' \
+  "$USERNAME" "$IP_REMOTE" "${STATS_BYTES_IN:-0}" "${STATS_BYTES_OUT:-0}" "${STATS_DURATION:-0}" "$(date +%%s)" \
   > "$f.tmp" && mv "$f.tmp" "$f"
 exit 0
 `, getOcservSpoolDir())

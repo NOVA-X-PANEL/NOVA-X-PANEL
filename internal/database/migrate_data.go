@@ -68,6 +68,7 @@ func migrationModels() []any {
 		&model.OpenVPNSession{},
 		&model.OpenConnectUser{},
 		&model.OpenConnectSession{},
+		&model.VPNFinalReceipt{},
 		&model.L2TPUser{},
 		&model.L2TPSession{},
 		&model.VpnInbound{},

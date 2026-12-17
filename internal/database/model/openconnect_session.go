@@ -23,3 +23,8 @@ type OpenConnectSession struct {
 	EndedAt     int64  `json:"endedAt" gorm:"column:ended_at;default:0"`
 	UpdatedAt   int64  `json:"updatedAt" gorm:"column:updated_at;default:0"`
 }
+
+// VPNFinalReceipt bridges a committed accounting transaction and spool unlink.
+type VPNFinalReceipt struct {
+	Digest string `gorm:"primaryKey"`
+}

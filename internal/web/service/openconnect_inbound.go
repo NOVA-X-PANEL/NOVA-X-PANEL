@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ type ocRuntime struct {
 	CertPath      string
 	KeyPath       string
 	SocketPath    string
+	ControlPath   string
 	PidPath       string
 	SpoolDir      string
 	UnitName      string
@@ -69,6 +71,7 @@ func ocInboundRuntime(ib *model.VpnInbound) ocRuntime {
 			CertPath:      getOcservCertPath(),
 			KeyPath:       ocservKeyPath,
 			SocketPath:    ocDefaultSocket,
+			ControlPath:   "/var/run/occtl.socket",
 			PidPath:       ocDefaultPidFile,
 			SpoolDir:      getOcservSpoolDir(),
 			UnitName:      ocservUnitName,
@@ -76,23 +79,24 @@ func ocInboundRuntime(ib *model.VpnInbound) ocRuntime {
 			DiscScript:    ocservDiscScript,
 		}
 	}
-	dir := filepath.Join(ocInstancesDir, ib.Name)
+	dir := path.Join(ocInstancesDir, ib.Name)
 	return ocRuntime{
 		Inbound:       ib,
 		Name:          ib.Name,
 		IsDefault:     false,
 		Dir:           dir,
-		ConfPath:      filepath.Join(dir, "ocserv.conf"),
-		PasswdPath:    filepath.Join(dir, "ocpasswd"),
-		PerUserDir:    filepath.Join(dir, "config-per-user"),
-		CertPath:      filepath.Join(dir, "server-cert.pem"),
-		KeyPath:       filepath.Join(dir, "server-key.pem"),
+		ConfPath:      path.Join(dir, "ocserv.conf"),
+		PasswdPath:    path.Join(dir, "ocpasswd"),
+		PerUserDir:    path.Join(dir, "config-per-user"),
+		CertPath:      path.Join(dir, "server-cert.pem"),
+		KeyPath:       path.Join(dir, "server-key.pem"),
 		SocketPath:    "/var/run/ocserv-socket-" + ib.Name,
+		ControlPath:   "/var/run/occtl-" + ib.Name + ".socket",
 		PidPath:       "/var/run/ocserv-" + ib.Name + ".pid",
 		SpoolDir:      "/var/lib/x-ui/ocserv-spool-" + ib.Name,
 		UnitName:      "nova-oc@" + ib.Name,
-		ConnectScript: filepath.Join(ocservBinDir, "ocserv-connect-"+ib.Name+".sh"),
-		DiscScript:    filepath.Join(ocservBinDir, "ocserv-disconnect-"+ib.Name+".sh"),
+		ConnectScript: path.Join(ocservBinDir, "ocserv-connect-"+ib.Name+".sh"),
+		DiscScript:    path.Join(ocservBinDir, "ocserv-disconnect-"+ib.Name+".sh"),
 	}
 }
 
@@ -180,7 +184,7 @@ func RenderOcservConfigFor(rt ocRuntime, ib *model.VpnInbound, st OcInboundSetti
 	}
 	b.WriteString("run-as-user = nobody\n")
 	b.WriteString("run-as-group = nogroup\n")
-	fmt.Fprintf(&b, "socket-file = %s\n", rt.SocketPath)
+	fmt.Fprintf(&b, "socket-file = %s\nocctl-socket-file = %s\n", rt.SocketPath, rt.ControlPath)
 	b.WriteString("server-cert = " + rt.CertPath + "\n")
 	b.WriteString("server-key = " + rt.KeyPath + "\n")
 	b.WriteString("device = tun\n")
@@ -485,7 +489,7 @@ func (s *OpenConnectService) syncOcpasswdFor(rt ocRuntime) error {
 // --- occtl per inbound ---------------------------------------------------------
 
 func occtlArgs(rt ocRuntime, args ...string) []string {
-	return append([]string{"--socket-file", rt.SocketPath}, args...)
+	return append([]string{"--socket-file", rt.ControlPath}, args...)
 }
 
 // QueryLiveSessionsFor returns the sessions one inbound's occtl reports.
@@ -495,9 +499,9 @@ func (s *OpenConnectService) QueryLiveSessionsFor(rt ocRuntime) ([]OpenConnectLi
 	// "occtl show users: ... No such file or directory" into the
 	// journal. An absent socket means the daemon cannot have live
 	// sessions, so skip quietly instead of erroring. (On Turkey the
-	// default runtime's socket /var/run/ocserv-socket is absent
+	// default runtime's socket /var/run/occtl.socket is absent
 	// while ocserv is stopped, with no OC inbounds at all.)
-	if _, err := os.Stat(rt.SocketPath); err != nil {
+	if _, err := os.Stat(rt.ControlPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return []OpenConnectLiveSession{}, nil
 		}
@@ -510,6 +514,9 @@ func (s *OpenConnectService) QueryLiveSessionsFor(rt ocRuntime) ([]OpenConnectLi
 	out, err := execModulePrivileged(ctx, "occtl", occtlArgs(rt, "--json", "show", "users")...)
 	if err != nil {
 		return nil, fmt.Errorf("occtl show users: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return nil, errors.New("empty occtl response")
 	}
 	return ParseOcctlUsers(out)
 }
@@ -563,8 +570,8 @@ func (s *OpenConnectService) writeOcInboundScripts(rt ocRuntime) error {
 [ -n "$USERNAME" ] || exit 0
 mkdir -p %[1]s
 f="%[1]s/disc-$(date +%%s)-$$.json"
-printf '{"user":"%%s","bytes_in":%%s,"bytes_out":%%s,"duration":%%s,"at":%%s}' \
-  "$USERNAME" "${STATS_BYTES_IN:-0}" "${STATS_BYTES_OUT:-0}" "${STATS_DURATION:-0}" "$(date +%%s)" \
+printf '{"user":"%%s","virtual_ip":"%%s","bytes_in":%%s,"bytes_out":%%s,"duration":%%s,"at":%%s}' \
+  "$USERNAME" "$IP_REMOTE" "${STATS_BYTES_IN:-0}" "${STATS_BYTES_OUT:-0}" "${STATS_DURATION:-0}" "$(date +%%s)" \
   > "$f.tmp" && mv "$f.tmp" "$f"
 exit 0
 `, rt.SpoolDir)

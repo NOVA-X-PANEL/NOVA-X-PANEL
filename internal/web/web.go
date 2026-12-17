@@ -280,7 +280,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	})
 
 	// Ensure local web unit is running if Mirza Bot is installed
-	go s.shopService.EnsureWebUnit()
+	go s.shopService.RecoverAfterUpgrade()
 
 	// Reverse proxy for NOVA-BOT Web Panel and Mini App to local port 9099
 	botTarget, _ := url.Parse("http://127.0.0.1:9099")

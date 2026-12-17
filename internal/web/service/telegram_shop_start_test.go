@@ -15,7 +15,7 @@ func TestShopAllowsAutomaticStart(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := shopAllowsAutomaticStart([]byte(tt.status)); got != tt.want {
+			if got := shopIntent([]byte(tt.status)) == "botstatuson"; got != tt.want {
 				t.Fatalf("automatic start = %v, want %v", got, tt.want)
 			}
 		})

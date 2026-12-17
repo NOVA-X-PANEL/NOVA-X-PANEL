@@ -1160,7 +1160,8 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.actions'),
         key: 'actions',
-        width: canTransferClients ? 160 : 132,
+        // Six 32px controls, gaps, action-bar border and cell padding.
+        width: canTransferClients ? 252 : 216,
         render: (_v, record) => (
           <ClientRowActions
             email={record.email}

@@ -16,7 +16,7 @@ import (
 // changing its credentials, traffic, expiry, protocol settings, or runtime
 // configuration. The owner is mirrored into each attached inbound's stored
 // client entry so a later inbound sync cannot restore the previous assignment.
-// The linked OpenVPN account (if present) follows the same owner. Remote nodes
+// Linked VPN accounts follow the same owner. Remote nodes
 // are marked dirty so their panel metadata converges through the normal sync.
 func (s *ClientService) TransferClientToAdmin(email string, target *model.User) (int64, error) {
 	email = strings.TrimSpace(email)
@@ -122,16 +122,22 @@ func (s *ClientService) TransferClientToAdmin(email string, target *model.User) 
 			return errors.New("client ownership changed concurrently; reload and retry")
 		}
 
-		// OpenVPN accounts created for a subscription-backed client are separate
-		// rows but share its email. Reassign all matching rows in the same
-		// transaction; an email with no linked OpenVPN account is a normal case.
-		// Only INBOUND-scope rows are linked to a subscription-backed client:
-		// a module-scope row that happens to share the email belongs to the
-		// legacy module section and keeps its owner.
-		if err := tx.Model(&model.OpenVPNUser{}).
-			Where("email = ? AND COALESCE(scope, '') <> ?", record.Email, model.VpnScopeModule).
-			UpdateColumn("owner_admin_id", targetAdminID).Error; err != nil {
-			return err
+		// Unified VPN rows often have no email. Match the subscription
+		// and the previous owner, never a display name. Legacy rows
+		// without a subscription can only match by exact email.
+		for _, module := range []any{&model.OpenVPNUser{}, &model.OpenConnectUser{}, &model.L2TPUser{}} {
+			q := tx.Model(module).Where("owner_admin_id = ?", previousOwner)
+			if _, ok := module.(*model.OpenVPNUser); ok {
+				q = q.Where("COALESCE(scope, '') <> ?", model.VpnScopeModule)
+			}
+			if record.SubID != "" {
+				q = q.Where("(sub_id = ? OR (COALESCE(sub_id, '') = '' AND email = ?))", record.SubID, record.Email)
+			} else {
+				q = q.Where("email = ? AND COALESCE(sub_id, '') = ''", record.Email)
+			}
+			if err := q.UpdateColumn("owner_admin_id", targetAdminID).Error; err != nil {
+				return err
+			}
 		}
 		return nil
 	})

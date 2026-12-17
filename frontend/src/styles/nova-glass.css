@@ -2768,6 +2768,12 @@ body.dark .ant-pagination .ant-pagination-next:hover .ant-pagination-item-link {
    8. CLIENTS TABLE REDESIGN (ACTIONS TOOLBAR & CYBER SWITCH)
    ========================================================================== */
 
+.nx-client-action-bar {
+  box-sizing: border-box;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
 body.dark .nx-client-action-bar,
 .dark .nx-client-action-bar {
   display: inline-flex;

@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -190,7 +191,11 @@ func TestOpenConnectSocketCheckErrorIsNotAnEmptySnapshot(t *testing.T) {
 	if rows, err := svc.QueryLiveSessionsFor(rt); err != nil || len(rows) != 0 {
 		t.Fatalf("missing socket should be idle: rows=%v err=%v", rows, err)
 	}
-	if err := os.Symlink(path, path); err != nil {
+	if runtime.GOOS == "windows" {
+		// A NUL yields an invalid-path stat error without requiring
+		// Windows symlink privileges. Keep the loop fixture on Unix.
+		rt.ControlPath = path + "\x00"
+	} else if err := os.Symlink(path, path); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.QueryLiveSessionsFor(rt); err == nil {

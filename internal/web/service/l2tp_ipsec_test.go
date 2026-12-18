@@ -466,3 +466,27 @@ func TestRenderIPSecConfMultiEntryIPExclusion(t *testing.T) {
 		t.Fatalf("hostname inbound must keep leftsubnet=0.0.0.0/0:\n%s", out)
 	}
 }
+
+func TestIKEv2ConnectingDoesNotBlockEstablishedTraffic(t *testing.T) {
+	const active = "IKEv2-EAP[8]: ESTABLISHED 5s ago, 192.0.2.1[gw]...192.0.2.2[fixture]\nIKEv2-EAP{3}: 128 bytes_i, 256 bytes_o\n"
+	const pending = "IKEv2-EAP[9]: CONNECTING, 192.0.2.1[gw]...192.0.2.3[peer]\nIKEv2-EAP[9]: IKEv2 SPIs: pending\n"
+	const summary = "Security Associations (1 up, 1 connecting):\n"
+	for _, output := range []string{summary + active + pending, summary + pending + active, "Security Associations (0 up, 1 connecting):\n" + pending} {
+		rows := ParseIPSecStatusAll(output)
+		if strings.Contains(output, "ESTABLISHED") {
+			if len(rows) != 1 || rows[0].UniqueId != "8" || rows[0].Identity != "fixture" || rows[0].BytesIn != 128 || rows[0].BytesOut != 256 {
+				t.Fatalf("incorrect established counters: %+v", rows)
+			}
+		} else if len(rows) != 0 {
+			t.Fatal("pending SA became an online session")
+		}
+		if !completeIPSecSnapshot(output, rows) {
+			t.Fatal("negotiating SA blocked an otherwise complete poll")
+		}
+	}
+	for _, output := range []string{summary + active, summary + pending, summary + pending + strings.Replace(active, ", 256 bytes_o", "", 1), summary + active + strings.Replace(pending, "CONNECTING", "UNKNOWN", 1)} {
+		if completeIPSecSnapshot(output, ParseIPSecStatusAll(output)) {
+			t.Fatal("accepted inconsistent or truncated output")
+		}
+	}
+}

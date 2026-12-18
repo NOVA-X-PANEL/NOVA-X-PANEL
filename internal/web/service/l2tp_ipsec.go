@@ -650,6 +650,22 @@ func ipsecByteCount(re *regexp.Regexp, line string) (int64, bool) {
 // harvested for every conn (truncated-output fallback). IP-shaped and
 // DN-shaped ("C=…, CN=…") remote IDs are never treated as identities.
 func ParseIPSecStatusAll(output string) []IPSecLiveSession {
+	return parseIPSecSessions(output, pendingIPSecSAs(output))
+}
+
+// A negotiating SA has no CHILD counters yet. Its detail lines repeat
+// the same [id] prefix, so exclude the entire SA, not just its header.
+var ipsecConnectingHeader = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9_.-]+)\[(\d+)\]:[ \t]*CONNECTING(?:,|[ \t]|$)`)
+
+func pendingIPSecSAs(output string) map[string]bool {
+	pending := make(map[string]bool)
+	for _, m := range ipsecConnectingHeader.FindAllStringSubmatch(output, -1) {
+		pending[m[1]+"|"+m[2]] = true
+	}
+	return pending
+}
+
+func parseIPSecSessions(output string, pending map[string]bool) []IPSecLiveSession {
 	var sessions []IPSecLiveSession
 	idx := map[string]int{} // conn|unique -> position in sessions
 	var cur *IPSecLiveSession
@@ -667,6 +683,10 @@ func ParseIPSecStatusAll(output string) []IPSecLiveSession {
 		}
 		if m := ipsecSAHeaderRe.FindStringSubmatch(trimmed); m != nil {
 			key := m[1] + "|" + m[2]
+			if pending[key] {
+				cur = nil
+				continue
+			}
 			if pos, ok := idx[key]; ok {
 				cur = &sessions[pos]
 			} else {
@@ -1099,7 +1119,11 @@ func completeIPSecSnapshot(output string, sessions []IPSecLiveSession) bool {
 		return false
 	}
 	up, err := strconv.Atoi(summary[1])
-	if err != nil || up != len(sessions) || summary[2] != "0" {
+	if err != nil || up != len(sessions) {
+		return false
+	}
+	connecting, err := strconv.Atoi(summary[2])
+	if err != nil || connecting != len(pendingIPSecSAs(output)) {
 		return false
 	}
 	for _, session := range sessions {

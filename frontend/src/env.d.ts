@@ -29,47 +29,6 @@ interface SubPageData {
     name?: string;
     password?: string;
     downloadUrl?: string;
-    /** Per-inbound profiles (multi-inbound delivery). */
-    profiles?: {
-      name: string;
-      remark?: string;
-      inboundId?: number;
-      proto?: string;
-      port?: number;
-      downloadUrl: string;
-    }[];
-    allInOneUrl?: string;
-  } | null;
-  openconnect?: {
-    enabled?: boolean;
-    name?: string;
-    password?: string;
-    server?: string;
-    port?: number;
-    certPin?: string;
-    url?: string;
-  } | null;
-  l2tp?: {
-    enabled?: boolean;
-    name?: string;
-    password?: string;
-    server?: string;
-    psk?: string;
-    mobileconfigUrl?: string;
-    ikev2?: {
-      server?: string;
-      username?: string;
-      password?: string;
-      remoteId?: string;
-    };
-  } | null;
-  plan?: {
-    used?: number;
-    up?: number;
-    down?: number;
-    limit?: number;
-    expiry?: number;
-    combined?: boolean;
   } | null;
 }
 

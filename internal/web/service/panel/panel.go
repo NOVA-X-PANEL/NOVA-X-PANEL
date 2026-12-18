@@ -42,7 +42,6 @@ type PanelUpdateInfo struct {
 
 const (
 	panelUpdaterURL      = "https://raw.githubusercontent.com/NOVA-X-PANEL/NOVA-X-PANEL/main/update.sh"
-	panelUpdaterDevURL   = "https://raw.githubusercontent.com/NOVA-X-PANEL/NOVA-X-PANEL/dev/update.sh"
 	maxPanelUpdaterBytes = 2 << 20
 	// devReleaseTag is the fixed-tag rolling pre-release the CI force-moves to the
 	// newest main commit; the dev update channel installs from it.
@@ -235,7 +234,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		return 0, fmt.Errorf("bash is required to run the panel updater: %w", err)
 	}
 
-	scriptPath, err := downloadPanelUpdater(useDev)
+	scriptPath, err := downloadPanelUpdater()
 	if err != nil {
 		return 0, err
 	}
@@ -373,19 +372,9 @@ func releaseUpdateSlot() {
 	updateMu.Unlock()
 }
 
-// updaterURL picks the update.sh matching the channel: dev builds must run
-// the dev branch script, otherwise dev-only installer fixes (e.g. sandbox
-// ReadWritePaths) never reach dev installations.
-func updaterURL(useDev bool) string {
-	if useDev {
-		return panelUpdaterDevURL
-	}
-	return panelUpdaterURL
-}
-
-func downloadPanelUpdater(useDev bool) (string, error) {
+func downloadPanelUpdater() (string, error) {
 	client := (&service.SettingService{}).NewProxiedHTTPClient(15 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, updaterURL(useDev), nil)
+	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, panelUpdaterURL, nil)
 	if reqErr != nil {
 		return "", fmt.Errorf("download panel updater: %w", reqErr)
 	}

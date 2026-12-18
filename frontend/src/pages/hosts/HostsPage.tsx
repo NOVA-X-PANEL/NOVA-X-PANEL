@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -20,7 +20,6 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useHostsQuery, type HostRecord } from '@/api/queries/useHostsQuery';
 import { useHostMutations } from '@/api/queries/useHostMutations';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
-import { useUnifiedInbounds } from '@/api/queries/useUnifiedInbounds';
 import AppSidebar from '@/layouts/AppSidebar';
 import { setMessageInstance } from '@/utils/messageBus';
 import type { BulkAddHostValues } from '@/schemas/api/host';
@@ -41,41 +40,11 @@ export default function HostsPage() {
   const { bulkCreate, update, remove, setEnable, reorder, bulkSetEnable, bulkDel } =
     useHostMutations();
   const { data: inboundOptions = [] } = useInboundOptions();
-  const { vpnInbounds = [] } = useUnifiedInbounds();
 
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
   const [formHost, setFormHost] = useState<HostRecord | null>(null);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
-  const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
-  const savingOrder = useRef(false);
-  const visibleHosts = useMemo(
-    () =>
-      pendingOrder
-        ? hosts.map((h) => ({ ...h, sortOrder: pendingOrder.indexOf(h.groupId) }))
-        : hosts,
-    [hosts, pendingOrder],
-  );
-
-  const onReorder = useCallback(
-    async (groupIds: string[]) => {
-      const current = sortHosts(hosts).map((h) => h.groupId);
-      if (savingOrder.current || current.every((id, i) => id === groupIds[i])) return;
-      savingOrder.current = true;
-      setPendingOrder(groupIds);
-      try {
-        const msg = await reorder(groupIds);
-        if (msg?.success) messageApi.success(t('pages.hosts.toasts.update'));
-        else messageApi.error(msg?.msg || t('somethingWentWrong'));
-      } catch {
-        messageApi.error(t('somethingWentWrong'));
-      } finally {
-        savingOrder.current = false;
-        setPendingOrder(null);
-      }
-    },
-    [hosts, reorder, messageApi, t],
-  );
 
   const onAdd = useCallback(() => {
     setFormMode('add');
@@ -109,7 +78,6 @@ export default function HostsPage() {
         onOk: async () => {
           const msg = await remove(host.groupId);
           if (msg?.success) messageApi.success(t('pages.hosts.toasts.delete'));
-          else messageApi.error(msg?.msg || t('somethingWentWrong'));
         },
       });
     },
@@ -118,14 +86,9 @@ export default function HostsPage() {
 
   const onToggleEnable = useCallback(
     async (host: HostRecord, next: boolean) => {
-      try {
-        const msg = await setEnable(host.groupId, next);
-        if (msg && !msg.success) messageApi.error(msg.msg || t('somethingWentWrong'));
-      } catch {
-        messageApi.error(t('somethingWentWrong'));
-      }
+      await setEnable(host.groupId, next);
     },
-    [setEnable, messageApi, t],
+    [setEnable],
   );
 
   const onMove = useCallback(
@@ -136,9 +99,9 @@ export default function HostsPage() {
       if (idx < 0 || swapWith < 0 || swapWith >= sorted.length) return;
       const groupIds = sorted.map((h) => h.groupId);
       [groupIds[idx], groupIds[swapWith]] = [groupIds[swapWith], groupIds[idx]];
-      await onReorder(groupIds);
+      await reorder(groupIds);
     },
-    [hosts, onReorder],
+    [hosts, reorder],
   );
 
   const onBulkEnable = useCallback(
@@ -146,9 +109,8 @@ export default function HostsPage() {
       if (selectedGroupIds.length === 0) return;
       const msg = await bulkSetEnable(selectedGroupIds, enable);
       if (msg?.success) setSelectedGroupIds([]);
-      else messageApi.error(msg?.msg || t('somethingWentWrong'));
     },
-    [selectedGroupIds, bulkSetEnable, messageApi, t],
+    [selectedGroupIds, bulkSetEnable],
   );
 
   const onBulkDelete = useCallback(() => {
@@ -163,8 +125,6 @@ export default function HostsPage() {
         if (msg?.success) {
           messageApi.success(t('pages.hosts.toasts.delete'));
           setSelectedGroupIds([]);
-        } else {
-          messageApi.error(msg?.msg || t('somethingWentWrong'));
         }
       },
     });
@@ -214,7 +174,7 @@ export default function HostsPage() {
                           <Statistic
                             title={t('pages.hosts.summary.total')}
                             value={String(summary.total)}
-                            prefix={<GlobalOutlined aria-hidden />}
+                            prefix={<GlobalOutlined />}
                           />
                         </Col>
                         <Col xs={8} sm={8} md={8}>
@@ -222,10 +182,7 @@ export default function HostsPage() {
                             title={t('pages.hosts.summary.enabled')}
                             value={String(summary.enabled)}
                             prefix={
-                              <CheckCircleOutlined
-                                aria-hidden
-                                style={{ color: 'var(--ant-color-success)' }}
-                              />
+                              <CheckCircleOutlined style={{ color: 'var(--ant-color-success)' }} />
                             }
                           />
                         </Col>
@@ -234,10 +191,7 @@ export default function HostsPage() {
                             title={t('pages.hosts.summary.disabled')}
                             value={String(summary.disabled)}
                             prefix={
-                              <StopOutlined
-                                aria-hidden
-                                style={{ color: 'var(--ant-color-text-quaternary)' }}
-                              />
+                              <StopOutlined style={{ color: 'var(--ant-color-text-quaternary)' }} />
                             }
                           />
                         </Col>
@@ -247,9 +201,8 @@ export default function HostsPage() {
 
                   <Col span={24}>
                     <HostList
-                      hosts={visibleHosts}
+                      hosts={hosts}
                       inboundOptions={inboundOptions}
-                      vpnInbounds={vpnInbounds}
                       loading={loading}
                       isMobile={isMobile}
                       selectedGroupIds={selectedGroupIds}
@@ -259,8 +212,6 @@ export default function HostsPage() {
                       onDelete={onDelete}
                       onToggleEnable={onToggleEnable}
                       onMove={onMove}
-                      onReorder={onReorder}
-                      reordering={pendingOrder !== null}
                       onBulkEnable={onBulkEnable}
                       onBulkDelete={onBulkDelete}
                     />
@@ -276,7 +227,6 @@ export default function HostsPage() {
           mode={formMode}
           host={formHost}
           inboundOptions={inboundOptions}
-          vpnInbounds={vpnInbounds}
           existingHosts={hosts}
           save={onSave}
           onOpenChange={setFormOpen}

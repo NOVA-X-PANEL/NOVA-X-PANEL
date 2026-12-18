@@ -280,7 +280,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	})
 
 	// Ensure local web unit is running if Mirza Bot is installed
-	go s.shopService.RecoverAfterUpgrade()
+	go s.shopService.EnsureWebUnit()
 
 	// Reverse proxy for NOVA-BOT Web Panel and Mini App to local port 9099
 	botTarget, _ := url.Parse("http://127.0.0.1:9099")
@@ -411,9 +411,6 @@ const (
 	cadenceAmneziaWG     = "@every 10s"
 	cadenceTuic          = "@every 10s"
 	cadenceOpenVPN       = "@every 10s"
-	cadenceOpenConnect   = "@every 10s"
-	cadenceL2TP          = "@every 5s"
-	cadenceSharedQuota   = "@every 30s"
 	cadenceClientIPScan  = "@every 10s"
 	cadenceNodeHeartbeat = "@every 5s"
 	cadenceNodeTraffic   = "@every 5s"
@@ -467,27 +464,6 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	ovpnJob := job.NewOpenVPNJob()
 	_, _ = s.cron.AddJob(cadenceOpenVPN, ovpnJob)
 	go ovpnJob.Run()
-
-	// Durable VPN daemon-sync queue: drains tasks recorded before this
-	// start (e.g. an inbound create whose panel restarted before its
-	// daemon materialised) and keeps retrying failed syncs in the
-	// background. The write endpoints only enqueue + kick.
-	service.StartVpnSyncWorker()
-
-	// OpenConnect (ocserv) accounting + enforcement
-	ocJob := job.NewOpenConnectJob()
-	_, _ = s.cron.AddJob(cadenceOpenConnect, ocJob)
-	go ocJob.Run()
-
-	// L2TP/IPsec accounting + enforcement
-	l2tpJob := job.NewL2TPJob()
-	go service.RunIKEv2FinalCollector(s.ctx)
-	_, _ = s.cron.AddJob(cadenceL2TP, l2tpJob)
-	go l2tpJob.Run()
-
-	// Combined cross-module quota enforcement (runs after the module jobs
-	// have folded their latest deltas; cadence documented in the service).
-	_, _ = s.cron.AddJob(cadenceSharedQuota, job.NewSharedQuotaJob())
 
 	// check client ips from log file every 10 sec
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
@@ -773,18 +749,8 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		Handler:           engine,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		// The write timeout must outlast the slowest legitimate API
-		// handler, not the fastest: on hosts with slow storage or a
-		// degraded systemd, a save whose daemon convergence still has
-		// synchronous remnants (or a large backup/restore) can take
-		// minutes, and a 30 s cap made the server kill the response
-		// connection mid-handler — the change had landed but the UI
-		// reported failure, the exact "saved but looks unsaved" bug
-		// class the async sync queues exist to remove. Handlers are
-		// expected to queue long work (see the VPN sync queue) and
-		// answer fast; this ceiling is the safety net, not the budget.
-		WriteTimeout: 10 * time.Minute,
-		IdleTimeout:  120 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go network.ServeHTTP(s.httpServer, listener, "Web server")
@@ -907,11 +873,6 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		st, err := ovpn.GetStatus()
 		if err == nil && st != nil && (st.Running || st.Installed) {
 			ovpn.EnsureNAT()
-			// Align the OpenVPN daemons with the registry: stop
-			// orphans left behind by a DB restore and daemons of
-			// disabled inbounds. Runs after every panel (re)start,
-			// including the restart a DB import schedules.
-			ovpn.ReconcileOpenVPNDaemons()
 		}
 	}()
 

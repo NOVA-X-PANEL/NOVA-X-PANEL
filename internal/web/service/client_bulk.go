@@ -885,11 +885,6 @@ func (s *ClientService) bulkAdjustInboundClients(
 type BulkDeleteResult struct {
 	Deleted int                `json:"deleted"`
 	Skipped []BulkDeleteReport `json:"skipped,omitempty"`
-	// VpnCleanupErrors lists clients whose record WAS deleted but whose
-	// VPN module rows could not be removed (the module delete path
-	// failed). The deletion stands; the entry exists so the orphaned
-	// rows are visible instead of silent.
-	VpnCleanupErrors []BulkDeleteReport `json:"vpnCleanupErrors,omitempty"`
 }
 
 type BulkDeleteReport struct {
@@ -1018,6 +1013,11 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 				}
 			}
 			if !keepTraffic && len(successEmails) > 0 {
+				// Preserve each client's usage in its owner's lifetime
+				// counter before the traffic rows disappear.
+				for _, email := range successEmails {
+					FlushClientTrafficUsage(tx, email)
+				}
 				for _, batch := range chunkStrings(successEmails, sqlInChunk) {
 					if e := tx.Where("email IN ?", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
 						return e
@@ -1036,22 +1036,6 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 		}); err != nil {
 			withdrawClientTombstones(successEmails...)
 			return result, needRestart, err
-		}
-	}
-
-	// Cascade: a deleted client's VPN module rows must not outlive the
-	// record — they keep entitlements and daemon credentials and would
-	// fold back into a subscription if the identity were reused. The
-	// record deletion has already committed, so a cascade failure
-	// cannot fail the delete; it is logged and reported per client.
-	for _, email := range successEmails {
-		rec := recordsByEmail[email]
-		if rec == nil {
-			continue
-		}
-		if err := s.cascadeDeleteVpnAttachments(rec.SubID, email); err != nil {
-			logger.Errorf("bulk delete: removing the VPN attachments of client %q failed: %v", email, err)
-			result.VpnCleanupErrors = append(result.VpnCleanupErrors, BulkDeleteReport{Email: email, Reason: err.Error()})
 		}
 	}
 
@@ -1690,26 +1674,17 @@ func (s *ClientService) BulkSetEnable(inboundSvc *InboundService, emails []strin
 				if e := tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Update("enable", enable).Error; e != nil {
 					return e
 				}
+				// Any enable change through here is a manual/admin action,
+				// never the quota sweep itself (it re-marks after disabling),
+				// so the quota_disabled mark is cleared with the toggle.
 				if e := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).
-					Updates(map[string]any{"enable": enable, "updated_at": now}).Error; e != nil {
+					Updates(map[string]any{"enable": enable, "quota_disabled": false, "updated_at": now}).Error; e != nil {
 					return e
 				}
 			}
 			return nil
 		}); err != nil {
 			return result, needRestart, err
-		}
-	}
-
-	// D3: flipping the record alone does not reach the VPN module
-	// rows — a disabled client kept its IKEv2 SA and L2TP PPP alive
-	// and could dial fresh. Flip the module identity too (all kinds);
-	// the per-kind UpdateClient re-renders secrets and enqueues the
-	// module sync that tears the live sessions down. A failure here
-	// does not undo the record flip (already committed); it is logged.
-	for _, email := range successEmails {
-		if _, err := NewUnifiedClientService().SetModuleIdentityEnable(email, enable); err != nil {
-			logger.Warningf("[BulkSetEnable] module identity enable flip failed for %s: %v", email, err)
 		}
 	}
 

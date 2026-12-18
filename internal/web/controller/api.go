@@ -209,15 +209,6 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	inbounds := api.Group("/inbounds")
 	a.inboundController = NewInboundController(inbounds)
 
-	// Unified inbound list (Xray + standalone VPN module registry rows in
-	// one list, kind-tagged) for the Inbounds page. Read-only aggregation;
-	// writes still dispatch to the per-kind endpoints.
-	unifiedInbounds := NewUnifiedInboundController()
-	api.GET("/unified-inbounds", requireAnyPanelPermission(
-		panelPermissionRequirement{Section: "inbounds", Permission: "view"},
-		panelPermissionRequirement{Section: "inbounds", Permission: "viewSimple"},
-	), unifiedInbounds.list)
-
 	clients := api.Group("/clients")
 	NewClientController(clients)
 	NewGroupController(clients)
@@ -260,18 +251,6 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	// OpenVPN Management (NOVA X PANEL)
 	openvpn := api.Group("/openvpn")
 	NewOpenVPNController(openvpn)
-
-	// OpenConnect / Cisco AnyConnect Management (NOVA X PANEL)
-	openconnect := api.Group("/openconnect")
-	NewOpenConnectController(openconnect)
-
-	// L2TP/IPsec Management (NOVA X PANEL)
-	l2tp := api.Group("/l2tp")
-	NewL2TPController(l2tp)
-
-	// Unified multi-module customer creation (NOVA X PANEL)
-	unifiedClients := api.Group("/unified-clients")
-	NewUnifiedClientController(unifiedClients)
 
 	// Extra routes
 	api.POST("/backuptotgbot", requireOwnerRole(), a.BackuptoTgbot)

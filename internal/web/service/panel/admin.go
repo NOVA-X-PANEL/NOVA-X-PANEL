@@ -20,10 +20,10 @@ import (
 
 type AdminService struct{}
 
-// adminUsageMu serializes the quota-usage sweep against an explicit
-// admin-quota reset, so a sweep that read the pre-reset offset can
-// never write the pre-reset usage back over the reset.
-var adminUsageMu sync.Mutex
+// adminQuotaMu serializes the usage sync against an explicit admin-quota
+// reset, so a sync that folded pre-reset traffic can never write the
+// pre-reset usage back over the reset (and vice versa).
+var adminQuotaMu sync.Mutex
 
 // AdminPayload is the create/update body for a panel account.
 type AdminPayload struct {
@@ -103,17 +103,9 @@ type AdminStats struct {
 	LimitedAdmins  int64 `json:"limitedAdmins"`
 }
 
-// adminQuotaUsed converts the raw aggregate of an admin's client
-// counters into the traffic counted against the admin's quota. The
-// reset offset is the aggregate captured at the last admin-quota
-// reset, so pre-reset client traffic is excluded without touching the
-// clients' own counters.
-func adminQuotaUsed(aggregate, resetOffset int64) int64 {
-	used := aggregate - resetOffset
-	if used < 0 {
-		return 0
-	}
-	return used
+// adminIsLimited reports whether an account has exhausted its data quota.
+func adminIsLimited(user *model.User) bool {
+	return user != nil && user.DataLimit > 0 && user.UsedBytes >= user.DataLimit
 }
 
 // adminUsageRow is one grouped aggregate over the clients table.
@@ -123,9 +115,11 @@ type adminUsageRow struct {
 	Count     int64
 }
 
-// adminUsageByOwner aggregates per-admin traffic and owned-client counts.
-// Clients carry owner_admin_id; their traffic lives in client_traffics, keyed
-// by email.
+// adminUsageByOwner aggregates per-admin owned-client counts (and, for
+// reference, the traffic of the clients an admin currently owns). The
+// counts feed the admin views; the traffic aggregate is NOT the admin's
+// usage anymore — usage is the lifetime counter maintained by
+// service.FoldAdminUsage, which deleting clients cannot rewind.
 func adminUsageByOwner(db *gorm.DB) (map[int]int64, map[int]int64, error) {
 	used := map[int]int64{}
 	counts := map[int]int64{}
@@ -156,38 +150,6 @@ func adminUsageByOwner(db *gorm.DB) (map[int]int64, map[int]int64, error) {
 			Group("owner_admin_id").
 			Scan(&ovpnUsage).Error; err == nil {
 			for _, row := range ovpnUsage {
-				if row.AdminID <= 0 {
-					continue
-				}
-				used[row.AdminID] += row.UsedBytes
-				counts[row.AdminID] += row.Count
-			}
-		}
-	}
-
-	// Aggregate the IPsec (L2TP/IKEv2 share one L2TPUser row per
-	// identity) and OpenConnect module counters by owner_admin_id.
-	// Without these the 5 s SyncAdminUsedBytes sweep under-counted an
-	// admin whose clients use L2TP or OpenConnect, so a client could
-	// exceed its admin's data limit through those protocols while the
-	// admin view still showed headroom (F2). The module counters are
-	// disjoint from client_traffics (Xray-only), so summing all four
-	// tables mirrors the folded per-client totals the Clients list
-	// shows.
-	for _, modModel := range []any{
-		&model.L2TPUser{},
-		&model.OpenConnectUser{},
-	} {
-		if !db.Migrator().HasTable(modModel) {
-			continue
-		}
-		var modUsage []adminUsageRow
-		if err := db.Model(modModel).
-			Select("owner_admin_id AS admin_id, COALESCE(SUM(COALESCE(up, 0) + COALESCE(down, 0)), 0) AS used_bytes, COUNT(*) AS count").
-			Where("owner_admin_id > 0").
-			Group("owner_admin_id").
-			Scan(&modUsage).Error; err == nil {
-			for _, row := range modUsage {
 				if row.AdminID <= 0 {
 					continue
 				}
@@ -233,19 +195,19 @@ func (s *AdminService) ownerRoleID(tx *gorm.DB) (int, error) {
 
 func adminToView(user *model.User, role *model.AdminRole, selfID int, usedBytes, totalUsers int64) *AdminView {
 	view := &AdminView{
-		Id:                 user.Id,
-		Username:           user.Username,
-		RoleId:             user.RoleId,
-		Status:             user.Status,
-		IsSelf:             user.Id == selfID,
-		DataLimit:          user.DataLimit,
-		UsedBytes:          usedBytes,
-		TotalUsers:         totalUsers,
-		Limited:            user.DataLimit > 0 && usedBytes >= user.DataLimit,
-		ApiAccess:          user.ApiAccess || (role != nil && role.OwnerRole),
+		Id:         user.Id,
+		Username:   user.Username,
+		RoleId:     user.RoleId,
+		Status:     user.Status,
+		IsSelf:     user.Id == selfID,
+		DataLimit:  user.DataLimit,
+		UsedBytes:  usedBytes,
+		TotalUsers: totalUsers,
+		Limited:    adminIsLimited(user),
+		ApiAccess:  user.ApiAccess || (role != nil && role.OwnerRole),
 		TelegramShopAccess: user.TelegramShopAccess || (role != nil && role.OwnerRole),
-		CreatedAt:          user.CreatedAt,
-		UpdatedAt:          user.UpdatedAt,
+		CreatedAt:  user.CreatedAt,
+		UpdatedAt:  user.UpdatedAt,
 	}
 	if role != nil {
 		view.RoleName = role.Name
@@ -286,15 +248,17 @@ func (s *AdminService) List() ([]*AdminView, error) {
 		}
 	}
 
-	used, counts, err := adminUsageByOwner(db)
+	// UsedBytes on the freshly loaded rows is the lifetime counter,
+	// already synced above; adminUsageByOwner now only supplies the
+	// live owned-client counts.
+	_, counts, err := adminUsageByOwner(db)
 	if err != nil {
 		return nil, err
 	}
 
 	out := make([]*AdminView, 0, len(users))
 	for i := range users {
-		quotaUsed := adminQuotaUsed(used[users[i].Id], users[i].UsageResetOffset)
-		out = append(out, adminToView(&users[i], roles[users[i].RoleId], 0, quotaUsed, counts[users[i].Id]))
+		out = append(out, adminToView(&users[i], roles[users[i].RoleId], 0, users[i].UsedBytes, counts[users[i].Id]))
 	}
 	return out, nil
 }
@@ -323,12 +287,11 @@ func (s *AdminService) Get(id int) (*AdminView, error) {
 		return nil, err
 	}
 	role, _ := s.roleByID(db, user.RoleId)
-	used, counts, err := adminUsageByOwner(db)
+	_, counts, err := adminUsageByOwner(db)
 	if err != nil {
 		return nil, err
 	}
-	quotaUsed := adminQuotaUsed(used[user.Id], user.UsageResetOffset)
-	return adminToView(&user, role, 0, quotaUsed, counts[user.Id]), nil
+	return adminToView(&user, role, 0, user.UsedBytes, counts[user.Id]), nil
 }
 
 // Stats summarises panel accounts, refreshing each account's aggregated usage
@@ -358,54 +321,52 @@ func (s *AdminService) Stats() (*AdminStats, error) {
 	return &stats, nil
 }
 
-// SyncAdminUsedBytes recomputes every account's quota usage (the
-// aggregate of its clients' counters since the last admin-quota reset)
-// and writes it back only when it changed. If an account has exceeded
-// its data limit and its role specifies disconnectUsersWhenLimited,
-// it auto-disables the admin's clients.
+// SyncAdminUsedBytes folds every account's newly accrued client traffic
+// into its lifetime usage counter and mirrors the result into used_bytes.
+// The lifetime counter only grows: deleting a client or resetting a
+// client's counters never hands traffic back (see
+// service.FoldAdminUsage). If an account has exceeded its data limit
+// and its role specifies disconnectUsersWhenLimited, it auto-disables the admin's clients.
 func (s *AdminService) SyncAdminUsedBytes() error {
-	adminUsageMu.Lock()
-	defer adminUsageMu.Unlock()
+	adminQuotaMu.Lock()
+	defer adminQuotaMu.Unlock()
+	return s.syncAdminUsedBytesLocked()
+}
+
+func (s *AdminService) syncAdminUsedBytesLocked() error {
 	db := database.GetDB()
-	used, _, err := adminUsageByOwner(db)
+	used, err := core.FoldAdminUsage(db)
 	if err != nil {
 		return err
 	}
 
 	var users []model.User
-	if err := db.Model(&model.User{}).Select("id", "used_bytes", "usage_reset_offset", "data_limit", "role_id").Find(&users).Error; err != nil {
+	if err := db.Model(&model.User{}).Select("id", "used_bytes", "data_limit", "role_id").Find(&users).Error; err != nil {
 		return err
 	}
 	for _, user := range users {
-		aggregate := used[user.Id]
-		offset := user.UsageResetOffset
-		next := adminQuotaUsed(aggregate, offset)
-		if next < user.UsedBytes {
-			// The aggregate dropped (a client's counters were reset,
-			// a client was deleted or transferred out). Shift the
-			// baseline down by the drop instead of rewinding the
-			// admin's quota usage: the traffic already counted stays
-			// counted, and the next bytes count immediately rather
-			// than refilling the old baseline for free. Only a
-			// deliberate admin-quota reset zeroes used_bytes.
-			offset = aggregate - user.UsedBytes
-			next = user.UsedBytes
+		next := used[user.Id]
+		if next < 0 {
+			next = 0
 		}
 
 		wasLimited := user.DataLimit > 0 && user.UsedBytes >= user.DataLimit
 		nowLimited := user.DataLimit > 0 && next >= user.DataLimit
 
-		if next != user.UsedBytes || offset != user.UsageResetOffset {
+		if next != user.UsedBytes {
 			if err := db.Model(&model.User{}).Where("id = ?", user.Id).
 				Updates(map[string]any{
-					"used_bytes":         next,
-					"usage_reset_offset": offset,
+					"used_bytes":          next,
+					"lifetime_used_bytes": next,
 				}).Error; err != nil {
 				return err
 			}
 		}
 
-		// Enforce disconnectUsersWhenLimited when data limit is reached
+		// Enforce disconnectUsersWhenLimited when data limit is reached.
+		// Quota disables are marked (quota_disabled) so a later quota reset
+		// or limit raise re-activates exactly these clients — never ones
+		// disabled manually.
 		if nowLimited {
 			// Reached limit: auto-disable all OpenVPN clients belonging to this admin
 			_, _ = s.disableOpenVPNUsersForQuota(user.Id)
@@ -420,10 +381,10 @@ func (s *AdminService) SyncAdminUsedBytes() error {
 				}
 			}
 		} else if wasLimited && !nowLimited {
-			// Traffic was reset / limit raised: re-activate OpenVPN clients
+			// Quota was reset / limit raised: re-activate only the
+			// quota-disabled clients.
 			_, _ = s.activateQuotaDisabledOpenVPNUsers(user.Id)
 
-			// re-activate clients
 			var role model.AdminRole
 			if db.Where("id = ?", user.RoleId).First(&role).Error == nil {
 				if features, ok := decodeRoleJSON(role.FeaturesJSON).(map[string]any); ok {
@@ -589,8 +550,8 @@ func (s *AdminService) Update(id int, payload AdminPayload) (*AdminView, error) 
 		wasLimited := user.DataLimit > 0 && user.UsedBytes >= user.DataLimit
 		isNowLimited := newLimit > 0 && user.UsedBytes >= newLimit
 		if wasLimited && !isNowLimited {
-			_, _ = s.ActivateAllDisabledOpenVPNUsers(id)
-			_, _ = s.ActivateAllDisabledUsers(id)
+			_, _ = s.activateQuotaDisabledOpenVPNUsers(id)
+			_, _ = s.activateQuotaDisabledUsers(id)
 		}
 		_ = s.SyncAdminUsedBytes()
 	}
@@ -682,49 +643,37 @@ func (s *AdminService) clientEmailsByAdminID(tx *gorm.DB, id int, enabled *bool)
 	return emails, nil
 }
 
-// ResetUsage resets only the admin's own traffic quota. It captures
-// the current aggregate of the admin's client counters as the new
-// reset offset and zeroes used_bytes, so only traffic generated after
-// this point counts against the admin's data limit. No client's
-// counters (Xray, OpenVPN, L2TP/IKEv2 or OpenConnect) are touched.
-// Clients are re-activated only when the admin was actually
-// quota-limited before the reset; clients disabled for other reasons
-// stay disabled.
+// ResetUsage resets only the admin's own traffic quota. The lifetime
+// counter is zeroed and every owned client's watermark is re-baselined
+// at its present counters, so only traffic generated after this point
+// counts against the admin's data limit. No client's counters (Xray or
+// OpenVPN) are touched — their historical usage stays exactly as it
+// was. Clients the quota sweep disabled (quota_disabled) are
+// re-activated; clients disabled manually stay disabled. Repeating the
+// reset is a no-op.
 func (s *AdminService) ResetUsage(id int) error {
 	if id <= 0 {
 		return errors.New("invalid admin id")
 	}
-	adminUsageMu.Lock()
-	defer adminUsageMu.Unlock()
+	adminQuotaMu.Lock()
+	defer adminQuotaMu.Unlock()
 	db := database.GetDB()
-	wasLimited := false
-	err := db.Transaction(func(tx *gorm.DB) error {
-		var user model.User
-		if err := tx.Where("id = ?", id).First(&user).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errors.New("admin not found")
-			}
-			return err
-		}
-		used, _, err := adminUsageByOwner(tx)
-		if err != nil {
-			return err
-		}
-		aggregate := used[id]
-		wasLimited = user.DataLimit > 0 &&
-			adminQuotaUsed(aggregate, user.UsageResetOffset) >= user.DataLimit
-		return tx.Model(&model.User{}).Where("id = ?", id).Updates(map[string]any{
-			"usage_reset_offset": aggregate,
-			"used_bytes":         0,
-		}).Error
-	})
-	if err != nil {
+
+	// Fold any not-yet-counted traffic first, so a client that just
+	// pushed the admin over the limit is quota-disabled (and marked)
+	// before the reset releases it, instead of the pending delta being
+	// silently forgiven while the client stays unmarked.
+	if err := s.syncAdminUsedBytesLocked(); err != nil {
 		return err
 	}
-	if wasLimited {
-		_, _ = s.activateQuotaDisabledOpenVPNUsers(id)
-		_, _ = s.activateQuotaDisabledUsers(id)
+	if err := core.ResetAdminLifetimeUsage(db, id); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("admin not found")
+		}
+		return err
 	}
+	_, _ = s.activateQuotaDisabledOpenVPNUsers(id)
+	_, _ = s.activateQuotaDisabledUsers(id)
 	return nil
 }
 
@@ -810,7 +759,8 @@ func (s *AdminService) DisableAllActiveOpenVPNUsers(id int) (int64, error) {
 	if len(users) == 0 {
 		return 0, nil
 	}
-	res := db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ? AND enable = ?", id, true).Updates(map[string]any{"enable": false, "quota_disabled": false})
+	res := db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ? AND enable = ?", id, true).
+		Updates(map[string]any{"enable": false, "quota_disabled": false})
 	if res.Error != nil {
 		return 0, res.Error
 	}
@@ -827,7 +777,8 @@ func (s *AdminService) ActivateAllDisabledOpenVPNUsers(id int) (int64, error) {
 		return 0, nil
 	}
 	db := database.GetDB()
-	res := db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ? AND enable = ?", id, false).Updates(map[string]any{"enable": true, "quota_disabled": false})
+	res := db.Model(&model.OpenVPNUser{}).Where("owner_admin_id = ? AND enable = ?", id, false).
+		Updates(map[string]any{"enable": true, "quota_disabled": false})
 	if res.Error != nil {
 		return 0, res.Error
 	}

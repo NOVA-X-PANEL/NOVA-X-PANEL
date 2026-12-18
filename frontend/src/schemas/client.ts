@@ -21,14 +21,6 @@ export const ClientTrafficSchema = z.object({
   resetCount: z.number().optional(),
 });
 
-// One VPN inbound badge on a clients-list row (kind + registry id +
-// remark), folded server-side from the client's module rows.
-export const ClientVpnAttachmentSchema = z.object({
-  kind: z.string(),
-  inboundId: z.number().int(),
-  remark: z.string().optional(),
-});
-
 export const ClientRecordSchema = z
   .object({
     id: z.number().optional(),
@@ -40,8 +32,6 @@ export const ClientRecordSchema = z
     auth: z.string().optional(),
     flow: z.string().optional(),
     security: z.string().optional(),
-    // Host rules the client is bound to; null/omitted preserves, empty clears.
-    clientHostRuleIds: z.array(z.number().int()).nullable().optional(),
     totalGB: z.number().optional(),
     expiryTime: z.number().optional(),
     limitIp: z.number().optional(),
@@ -69,10 +59,6 @@ export const ClientRecordSchema = z
     adTag: z.string().optional(),
     createdAt: z.number().optional(),
     updatedAt: z.number().optional(),
-    // Clients-list rows only: the VPN module inbounds folded onto this
-    // identity, and whether the row exists purely as module users.
-    vpnAttachments: z.array(ClientVpnAttachmentSchema).optional(),
-    moduleOnly: z.boolean().optional(),
   })
   .loose();
 
@@ -222,43 +208,11 @@ export const ExternalLinkListSchema = z
 // two different addresses when one identity holds both a WireGuard and an
 // AmneziaWG attachment at once -- this is what lets the edit form show each
 // protocol's real, distinct address instead of one ambiguous shared field.
-// Per-kind VPN registry inbound ids attached to a client (the standalone
-// OpenVPN / OpenConnect / IKEv2 / L2TP modules), carried additively on the
-// hydrate payload and submitted back by the client form's unified picker.
-// A kind key is present only when that kind is represented in the payload;
-// an absent kind must be left untouched by the backend sync.
-export const ClientVpnInboundSelectionSchema = z.object({
-  openvpn: z.array(z.number().int()).optional(),
-  openconnect: z.array(z.number().int()).optional(),
-  ikev2: z.array(z.number().int()).optional(),
-  l2tp: z.array(z.number().int()).optional(),
-});
-
-// Explicit per-kind module credentials from the client form. Today
-// only OpenVPN carries them: when a selected OpenVPN inbound signs
-// users in with username+password, the form collects the pair instead
-// of letting the backend derive a username from the email and invent
-// a password. The pair is OPTIONAL (fixed13): an empty pair — or
-// certOnly set — means certificate-only sign-in, where the client
-// certificate is the sole credential.
-export const ClientVpnCredentialsSchema = z.object({
-  openvpn: z
-    .object({
-      username: z.string(),
-      password: z.string(),
-      certOnly: z.boolean().optional(),
-    })
-    .optional(),
-});
-
 export const ClientHydrateSchema = z.object({
   client: ClientRecordSchema,
   inboundIds: nullableNumberArray,
   externalLinks: ExternalLinkListSchema.optional(),
   tunnelAllowedIPs: z.record(z.number().int(), z.string()).optional(),
-  vpnInboundIds: ClientVpnInboundSelectionSchema.optional(),
-  vpnCredentials: ClientVpnCredentialsSchema.optional(),
-  moduleOnly: z.boolean().optional(),
 });
 
 export const BulkAdjustResultSchema = z.object({
@@ -370,8 +324,6 @@ export const ClientFormSchema = z.object({
   auth: z.string(),
   flow: z.string(),
   security: z.string(),
-  // Host rules the client is bound to; null/omitted preserves, empty clears.
-  clientHostRuleIds: z.array(z.number().int()).nullable().optional(),
   reverseTag: z.string(),
   totalGB: z.number().min(0),
   delayedStart: z.boolean(),
@@ -459,9 +411,6 @@ export type ExternalLink = z.infer<typeof ExternalLinkSchema>;
 export type ClientsSummary = z.infer<typeof ClientsSummarySchema>;
 export type ClientPageResponse = z.infer<typeof ClientPageResponseSchema>;
 export type ClientHydrate = z.infer<typeof ClientHydrateSchema>;
-export type ClientVpnInboundSelection = z.infer<typeof ClientVpnInboundSelectionSchema>;
-export type ClientVpnCredentials = z.infer<typeof ClientVpnCredentialsSchema>;
-export type ClientVpnAttachment = z.infer<typeof ClientVpnAttachmentSchema>;
 export type BulkAdjustResult = z.infer<typeof BulkAdjustResultSchema>;
 export type BulkDeleteResult = z.infer<typeof BulkDeleteResultSchema>;
 export type BulkSetEnableResult = z.infer<typeof BulkSetEnableResultSchema>;

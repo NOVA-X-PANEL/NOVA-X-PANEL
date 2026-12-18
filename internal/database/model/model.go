@@ -49,14 +49,30 @@ type User struct {
 	Status string `json:"status" gorm:"column:status;default:active;index"`
 
 	// DataLimit caps the traffic the clients owned by this account may use;
-	// 0 means unlimited. UsedBytes is the traffic counted against that
-	// limit since the last admin-quota reset: the aggregate traffic of
-	// those clients minus UsageResetOffset, the aggregate captured at
-	// that reset. Resetting the admin quota therefore never rewrites any
-	// client's own counters. An account over its limit is "limited" and
-	// can be blocked/disconnected per its role's feature flags.
-	DataLimit        int64 `json:"dataLimit" gorm:"column:data_limit;default:0"`
-	UsedBytes        int64 `json:"usedBytes" gorm:"column:used_bytes;default:0"`
+	// 0 means unlimited. UsedBytes mirrors LifetimeUsedBytes: the traffic
+	// folded from this account's clients since the last admin-quota reset.
+	// It only grows between resets — deleting a client or resetting a
+	// client's counters never rewinds it, so a data limit cannot be dodged
+	// by recreating clients. Only the owner's explicit quota reset zeroes
+	// it, and that reset never rewrites any client's own counters. An
+	// account over its limit is "limited" and can be blocked/disconnected
+	// per its role's feature flags.
+	DataLimit int64 `json:"dataLimit" gorm:"column:data_limit;default:0"`
+	UsedBytes int64 `json:"usedBytes" gorm:"column:used_bytes;default:0"`
+
+	// LifetimeUsedBytes is the monotonic accumulator behind UsedBytes,
+	// fed by the watermark fold in service.FoldAdminUsage. UsageSeeded
+	// marks that this account's pre-fold aggregate (the old UsedBytes)
+	// has been adopted as the lifetime baseline.
+	LifetimeUsedBytes int64 `json:"lifetimeUsedBytes" gorm:"column:lifetime_used_bytes;default:0"`
+	UsageSeeded       bool  `json:"usageSeeded" gorm:"column:usage_seeded;default:false"`
+
+	// UsageResetOffset is the offset-model equivalent of the lifetime
+	// counter: aggregate client counters minus UsedBytes. Builds that
+	// accounted admin quota as (aggregate - offset) wrote it; this build
+	// keeps it maintained on every fold/reset so a database can move
+	// between the two models without its quota state changing. The
+	// authoritative counter here is LifetimeUsedBytes/UsedBytes.
 	UsageResetOffset int64 `json:"-" gorm:"column:usage_reset_offset;default:0"`
 
 	// PermissionOverridesJSON stores per-account limit overrides (e.g. max_users,
@@ -966,9 +982,6 @@ type Client struct {
 	PrivateKey string         `json:"privateKey,omitempty"`
 	PublicKey  string         `json:"publicKey,omitempty"`
 	AllowedIPs []string       `json:"allowedIPs,omitempty"`
-	// ClientHostRuleIds binds the client to these host rules, one link each; nil preserves, empty
-	// clears, and bindings with no usable host leave that inbound out of the subscription.
-	ClientHostRuleIds []int `json:"clientHostRuleIds,omitempty" example:"[1,2]"`
 	// AllowedIPsByInbound optionally overrides AllowedIPs on a per-inbound
 	// basis, keyed by inbound id. Lets one identity attached to both
 	// WireGuard and AmneziaWG carry two genuinely different addresses in a
@@ -1005,40 +1018,39 @@ type Client struct {
 }
 
 type ClientRecord struct {
-	Id                int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Email             string `json:"email" gorm:"uniqueIndex;not null"`
-	SubID             string `json:"subId" gorm:"index;column:sub_id"`
-	UUID              string `json:"uuid" gorm:"column:uuid"`
-	Password          string `json:"password"`
-	Auth              string `json:"auth"`
-	Flow              string `json:"flow"`
-	Security          string `json:"security"`
-	Reverse           string `json:"reverse" gorm:"column:reverse"`
-	ClientHostRuleIds []int  `json:"clientHostRuleIds,omitempty" gorm:"serializer:json;column:client_host_rule_ids" example:"[1,2]"`
-	PrivateKey        string `json:"privateKey" gorm:"column:wg_private_key"`
-	PublicKey         string `json:"publicKey" gorm:"column:wg_public_key"`
-	AllowedIPs        string `json:"allowedIPs" gorm:"column:wg_allowed_ips"`
-	PreSharedKey      string `json:"preSharedKey" gorm:"column:wg_pre_shared_key"`
-	KeepAlive         int    `json:"keepAlive" gorm:"column:wg_keep_alive;default:0"`
-	ForwardedPorts    string `json:"forwardedPorts" gorm:"column:wg_forwarded_ports"`
-	Secret            string `json:"secret" gorm:"column:secret"`
-	AdTag             string `json:"adTag" gorm:"column:ad_tag;default:''"`
-	LimitIP           int    `json:"limitIp" gorm:"column:limit_ip"`
-	LimitHwid         int    `json:"limitHwid" gorm:"column:limit_hwid;default:0"`
-	TotalGB           int64  `json:"totalGB" gorm:"column:total_gb"`
-	ExpiryTime        int64  `json:"expiryTime" gorm:"column:expiry_time"`
-	Enable            bool   `json:"enable" gorm:"default:true"`
-	TgID              int64  `json:"tgId" gorm:"column:tg_id;index:idx_clients_tg_id"`
-	Group             string `json:"group" gorm:"column:group_name;default:'';index:idx_client_record_group"`
-	Comment           string `json:"comment"`
-	Reset             int    `json:"reset" gorm:"default:0"`
-	ResetDay          int    `json:"resetDay" gorm:"column:reset_day;default:0"`
-	ResetWeekday      int    `json:"resetWeekday" gorm:"column:reset_weekday;default:0"`
-	ResetMax          int    `json:"resetMax" gorm:"column:reset_max;default:0"`
-	TrafficReset      string `json:"trafficReset" gorm:"column:traffic_reset;default:never;index:idx_clients_traffic_reset"`
-	TrafficResetDay   int    `json:"trafficResetDay" gorm:"column:traffic_reset_day;default:1"`
-	CreatedAt         int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
-	UpdatedAt         int64  `json:"updatedAt" gorm:"autoUpdateTime:milli"`
+	Id              int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	Email           string `json:"email" gorm:"uniqueIndex;not null"`
+	SubID           string `json:"subId" gorm:"index;column:sub_id"`
+	UUID            string `json:"uuid" gorm:"column:uuid"`
+	Password        string `json:"password"`
+	Auth            string `json:"auth"`
+	Flow            string `json:"flow"`
+	Security        string `json:"security"`
+	Reverse         string `json:"reverse" gorm:"column:reverse"`
+	PrivateKey      string `json:"privateKey" gorm:"column:wg_private_key"`
+	PublicKey       string `json:"publicKey" gorm:"column:wg_public_key"`
+	AllowedIPs      string `json:"allowedIPs" gorm:"column:wg_allowed_ips"`
+	PreSharedKey    string `json:"preSharedKey" gorm:"column:wg_pre_shared_key"`
+	KeepAlive       int    `json:"keepAlive" gorm:"column:wg_keep_alive;default:0"`
+	ForwardedPorts  string `json:"forwardedPorts" gorm:"column:wg_forwarded_ports"`
+	Secret          string `json:"secret" gorm:"column:secret"`
+	AdTag           string `json:"adTag" gorm:"column:ad_tag;default:''"`
+	LimitIP         int    `json:"limitIp" gorm:"column:limit_ip"`
+	LimitHwid       int    `json:"limitHwid" gorm:"column:limit_hwid;default:0"`
+	TotalGB         int64  `json:"totalGB" gorm:"column:total_gb"`
+	ExpiryTime      int64  `json:"expiryTime" gorm:"column:expiry_time"`
+	Enable          bool   `json:"enable" gorm:"default:true"`
+	TgID            int64  `json:"tgId" gorm:"column:tg_id;index:idx_clients_tg_id"`
+	Group           string `json:"group" gorm:"column:group_name;default:'';index:idx_client_record_group"`
+	Comment         string `json:"comment"`
+	Reset           int    `json:"reset" gorm:"default:0"`
+	ResetDay        int    `json:"resetDay" gorm:"column:reset_day;default:0"`
+	ResetWeekday    int    `json:"resetWeekday" gorm:"column:reset_weekday;default:0"`
+	ResetMax        int    `json:"resetMax" gorm:"column:reset_max;default:0"`
+	TrafficReset    string `json:"trafficReset" gorm:"column:traffic_reset;default:never;index:idx_clients_traffic_reset"`
+	TrafficResetDay int    `json:"trafficResetDay" gorm:"column:traffic_reset_day;default:1"`
+	CreatedAt       int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
+	UpdatedAt       int64  `json:"updatedAt" gorm:"autoUpdateTime:milli"`
 	// OwnerAdminId binds this client to the panel admin (model.User) that
 	// created it. 0 means the client is owned by the owner role / unassigned
 	// (NOVA X PANEL RBAC: non-owner admins only see clients they own).
@@ -1165,15 +1177,9 @@ type InboundFallback struct {
 func (InboundFallback) TableName() string { return "inbound_fallbacks" }
 
 type Host struct {
-	Id        int    `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
-	GroupId   string `json:"groupId" form:"groupId" gorm:"column:group_id;index"`
-	InboundId int    `json:"inboundId" form:"inboundId" gorm:"index;not null;column:inbound_id" validate:"required" example:"1"`
-	// InboundKind disambiguates InboundId: "" (or the legacy value "xray")
-	// targets an Xray inbound in the inbounds table; one of the VPN kinds
-	// (openvpn/openconnect/ikev2/l2tp) targets a VpnInbound row, whose ids
-	// live in a different table with colliding numeric ids. All rows
-	// written before this column existed are Xray hosts.
-	InboundKind       string   `json:"inboundKind" form:"inboundKind" gorm:"column:inbound_kind;default:'';index"`
+	Id                int      `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
+	GroupId           string   `json:"groupId" form:"groupId" gorm:"column:group_id;index"`
+	InboundId         int      `json:"inboundId" form:"inboundId" gorm:"index;not null;column:inbound_id" validate:"required" example:"1"`
 	SortOrder         int      `json:"sortOrder" form:"sortOrder" gorm:"default:0;column:sort_order"`
 	Remark            string   `json:"remark" form:"remark" validate:"required,max=256" example:"cdn-front"`
 	ServerDescription string   `json:"serverDescription" form:"serverDescription" gorm:"column:server_description" validate:"omitempty,max=64"`
@@ -1186,8 +1192,6 @@ type Host struct {
 
 	Security               string   `json:"security" form:"security" gorm:"default:same" validate:"omitempty,oneof=same tls none reality" example:"same"`
 	Sni                    string   `json:"sni" form:"sni"`
-	Snis                   []string `json:"snis,omitempty" form:"snis" gorm:"serializer:json;column:snis"`
-	SniSharedRandom        bool     `json:"sniSharedRandom" form:"sniSharedRandom" gorm:"column:sni_shared_random"`
 	HostHeader             string   `json:"hostHeader" form:"hostHeader" gorm:"column:host_header"`
 	Path                   string   `json:"path" form:"path"`
 	Alpn                   []string `json:"alpn" form:"alpn" gorm:"serializer:json"`
@@ -1215,7 +1219,6 @@ type Host struct {
 	MihomoIpVersion string `json:"mihomoIpVersion" form:"mihomoIpVersion" gorm:"column:mihomo_ip_version" validate:"omitempty,oneof=dual ipv4 ipv6 ipv4-prefer ipv6-prefer"`
 	MihomoX25519    bool   `json:"mihomoX25519" form:"mihomoX25519" gorm:"column:mihomo_x25519"`
 	ShuffleHost     bool   `json:"shuffleHost" form:"shuffleHost" gorm:"column:shuffle_host"`
-	RandomCount     int    `json:"randomCount" form:"randomCount" gorm:"default:1;column:random_count" example:"1"`
 
 	NodeGuids []string `json:"nodeGuids,omitempty" form:"nodeGuids" gorm:"serializer:json;column:node_guids"`
 
@@ -1224,42 +1227,6 @@ type Host struct {
 }
 
 func (Host) TableName() string { return "hosts" }
-
-// VPNKind returns the VPN inbound kind this host targets, or "" when the
-// host targets an Xray inbound (the empty legacy value, or "xray").
-func (h *Host) VPNKind() string {
-	switch h.InboundKind {
-	case VpnInboundKindOpenVPN, VpnInboundKindOpenConnect, VpnInboundKindIKEv2, VpnInboundKindL2TP:
-		return h.InboundKind
-	}
-	return ""
-}
-
-// NormalizeHostInboundKind canonicalises a host target kind: a VPN kind
-// passes through; anything else collapses to the Xray value "".
-func NormalizeHostInboundKind(kind string) string {
-	switch kind {
-	case VpnInboundKindOpenVPN, VpnInboundKindOpenConnect, VpnInboundKindIKEv2, VpnInboundKindL2TP:
-		return kind
-	}
-	return ""
-}
-
-// HostXrayKindCondition is the SQL fragment selecting the hosts that
-// target Xray inbounds. Every query that resolves hosts by inbound id
-// for the Xray side must carry it: VPN hosts share the same inbound_id
-// column while pointing at a different table, so an unfiltered lookup
-// would leak them into Xray subscriptions (and vice versa).
-const HostXrayKindCondition = "(inbound_kind = '' OR inbound_kind = 'xray')"
-
-// HostTombstone keeps the inbound a deleted host served, so a client still bound to that host
-// fails closed on that inbound alone.
-type HostTombstone struct {
-	HostId    int `json:"hostId" gorm:"primaryKey;autoIncrement:false;column:host_id"`
-	InboundId int `json:"inboundId" gorm:"not null;column:inbound_id"`
-}
-
-func (HostTombstone) TableName() string { return "host_tombstones" }
 
 // KeepAliveSeconds is the client's PersistentKeepalive, 0 when unset.
 func (c Client) KeepAliveSeconds() int {
@@ -1284,30 +1251,29 @@ func nonZeroKeepAlive(seconds int) *int {
 
 func (c *Client) ToRecord() *ClientRecord {
 	rec := &ClientRecord{
-		Email:             c.Email,
-		OwnerAdminId:      c.OwnerAdminId,
-		SubID:             c.SubID,
-		UUID:              c.ID,
-		Password:          c.Password,
-		Auth:              c.Auth,
-		Flow:              c.Flow,
-		Security:          c.Security,
-		ClientHostRuleIds: CloneClientHostRuleIds(c.ClientHostRuleIds),
-		LimitIP:           c.LimitIP,
-		TotalGB:           c.TotalGB,
-		ExpiryTime:        c.ExpiryTime,
-		Enable:            c.Enable,
-		TgID:              c.TgID,
-		Group:             c.Group,
-		Comment:           c.Comment,
-		Reset:             c.Reset,
-		ResetDay:          c.ResetDay,
-		ResetWeekday:      c.ResetWeekday,
-		ResetMax:          c.ResetMax,
-		TrafficReset:      c.TrafficReset,
-		TrafficResetDay:   c.TrafficResetDay,
-		CreatedAt:         c.CreatedAt,
-		UpdatedAt:         c.UpdatedAt,
+		Email:           c.Email,
+		OwnerAdminId:    c.OwnerAdminId,
+		SubID:           c.SubID,
+		UUID:            c.ID,
+		Password:        c.Password,
+		Auth:            c.Auth,
+		Flow:            c.Flow,
+		Security:        c.Security,
+		LimitIP:         c.LimitIP,
+		TotalGB:         c.TotalGB,
+		ExpiryTime:      c.ExpiryTime,
+		Enable:          c.Enable,
+		TgID:            c.TgID,
+		Group:           c.Group,
+		Comment:         c.Comment,
+		Reset:           c.Reset,
+		ResetDay:        c.ResetDay,
+		ResetWeekday:    c.ResetWeekday,
+		ResetMax:        c.ResetMax,
+		TrafficReset:    c.TrafficReset,
+		TrafficResetDay: c.TrafficResetDay,
+		CreatedAt:       c.CreatedAt,
+		UpdatedAt:       c.UpdatedAt,
 
 		PrivateKey:     c.PrivateKey,
 		PublicKey:      c.PublicKey,
@@ -1345,30 +1311,29 @@ func splitWireguardAllowedIPs(csv string) []string {
 
 func (r *ClientRecord) ToClient() *Client {
 	c := &Client{
-		ID:                r.UUID,
-		Email:             r.Email,
-		OwnerAdminId:      r.OwnerAdminId,
-		SubID:             r.SubID,
-		Password:          r.Password,
-		Auth:              r.Auth,
-		Flow:              r.Flow,
-		Security:          r.Security,
-		ClientHostRuleIds: CloneClientHostRuleIds(r.ClientHostRuleIds),
-		LimitIP:           r.LimitIP,
-		TotalGB:           r.TotalGB,
-		ExpiryTime:        r.ExpiryTime,
-		Enable:            r.Enable,
-		TgID:              r.TgID,
-		Group:             r.Group,
-		Comment:           r.Comment,
-		Reset:             r.Reset,
-		ResetDay:          r.ResetDay,
-		ResetWeekday:      r.ResetWeekday,
-		ResetMax:          r.ResetMax,
-		TrafficReset:      r.TrafficReset,
-		TrafficResetDay:   r.TrafficResetDay,
-		CreatedAt:         r.CreatedAt,
-		UpdatedAt:         r.UpdatedAt,
+		ID:              r.UUID,
+		Email:           r.Email,
+		OwnerAdminId:    r.OwnerAdminId,
+		SubID:           r.SubID,
+		Password:        r.Password,
+		Auth:            r.Auth,
+		Flow:            r.Flow,
+		Security:        r.Security,
+		LimitIP:         r.LimitIP,
+		TotalGB:         r.TotalGB,
+		ExpiryTime:      r.ExpiryTime,
+		Enable:          r.Enable,
+		TgID:            r.TgID,
+		Group:           r.Group,
+		Comment:         r.Comment,
+		Reset:           r.Reset,
+		ResetDay:        r.ResetDay,
+		ResetWeekday:    r.ResetWeekday,
+		ResetMax:        r.ResetMax,
+		TrafficReset:    r.TrafficReset,
+		TrafficResetDay: r.TrafficResetDay,
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
 
 		PrivateKey:     r.PrivateKey,
 		PublicKey:      r.PublicKey,
@@ -1386,69 +1351,6 @@ func (r *ClientRecord) ToClient() *Client {
 		}
 	}
 	return c
-}
-
-// CloneClientHostRuleIds copies a host binding list, preserving the
-// nil vs empty distinction so an explicit clear is not confused with unset.
-func CloneClientHostRuleIds(in []int) []int {
-	if in == nil {
-		return nil
-	}
-	out := make([]int, len(in))
-	copy(out, in)
-	return out
-}
-
-// NormalizeClientHostRuleIds drops non-positive and repeated ids, keeping order; nil stays nil,
-// since nil means "leave the stored binding alone" and empty clears it.
-func NormalizeClientHostRuleIds(in []int) []int {
-	if in == nil {
-		return nil
-	}
-	out := make([]int, 0, len(in))
-	seen := make(map[int]struct{}, len(in))
-	for _, id := range in {
-		if _, dup := seen[id]; id <= 0 || dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-	}
-	return out
-}
-
-// equalClientHostRuleIds compares binding lists as sets of positive ids.
-func equalClientHostRuleIds(a, b []int) bool {
-	na, nb := NormalizeClientHostRuleIds(a), NormalizeClientHostRuleIds(b)
-	if len(na) != len(nb) {
-		return false
-	}
-	seen := make(map[int]int, len(na))
-	for _, id := range na {
-		seen[id]++
-	}
-	for _, id := range nb {
-		seen[id]--
-		if seen[id] < 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// EncodeClientHostRuleIds marshals ids into the JSON text stored by raw
-// column writes (Update/Updates), which bypass GORM's serializer.
-func EncodeClientHostRuleIds(ids []int) string {
-	b, err := json.Marshal(ids)
-	if err != nil {
-		return "null"
-	}
-	return string(b)
-}
-
-// EffectiveClientHostRuleIds returns the client's bound host rule ids, deduplicated, in order.
-func EffectiveClientHostRuleIds(c Client) []int {
-	return NormalizeClientHostRuleIds(c.ClientHostRuleIds)
 }
 
 type ClientMergeConflict struct {
@@ -1540,13 +1442,6 @@ func MergeClientRecord(existing *ClientRecord, incoming *ClientRecord) []ClientM
 			existing.Security = incoming.Security
 		}
 	}
-	if !equalClientHostRuleIds(existing.ClientHostRuleIds, incoming.ClientHostRuleIds) && incoming.ClientHostRuleIds != nil {
-		if incomingNewer || existing.ClientHostRuleIds == nil {
-			keep("clientHostRuleIds", existing.ClientHostRuleIds, incoming.ClientHostRuleIds, incoming.ClientHostRuleIds)
-			existing.ClientHostRuleIds = CloneClientHostRuleIds(incoming.ClientHostRuleIds)
-		}
-	}
-	existing.ClientHostRuleIds = NormalizeClientHostRuleIds(existing.ClientHostRuleIds)
 	if existing.SubID != incoming.SubID && incoming.SubID != "" {
 		if incomingNewer || existing.SubID == "" {
 			existing.SubID = incoming.SubID

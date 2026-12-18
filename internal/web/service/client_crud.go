@@ -169,8 +169,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		return false, err
 	}
 	normalizeClientTrafficReset(&client)
-	client.ClientHostRuleIds = model.NormalizeClientHostRuleIds(client.ClientHostRuleIds)
-	if len(payload.InboundIds) == 0 && !payload.AllowNoInbounds {
+	if len(payload.InboundIds) == 0 {
 		return false, common.NewError("at least one inbound is required")
 	}
 
@@ -258,38 +257,9 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		// already existed, and a create the panel reported as failed must not.
 		return needRestart, fanoutErr
 	}
-	if len(adds) == 0 && !emailTaken {
-		// VPN-only create (AllowNoInbounds): no inbound fan-out exists to
-		// persist the client record, so write the detached record directly.
-		// fillProtocolDefaults never ran, so mint the shared UUID here.
-		if client.ID == "" {
-			client.ID = uuid.NewString()
-			payload.Client.ID = client.ID
-		}
-		rec := client.ToRecord()
-		if err := database.GetDB().Create(rec).Error; err != nil {
-			return needRestart, err
-		}
-		if !client.Enable {
-			// gorm's default:true drops an explicit false on insert (#6478);
-			// restate it, mirroring the inbound link path.
-			if err := database.GetDB().Model(&model.ClientRecord{}).
-				Where("id = ?", rec.Id).UpdateColumn("enable", false).Error; err != nil {
-				return needRestart, err
-			}
-		}
-	}
 	// A re-created email is a live identity again: a delete tombstone left
 	// standing makes the next node merge prune the new client's inbound links.
 	withdrawClientTombstones(client.Email)
-	// nil means omitted and preserves the stored binding.
-	if client.ClientHostRuleIds != nil {
-		if err := database.GetDB().Model(&model.ClientRecord{}).
-			Where("email = ?", client.Email).
-			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error; err != nil {
-			return needRestart, err
-		}
-	}
 	return needRestart, s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
 }
 
@@ -680,7 +650,6 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 		return false, err
 	}
 	normalizeClientTrafficReset(&updated)
-	updated.ClientHostRuleIds = model.NormalizeClientHostRuleIds(updated.ClientHostRuleIds)
 	if updated.SubID == "" {
 		updated.SubID = existing.SubID
 	}
@@ -817,30 +786,29 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 		if err := database.GetDB().Model(&model.ClientRecord{}).
 			Where("id = ?", id).
 			Updates(map[string]any{
-				"sub_id":               merged.SubID,
-				"uuid":                 merged.UUID,
-				"password":             merged.Password,
-				"auth":                 merged.Auth,
-				"secret":               merged.Secret,
-				"flow":                 merged.Flow,
-				"security":             merged.Security,
-				"client_host_rule_ids": model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
-				"wg_private_key":       merged.PrivateKey,
-				"wg_public_key":        merged.PublicKey,
-				"wg_allowed_ips":       merged.AllowedIPs,
-				"wg_pre_shared_key":    merged.PreSharedKey,
-				"wg_keep_alive":        merged.KeepAlive,
-				"limit_ip":             merged.LimitIP,
-				"total_gb":             merged.TotalGB,
-				"expiry_time":          merged.ExpiryTime,
-				"tg_id":                merged.TgID,
-				"comment":              merged.Comment,
-				"reset":                merged.Reset,
-				"reset_day":            merged.ResetDay,
-				"reset_weekday":        merged.ResetWeekday,
-				"reset_max":            merged.ResetMax,
-				"traffic_reset":        merged.TrafficReset,
-				"traffic_reset_day":    merged.TrafficResetDay,
+				"sub_id":            merged.SubID,
+				"uuid":              merged.UUID,
+				"password":          merged.Password,
+				"auth":              merged.Auth,
+				"secret":            merged.Secret,
+				"flow":              merged.Flow,
+				"security":          merged.Security,
+				"wg_private_key":    merged.PrivateKey,
+				"wg_public_key":     merged.PublicKey,
+				"wg_allowed_ips":    merged.AllowedIPs,
+				"wg_pre_shared_key": merged.PreSharedKey,
+				"wg_keep_alive":     merged.KeepAlive,
+				"limit_ip":          merged.LimitIP,
+				"total_gb":          merged.TotalGB,
+				"expiry_time":       merged.ExpiryTime,
+				"tg_id":             merged.TgID,
+				"comment":           merged.Comment,
+				"reset":             merged.Reset,
+				"reset_day":         merged.ResetDay,
+				"reset_weekday":     merged.ResetWeekday,
+				"reset_max":         merged.ResetMax,
+				"traffic_reset":     merged.TrafficReset,
+				"traffic_reset_day": merged.TrafficResetDay,
 			}).Error; err != nil {
 			return needRestart, err
 		}
@@ -879,6 +847,16 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 		return needRestart, err
 	}
 
+	// A manual enable toggle clears the quota_disabled mark: a client an
+	// operator re-enabled and later disabled by hand must not be
+	// auto re-activated by an admin-quota reset.
+	if updated.Enable != existing.Enable {
+		if err := database.GetDB().Model(&model.ClientRecord{}).
+			Where("id = ?", id).
+			UpdateColumn("quota_disabled", false).Error; err != nil {
+			return needRestart, err
+		}
+	}
 	if err := database.GetDB().Model(&model.ClientRecord{}).
 		Where("id = ?", id).
 		UpdateColumn("enable", updated.Enable).Error; err != nil {
@@ -966,6 +944,9 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 			return err
 		}
 		if !keepTraffic && existing.Email != "" {
+			// Preserve the client's usage in its owner's lifetime
+			// counter before the traffic row disappears.
+			FlushClientTrafficUsage(tx, existing.Email)
 			if err := tx.Where("email = ?", existing.Email).Delete(&xray.ClientTraffic{}).Error; err != nil {
 				return err
 			}
@@ -1195,6 +1176,9 @@ func (s *ClientService) DeleteByEmail(inboundSvc *InboundService, email string, 
 	}
 	if !keepTraffic {
 		db := database.GetDB()
+		// Preserve the client's usage in its owner's lifetime counter
+		// before the traffic row disappears.
+		FlushClientTrafficUsage(db, email)
 		if err := db.Where("email = ?", email).Delete(&xray.ClientTraffic{}).Error; err != nil {
 			return needRestart, err
 		}

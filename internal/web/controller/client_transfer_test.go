@@ -95,17 +95,6 @@ func TestOwnerTransfersClientToAdminAndKeepsRelatedData(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, row := range []any{
-		&model.OpenConnectUser{Name: "move-cisco", SubId: record.SubID, OwnerAdminId: from.Id, Up: 101, Down: 202, TotalGB: 5},
-		&model.L2TPUser{Name: "move-ipsec", SubId: record.SubID, OwnerAdminId: from.Id, Up: 303, Down: 404, TotalGB: 6},
-		&model.OpenConnectUser{Name: "different-sub", Email: email, SubId: "unrelated", OwnerAdminId: from.Id},
-		&model.L2TPUser{Name: "other-owner", SubId: record.SubID, OwnerAdminId: owner.Id},
-	} {
-		if err := db.Create(row).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	ownerRouter, ownerCookies := ownerGuidRegressionLogin(t, owner)
 	response := transferTestCall(t, ownerRouter, ownerCookies, http.MethodPost, "/clients/"+email+"/transfer", map[string]any{"adminId": to.Id})
 	var body struct {
@@ -130,25 +119,6 @@ func TestOwnerTransfersClientToAdminAndKeepsRelatedData(t *testing.T) {
 	if got.OwnerAdminId != int64(to.Id) || got.UUID != record.UUID || got.SubID != record.SubID || got.TotalGB != record.TotalGB || got.Comment != record.Comment {
 		t.Fatalf("client changed unexpectedly after transfer: %+v", got)
 	}
-	var oc model.OpenConnectUser
-	var ip model.L2TPUser
-	if err := db.Where("name = ?", "move-cisco").First(&oc).Error; err != nil || oc.OwnerAdminId != to.Id || oc.Up != 101 || oc.Down != 202 || oc.TotalGB != 5 {
-		t.Fatalf("Cisco transfer failed: %v", err)
-	}
-	if err := db.Where("name = ?", "move-ipsec").First(&ip).Error; err != nil || ip.OwnerAdminId != to.Id || ip.Up != 303 || ip.Down != 404 || ip.TotalGB != 6 {
-		t.Fatalf("IPsec transfer failed: %v", err)
-	}
-	for _, tc := range []struct {
-		m     any
-		name  string
-		owner int
-	}{{&model.OpenConnectUser{}, "different-sub", from.Id}, {&model.L2TPUser{}, "other-owner", owner.Id}} {
-		var n int64
-		if err := db.Model(tc.m).Where("name = ? AND owner_admin_id = ?", tc.name, tc.owner).Count(&n).Error; err != nil || n != 1 {
-			t.Fatalf("unrelated row changed: %s (%v)", tc.name, err)
-		}
-	}
-
 	var movedOVPN model.OpenVPNUser
 	if err := db.Where("email = ?", email).First(&movedOVPN).Error; err != nil {
 		t.Fatal(err)

@@ -25,18 +25,12 @@ import {
   InfoCircleOutlined,
   DeleteOutlined,
   SearchOutlined,
-  TeamOutlined,
 } from '@ant-design/icons';
 
-import { ColorUtils, HttpUtil, SizeFormatter } from '@/utils';
-import { InfinityIcon } from '@/components/ui';
+import { HttpUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 
 import { buildRowActionsMenu } from './RowActions';
-import { buildVpnRowActionsMenu, type VpnRowAction } from './VpnRowActions';
-import { buildBulkDeleteSelection, inboundRowKey } from './selection';
-import VpnInboundInfoModal from './VpnInboundInfoModal';
-import { kindLabelKey } from '../vpn/VpnInboundModals';
 import { useInboundColumns } from './useInboundColumns';
 import { buildHostRemarksByInboundId, formatHostRemarksLabel } from './helpers';
 import InboundStatsModal from './InboundStatsModal';
@@ -74,17 +68,10 @@ export default function InboundList({
   canCreate = true,
   canDelete = true,
   canResetUsage = true,
-  vpnInbounds = [],
-  canManageVpn = false,
-  onVpnRowAction,
-  onVpnSwitchEnable,
 }: InboundListProps) {
   const { t } = useTranslation();
   const [statsRecord, setStatsRecord] = useState<DBInboundRecord | null>(null);
-  const [vpnInfoRecord, setVpnInfoRecord] = useState<DBInboundRecord | null>(null);
-  // Selection is keyed by composite row keys: Xray ids and VPN
-  // registry ids are separate sequences that overlap numerically.
-  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
   // Node filter (#4997): 'all' shows everything, 0 is the local-panel
   // sentinel (inbounds without a nodeId), otherwise a node id. Session-only.
   const [nodeFilter, setNodeFilter] = useState<number | 'all'>('all');
@@ -117,40 +104,8 @@ export default function InboundList({
 
   const hostRemarksByInboundId = useMemo(() => buildHostRemarksByInboundId(hosts), [hosts]);
 
-  // VPN registry rows projected into the table's record shape. `id` is
-  // the registry id (its own sequence); vpnKind is the discriminator for
-  // rendering, actions and the composite row key.
-  const vpnRecords = useMemo<DBInboundRecord[]>(
-    () =>
-      vpnInbounds.map((row) => ({
-        id: row.id,
-        enable: row.enable,
-        remark: row.remark,
-        subSortIndex: 1,
-        port: row.port,
-        protocol: row.kind,
-        up: row.up ?? 0,
-        down: row.down ?? 0,
-        total: 0,
-        expiryTime: 0,
-        _expiryTime: null,
-        nodeId: null,
-        settings: null,
-        streamSettings: null,
-        vpnKind: row.kind,
-        vpnName: row.name,
-        vpnProto: row.proto,
-        vpnSubnet: row.subnet,
-        vpnRemoteHost: row.remoteHost,
-        vpnRemotePort: row.remotePort,
-        vpnIsDefault: row.isDefault,
-        vpnClientCount: row.clientCount ?? 0,
-      })),
-    [vpnInbounds],
-  );
-
   const visibleInbounds = useMemo(() => {
-    let list: DBInboundRecord[] = [...dbInbounds, ...vpnRecords].sort((a, b) => a.id - b.id);
+    let list = dbInbounds;
     if (nodeFilter === 0) list = list.filter((ib) => ib.nodeId == null);
     else if (nodeFilter !== 'all') list = list.filter((ib) => ib.nodeId === nodeFilter);
     const q = searchKey.trim().toLowerCase();
@@ -159,38 +114,10 @@ export default function InboundList({
       if ((ib.remark || '').toLowerCase().includes(q)) return true;
       if (String(ib.port).includes(q)) return true;
       if ((ib.protocol || '').toLowerCase().includes(q)) return true;
-      if (ib.vpnKind) {
-        if ((ib.vpnName || '').toLowerCase().includes(q)) return true;
-        return ib.vpnKind.includes(q);
-      }
       const hostRemarks = hostRemarksByInboundId.get(ib.id) ?? [];
       return hostRemarks.some((remark) => remark.toLowerCase().includes(q));
     });
-  }, [dbInbounds, vpnRecords, nodeFilter, searchKey, hostRemarksByInboundId]);
-
-  // Bulk selection covers every row family, each under its own
-  // permission gate: Xray rows need canDelete, VPN rows canManageVpn.
-  const rowSelectable = useCallback(
-    (ib: DBInboundRecord) => (ib.vpnKind ? canManageVpn : canDelete),
-    [canDelete, canManageVpn],
-  );
-  const visibleSelectable = useMemo(
-    () => visibleInbounds.filter(rowSelectable),
-    [visibleInbounds, rowSelectable],
-  );
-
-  // The VPN 'info' action is served locally (read-only details modal);
-  // every other VPN action goes to the page handler.
-  const handleVpnRowAction = useCallback(
-    (action: { key: VpnRowAction; dbInbound: DBInboundRecord }) => {
-      if (action.key === 'info') {
-        setVpnInfoRecord(action.dbInbound);
-        return;
-      }
-      onVpnRowAction?.(action);
-    },
-    [onVpnRowAction],
-  );
+  }, [dbInbounds, nodeFilter, searchKey, hostRemarksByInboundId]);
 
   const onSwitchEnable = useCallback(async (dbInbound: DBInboundRecord, next: boolean) => {
     const previous = dbInbound.enable;
@@ -207,10 +134,9 @@ export default function InboundList({
 
   const hasAnyRemark = useMemo(
     () =>
-      vpnRecords.length > 0 ||
       dbInbounds.some((i) => typeof i.remark === 'string' && i.remark.trim() !== '') ||
       dbInbounds.some((i) => (hostRemarksByInboundId.get(i.id)?.length ?? 0) > 0),
-    [dbInbounds, vpnRecords, hostRemarksByInboundId],
+    [dbInbounds, hostRemarksByInboundId],
   );
 
   const hasAnySubSortIndex = useMemo(
@@ -218,33 +144,31 @@ export default function InboundList({
     [dbInbounds],
   );
 
-  const toggleSelect = useCallback((key: string, checked: boolean) => {
+  const toggleSelect = useCallback((id: number, checked: boolean) => {
     setSelectedRowKeys((prev) => {
       const next = new Set(prev);
-      if (checked) next.add(key);
-      else next.delete(key);
+      if (checked) next.add(id);
+      else next.delete(id);
       return Array.from(next);
     });
   }, []);
 
   const selectAll = useCallback(
     (checked: boolean) => {
-      setSelectedRowKeys(checked ? visibleSelectable.map((i) => inboundRowKey(i)) : []);
+      setSelectedRowKeys(checked ? visibleInbounds.map((i) => i.id) : []);
     },
-    [visibleSelectable],
+    [visibleInbounds],
   );
 
-  const selectedVisibleCount = useMemo(
-    () => visibleSelectable.filter((i) => selectedRowKeys.includes(inboundRowKey(i))).length,
-    [visibleSelectable, selectedRowKeys],
-  );
-  const allSelected = visibleSelectable.length > 0 && selectedVisibleCount === visibleSelectable.length;
-  const someSelected = selectedVisibleCount > 0 && selectedVisibleCount < visibleSelectable.length;
+  const allSelected =
+    visibleInbounds.length > 0 && selectedRowKeys.length === visibleInbounds.length;
+  const someSelected =
+    selectedRowKeys.length > 0 && selectedRowKeys.length < visibleInbounds.length;
 
   const handleBulkDelete = useCallback(async () => {
-    const ok = await onBulkDelete(buildBulkDeleteSelection(visibleInbounds, selectedRowKeys));
+    const ok = await onBulkDelete(selectedRowKeys);
     if (ok) setSelectedRowKeys([]);
-  }, [onBulkDelete, visibleInbounds, selectedRowKeys]);
+  }, [onBulkDelete, selectedRowKeys]);
 
   const columns = useInboundColumns({
     hasAnyRemark,
@@ -263,9 +187,6 @@ export default function InboundList({
     canResetUsage,
     onRowAction,
     onSwitchEnable,
-    canManageVpn,
-    onVpnRowAction: handleVpnRowAction,
-    onVpnSwitchEnable,
   });
 
   const paginationFor = (rows: DBInboundRecord[]) => {
@@ -316,7 +237,7 @@ export default function InboundList({
               {!isMobile && t('pages.inbounds.addInbound')}
             </Button>
           )}
-          {(canDelete || canManageVpn) && selectedRowKeys.length > 0 && (
+          {canDelete && selectedRowKeys.length > 0 && (
             <Button
               type="primary"
               danger
@@ -402,113 +323,21 @@ export default function InboundList({
                     <span className="bulk-count">{selectedRowKeys.length}</span>
                   )}
                 </div>
-                {visibleInbounds.map((record) =>
-                  record.vpnKind ? (
-                    <div
-                      key={`vpn-${record.vpnKind}-${record.id}`}
-                      className={`inbound-card${selectedRowKeys.includes(inboundRowKey(record)) ? ' is-selected' : ''}`}
-                    >
-                      <div className="card-head">
-                        <Checkbox
-                          checked={selectedRowKeys.includes(inboundRowKey(record))}
-                          disabled={!canManageVpn}
-                          onChange={(e) => toggleSelect(inboundRowKey(record), e.target.checked)}
-                        />
-                        <span className="card-id">#{record.id}</span>
-                        <span className="tag-name">
-                          <span className="inbound-remark">{record.remark || record.vpnName}</span>
-                        </span>
-                        <Tag color="geekblue">{t(kindLabelKey(record.vpnKind))}</Tag>
-                        <div className="card-actions">
-                          <Tooltip title={t('pages.inbounds.inboundInfo')}>
-                            <InfoCircleOutlined
-                              className="row-action-trigger"
-                              role="button"
-                              tabIndex={0}
-                              aria-label={t('pages.inbounds.inboundInfo')}
-                              onClick={() => setVpnInfoRecord(record)}
-                              onKeyDown={activateOnKey(() => setVpnInfoRecord(record))}
-                            />
-                          </Tooltip>
-                          <Switch
-                            checked={record.enable}
-                            size="small"
-                            disabled={!canManageVpn}
-                            onChange={(next) => onVpnSwitchEnable?.(record, next)}
-                          />
-                          <Dropdown
-                            trigger={['click']}
-                            placement="bottomRight"
-                            menu={{
-                              items: buildVpnRowActionsMenu({
-                                record,
-                                t,
-                                canManage: canManageVpn,
-                                subEnable,
-                              }),
-                              onClick: ({ key }) =>
-                                handleVpnRowAction({ key: key as VpnRowAction, dbInbound: record }),
-                            }}
-                          >
-                            <Button
-                              type="text"
-                              size="small"
-                              className="row-action-trigger"
-                              icon={<MoreOutlined />}
-                              aria-label={t('more')}
-                            />
-                          </Dropdown>
-                        </div>
-                      </div>
-                      <div className="card-stats">
-                        <div className="stat-row">
-                          <span className="stat-label">{t('clients')}</span>
-                          <Tooltip title={t('pages.inbounds.unified.manageClients')}>
-                            <Tag
-                              className="client-count-tag is-total"
-                              style={{ cursor: 'pointer' }}
-                              onClick={() =>
-                                handleVpnRowAction({ key: 'manage', dbInbound: record })
-                              }
-                            >
-                              <TeamOutlined /> <span>{record.vpnClientCount ?? 0}</span>
-                            </Tag>
-                          </Tooltip>
-                        </div>
-                        <div className="stat-row">
-                          <span className="stat-label">{t('pages.inbounds.traffic')}</span>
-                          <Tag
-                            color={ColorUtils.usageColor(
-                              record.up + record.down,
-                              trafficDiff,
-                              record.total,
-                            )}
-                          >
-                            {SizeFormatter.sizeFormat(record.up + record.down)} /{' '}
-                            {record.total > 0 ? (
-                              SizeFormatter.sizeFormat(record.total)
-                            ) : (
-                              <InfinityIcon />
-                            )}
-                          </Tag>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      key={record.id}
-                      className={`inbound-card${selectedRowKeys.includes(inboundRowKey(record)) ? ' is-selected' : ''}`}
-                    >
-                      <div className="card-head">
-                        <Checkbox
-                          checked={selectedRowKeys.includes(inboundRowKey(record))}
-                          onChange={(e) => toggleSelect(inboundRowKey(record), e.target.checked)}
-                        />
-                        <span className="card-id">#{record.id}</span>
-                        <span className="tag-name">
-                          <span className="inbound-remark">{record.remark}</span>
-                          <HostRemarksSuffix remarks={hostRemarksByInboundId.get(record.id) ?? []} />
-                        </span>
+                {visibleInbounds.map((record) => (
+                  <div
+                    key={record.id}
+                    className={`inbound-card${selectedRowKeys.includes(record.id) ? ' is-selected' : ''}`}
+                  >
+                    <div className="card-head">
+                      <Checkbox
+                        checked={selectedRowKeys.includes(record.id)}
+                        onChange={(e) => toggleSelect(record.id, e.target.checked)}
+                      />
+                      <span className="card-id">#{record.id}</span>
+                      <span className="tag-name">
+                        <span className="inbound-remark">{record.remark}</span>
+                        <HostRemarksSuffix remarks={hostRemarksByInboundId.get(record.id) ?? []} />
+                      </span>
                       <div className="card-actions">
                         <Tooltip title={t('pages.inbounds.inboundInfo')}>
                           <InfoCircleOutlined
@@ -557,9 +386,8 @@ export default function InboundList({
                         )}
                       </div>
                     </div>
-                    </div>
-                  )
-                )}
+                  </div>
+                ))}
               </>
             )}
           </div>
@@ -567,14 +395,12 @@ export default function InboundList({
           <Table
             columns={columns}
             dataSource={visibleInbounds}
-            rowKey={(r) => inboundRowKey(r)}
+            rowKey={(r) => r.id}
             rowSelection={
-              canDelete || canManageVpn
+              canDelete
                 ? {
                     selectedRowKeys,
-                    onChange: (keys: Key[]) =>
-                      setSelectedRowKeys(keys.map((k) => String(k))),
-                    getCheckboxProps: (r) => ({ disabled: !rowSelectable(r) }),
+                    onChange: (keys: Key[]) => setSelectedRowKeys(keys as number[]),
                   }
                 : undefined
             }
@@ -593,8 +419,6 @@ export default function InboundList({
           />
         )}
       </Space>
-
-      <VpnInboundInfoModal record={vpnInfoRecord} onClose={() => setVpnInfoRecord(null)} />
 
       <InboundStatsModal
         open={isMobile && !!statsRecord}

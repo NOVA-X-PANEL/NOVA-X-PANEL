@@ -197,8 +197,8 @@ interface InboundsRailProps {
   online: number;
 }
 
-/** Bottom Telemetry Console: Protocol Distribution Matrix */
-export function InboundsRail({ dbInbounds }: InboundsRailProps) {
+/** Bottom Dual Telemetry Console: Realtime Waveform Oscilloscope & Protocol Distribution Matrix */
+export function InboundsRail({ dbInbounds, totals, online }: InboundsRailProps) {
   const { t } = useTranslation();
 
   const byProtocol = useMemo(() => {
@@ -220,6 +220,83 @@ export function InboundsRail({ dbInbounds }: InboundsRailProps) {
 
   return (
     <div className="inb-bottom-console">
+      {/* Console 1: Live Network Oscilloscope */}
+      <div className="inb-console-card">
+        <div className="inb-console-title-row">
+          <div className="inb-console-title">
+            <span style={{ color: '#22d3ee' }}>📡</span>
+            REALTIME PACKET FLUX OSCILLOSCOPE
+          </div>
+          <div className="inb-console-sub">LIVE TELEMETRY · 60s</div>
+        </div>
+
+        <div className="inb-osc-wrap">
+          <div className="inb-osc-grid" />
+          <svg
+            width="100%"
+            height="84"
+            viewBox="0 0 500 84"
+            preserveAspectRatio="none"
+            style={{ position: 'absolute', inset: 0 }}
+          >
+            <defs>
+              <linearGradient id="waveInbCyan" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.25" />
+                <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.0" />
+              </linearGradient>
+              <linearGradient id="waveInbPurple" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#c084fc" stopOpacity="0.25" />
+                <stop offset="100%" stopColor="#c084fc" stopOpacity="0.0" />
+              </linearGradient>
+            </defs>
+            {/* RX Inbound Wave */}
+            <path
+              d="M0,50 Q60,40 120,52 T240,46 T360,48 T440,44 L500,46 L500,84 L0,84 Z"
+              fill="url(#waveInbCyan)"
+            />
+            <path
+              d="M0,50 Q60,40 120,52 T240,46 T360,48 T440,44 L500,46"
+              fill="none"
+              stroke="#22d3ee"
+              strokeWidth="2"
+            />
+            {/* TX Outbound Wave */}
+            <path
+              d="M0,60 Q70,55 140,62 T280,58 T400,60 T460,56 L500,58 L500,84 L0,84 Z"
+              fill="url(#waveInbPurple)"
+            />
+            <path
+              d="M0,60 Q70,55 140,62 T280,58 T400,60 T460,56 L500,58"
+              fill="none"
+              stroke="#c084fc"
+              strokeWidth="1.8"
+              strokeDasharray="4 2"
+            />
+          </svg>
+        </div>
+
+        <div className="inb-tele-stats-row">
+          <div className="inb-tele-metric">
+            <span className="inb-tele-metric-lbl">Inbound Stream (RX)</span>
+            <span className="inb-tele-metric-val" style={{ color: '#22d3ee' }}>
+              {SizeFormatter.sizeFormat(totals.down)} Total
+            </span>
+          </div>
+          <div className="inb-tele-metric">
+            <span className="inb-tele-metric-lbl">Outbound Stream (TX)</span>
+            <span className="inb-tele-metric-val" style={{ color: '#c084fc' }}>
+              {SizeFormatter.sizeFormat(totals.up)} Total
+            </span>
+          </div>
+          <div className="inb-tele-metric">
+            <span className="inb-tele-metric-lbl">Active Handshakes</span>
+            <span className="inb-tele-metric-val" style={{ color: '#34d399' }}>
+              {online} Sockets Live
+            </span>
+          </div>
+        </div>
+      </div>
+
       {/* Console 2: Protocol & Inbound Distribution */}
       <div className="inb-console-card">
         <div className="inb-console-title-row">

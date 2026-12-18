@@ -18,8 +18,6 @@ import {
   BulkDetachResultSchema,
   DelDepletedResultSchema,
   type ClientHydrate,
-  type ClientVpnCredentials,
-  type ClientVpnInboundSelection,
   type ClientRecord,
   type ClientTraffic,
   type ClientsSummary,
@@ -46,15 +44,7 @@ export type ExternalLinkInput = {
   namePrefix: string;
 };
 
-export type {
-  ClientRecord,
-  ClientTraffic,
-  ClientsSummary,
-  InboundOption,
-  ExternalLink,
-  ClientVpnCredentials,
-  ClientVpnInboundSelection,
-};
+export type { ClientRecord, ClientTraffic, ClientsSummary, InboundOption, ExternalLink };
 
 const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } } as const;
 
@@ -410,14 +400,8 @@ export function useClients(options: UseClientsOptions = {}) {
         : `/panel/api/clients/del/${encodeURIComponent(email)}`;
       return HttpUtil.post(url);
     },
-    // Deletes invalidate on SETTLE, not only on success: a delete can
-    // commit server-side while its response still reports a partial
-    // failure (e.g. a downstream cleanup step), and gating the refetch
-    // on msg.success left the already-deleted row on screen until a
-    // manual refresh. Refetching after a genuinely failed delete is
-    // harmless — the row simply comes back from the server.
-    onSettled: () => {
-      invalidateAll();
+    onSuccess: (msg) => {
+      if (msg?.success) invalidateAll();
     },
   });
 
@@ -429,11 +413,8 @@ export function useClients(options: UseClientsOptions = {}) {
       const raw = await HttpUtil.post('/panel/api/clients/bulkDel', payload, JSON_HEADERS);
       return parseMsg(raw, BulkDeleteResultSchema, 'clients/bulkDel');
     },
-    // Same settle-always rule as the single delete above: bulk deletes
-    // report per-item skips inside a success envelope, and a partial
-    // failure must still refresh the list to what the server holds.
-    onSettled: () => {
-      invalidateAll();
+    onSuccess: (msg) => {
+      if (msg?.success) invalidateAll();
     },
   });
 

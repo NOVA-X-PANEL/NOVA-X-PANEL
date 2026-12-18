@@ -31,7 +31,6 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -68,6 +67,7 @@ func allModels() []any {
 	return []any{
 		&model.User{},
 		&model.AdminRole{},
+		&model.AdminUsageWatermark{},
 		&model.Inbound{},
 		&model.OutboundTraffics{},
 		&model.Setting{},
@@ -83,7 +83,6 @@ func allModels() []any {
 		&model.ClientGroup{},
 		&model.InboundFallback{},
 		&model.Host{},
-		&model.HostTombstone{},
 		&model.NodeClientTraffic{},
 		&model.NodeClientIp{},
 		&model.ClientGlobalTraffic{},
@@ -93,15 +92,6 @@ func allModels() []any {
 		&model.TuicTrafficReceipt{},
 		&model.OpenVPNUser{},
 		&model.OpenVPNSession{},
-		&model.OpenConnectUser{},
-		&model.OpenConnectSession{},
-		&model.VPNFinalReceipt{},
-		&model.L2TPUser{},
-		&model.L2TPSession{},
-		&model.IKEv2ChildCounter{},
-		&model.VpnInbound{},
-		&model.VpnInboundTrafficBaseline{},
-		&model.VpnSyncTask{},
 	}
 }
 
@@ -254,9 +244,6 @@ func initModels() error {
 		return err
 	}
 	if err := migrateOpenVPNOwnerAdminIDColumn(); err != nil {
-		return err
-	}
-	if err := migrateVpnDefaultInbounds(); err != nil {
 		return err
 	}
 	if IsPostgres() {
@@ -569,7 +556,7 @@ func CreateHostFromMtprotoCustomShareAddr(tx *gorm.DB, inboundId int, rawAddress
 		return nil
 	}
 	var sameAddress []model.Host
-	if err := tx.Where("inbound_id = ? AND address = ? AND is_disabled = ? AND "+model.HostXrayKindCondition, inboundId, address, false).
+	if err := tx.Where("inbound_id = ? AND address = ? AND is_disabled = ?", inboundId, address, false).
 		Find(&sameAddress).Error; err != nil {
 		return err
 	}
@@ -973,55 +960,15 @@ func anyToNonEmptyStrings(v any) []string {
 }
 
 func pruneOrphanedHosts() error {
-	var pruned int64
-	err := db.Transaction(func(tx *gorm.DB) error {
-		// Xray-target hosts keep the tombstone semantics of DeleteHosts.
-		n, err := DeleteHosts(tx, model.HostXrayKindCondition+" AND inbound_id NOT IN (SELECT id FROM inbounds)")
-		if err != nil {
-			return err
-		}
-		pruned += n
-		// VPN-target hosts point at the vpn_inbounds table instead. They
-		// are deleted WITHOUT tombstones: VPN hosts are never bound by
-		// client host rules, and a tombstone carrying a VPN inbound id
-		// could falsely fail-close an Xray inbound with the same id.
-		res := tx.Where("inbound_kind NOT IN ('', 'xray') AND inbound_id NOT IN (SELECT id FROM vpn_inbounds)").
-			Delete(&model.Host{})
-		if res.Error != nil {
-			return res.Error
-		}
-		pruned += res.RowsAffected
-		return nil
-	})
-	if err != nil {
-		log.Printf("Error pruning orphaned hosts rows: %v", err)
-		return err
+	res := db.Exec("DELETE FROM hosts WHERE inbound_id NOT IN (SELECT id FROM inbounds)")
+	if res.Error != nil {
+		log.Printf("Error pruning orphaned hosts rows: %v", res.Error)
+		return res.Error
 	}
-	if pruned > 0 {
-		log.Printf("Pruned %d orphaned hosts row(s)", pruned)
+	if res.RowsAffected > 0 {
+		log.Printf("Pruned %d orphaned hosts row(s)", res.RowsAffected)
 	}
 	return nil
-}
-
-// DeleteHosts deletes the hosts matching query and keeps each one's inbound in host_tombstones, in
-// the caller's transaction, so a client still bound to one fails closed on that inbound alone.
-func DeleteHosts(tx *gorm.DB, query any, args ...any) (int64, error) {
-	var tombstones []model.HostTombstone
-	if err := tx.Model(&model.Host{}).Select("id AS host_id, inbound_id").Where(query, args...).Scan(&tombstones).Error; err != nil {
-		return 0, err
-	}
-	if len(tombstones) == 0 {
-		return 0, nil
-	}
-	// migrate-db resyncs the hosts sequence to MAX(id), so a deleted id can return; keep its latest inbound.
-	if err := tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "host_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"inbound_id"}),
-	}).CreateInBatches(&tombstones, 500).Error; err != nil {
-		return 0, err
-	}
-	res := tx.Where(query, args...).Delete(&model.Host{})
-	return res.RowsAffected, res.Error
 }
 
 func pruneOrphanedClientInbounds() error {

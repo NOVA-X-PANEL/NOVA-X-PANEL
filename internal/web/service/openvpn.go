@@ -25,22 +25,15 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 const (
-	defaultCcdDir   = "/etc/openvpn/ccd"
-	openvpnUnitName = "openvpn-server@server.service"
-	mgmtAddress     = "127.0.0.1:7505"
-)
-
-// The OpenVPN filesystem layout. These are vars (not consts) so tests
-// can point the service at a synthetic stack tree; production always
-// uses the defaults below.
-var (
 	defaultEasyRsaDir = "/etc/openvpn/easy-rsa"
 	defaultServerDir  = "/etc/openvpn/server"
 	defaultServerConf = "/etc/openvpn/server/server.conf"
+	defaultCcdDir     = "/etc/openvpn/ccd"
+	openvpnUnitName   = "openvpn-server@server.service"
+	mgmtAddress       = "127.0.0.1:7505"
 )
 
 var (
@@ -82,29 +75,6 @@ func setClientBlocked(name string, blocked bool) error {
 	if !validClientNameRegexp.MatchString(name) || name == "server" {
 		return fmt.Errorf("invalid client name")
 	}
-	// Multi-inbound path: update the CCD entry of every inbound the user
-	// is entitled to (and clear stale entries elsewhere). The two
-	// OpenVPN scopes may hold DIFFERENT users under the same name: each
-	// row is synced against its own scope's inbounds only.
-	if db := database.GetDB(); db != nil {
-		var users []model.OpenVPNUser
-		svc := &OpenVPNService{}
-		if err := db.Where("name = ?", name).Find(&users).Error; err == nil && len(users) > 0 {
-			handled := false
-			var firstErr error
-			for i := range users {
-				if inbounds := svc.listOpenVPNInboundsScoped(users[i].EffectiveScope()); len(inbounds) > 0 {
-					handled = true
-					if err := svc.syncCCDForUser(&users[i], inbounds, blocked); err != nil && firstErr == nil {
-						firstErr = err
-					}
-				}
-			}
-			if handled {
-				return firstErr
-			}
-		}
-	}
 	if err := ensureCcdDir(); err != nil {
 		return err
 	}
@@ -116,27 +86,10 @@ func setClientBlocked(name string, blocked bool) error {
 	return nil
 }
 
-// setClientBlockedForUser is setClientBlocked for a caller that holds
-// the exact user row (the unified cascade paths): only that row's scope
-// is synced, so a same-named user on the other surface is untouched.
-func setClientBlockedForUser(user *model.OpenVPNUser, blocked bool) error {
-	if user == nil {
-		return fmt.Errorf("invalid client name")
-	}
-	if db := database.GetDB(); db != nil {
-		svc := &OpenVPNService{}
-		if inbounds := svc.listOpenVPNInboundsScoped(user.EffectiveScope()); len(inbounds) > 0 {
-			return svc.syncCCDForUser(user, inbounds, blocked)
-		}
-	}
-	return setClientBlocked(user.Name, blocked)
-}
-
 // OpenVPNLiveSession represents an active session parsed from OpenVPN management socket.
 type OpenVPNLiveSession struct {
 	CommonName     string
 	RealAddress    string
-	VirtualAddress string
 	BytesReceived  int64
 	BytesSent      int64
 	ConnectedSince string
@@ -176,12 +129,6 @@ type OpenVPNClientInfo struct {
 	OwnerAdminUsername string   `json:"owner_admin_username"`
 	SubId              string   `json:"sub_id"`
 	SubUrl             string   `json:"sub_url"`
-	// InboundIds is the stored entitlement (JSON id list, "" = default
-	// inbound only); StaticIp is the optional pinned tunnel address.
-	// Additive fields for the multi-inbound UI — existing fields are
-	// untouched so the shop bot's parsing keeps working.
-	InboundIds string `json:"inboundIds"`
-	StaticIp   string `json:"staticIp"`
 }
 
 // OpenVPNAccessScope defines the permission boundary for the acting admin.
@@ -232,9 +179,6 @@ type OpenVPNStatus struct {
 	ConnectedClients   []OpenVPNConnectedClient `json:"connected_clients"`
 	Clients            []OpenVPNClientInfo      `json:"clients"`
 	AdminStats         []OpenVPNAdminUsage      `json:"admin_stats"`
-	// Inbounds lists every openvpn VpnInbound (always present, possibly
-	// empty on a fresh install before the registry migration ran).
-	Inbounds []model.VpnInbound `json:"inbounds"`
 }
 
 // OpenVPNService manages OpenVPN server, easy-rsa certificates, client configs, and accounting.
@@ -247,14 +191,47 @@ func NewOpenVPNService() *OpenVPNService {
 }
 
 func (s *OpenVPNService) execPrivileged(ctx context.Context, name string, args ...string) ([]byte, error) {
-	// Shared engine with the other VPN modules (module_common.go): the
-	// systemd-run attempt is probe-bounded so a degraded dbus can no
-	// longer consume the caller's whole context before the fallback.
-	return execModulePrivileged(ctx, name, args...)
+	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+		sdArgs := append([]string{"--quiet", "--pipe", "--wait", name}, args...)
+		cmd := exec.CommandContext(ctx, systemdRun, sdArgs...)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return out, nil
+		}
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	return cmd.CombinedOutput()
 }
 
 func (s *OpenVPNService) execPrivilegedBash(ctx context.Context, script string) ([]byte, error) {
-	return execModuleBash(ctx, script)
+	tmpFile, err := os.CreateTemp("", "ovpn_script_*.sh")
+	if err == nil {
+		defer os.Remove(tmpFile.Name())
+		if _, err := tmpFile.WriteString(script); err == nil {
+			_ = tmpFile.Close()
+			_ = os.Chmod(tmpFile.Name(), 0755)
+
+			if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+				cmd := exec.CommandContext(ctx, systemdRun, "--quiet", "--pipe", "--wait", "bash", tmpFile.Name())
+				out, err := cmd.CombinedOutput()
+				if err == nil {
+					return out, nil
+				}
+			}
+			cmd := exec.CommandContext(ctx, "bash", tmpFile.Name())
+			return cmd.CombinedOutput()
+		}
+	}
+
+	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+		cmd := exec.CommandContext(ctx, systemdRun, "--quiet", "--pipe", "--wait", "bash", "-c", script)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return out, nil
+		}
+	}
+	cmd := exec.CommandContext(ctx, "bash", "-c", script)
+	return cmd.CombinedOutput()
 }
 
 // FormatBytes formats byte counts into human-readable strings (MB/GB).
@@ -269,41 +246,40 @@ func FormatBytes(bytes int64) string {
 	return fmt.Sprintf("%.2f GB", float64(bytes)/(1024*1024*1024))
 }
 
-// KillClient disconnects any active OpenVPN session matching common_name.
-// It tries the management socket of every inbound the client is entitled
-// to, so a client connected on a non-default inbound is kicked too.
+// KillClient disconnects any active OpenVPN session matching common_name via management socket.
 func (s *OpenVPNService) KillClient(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil
 	}
-	var firstErr error
-	killed := false
-	for _, addr := range s.entitledMgmtAddrs(name) {
-		sessions, _ := s.QueryManagementSessionsFor(addr)
-		if err := s.killClientAt(addr, name, sessions); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		killed = true
+
+	sessions, _ := s.QueryManagementSessions()
+
+	conn, err := net.DialTimeout("tcp", getMgmtAddress(), 1*time.Second)
+	if err != nil {
+		return err
 	}
-	if !killed {
-		return firstErr
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+
+	reader := bufio.NewReader(conn)
+	_, _ = reader.ReadString('\n') // read banner
+
+	// 1. Kill by common name
+	_, _ = fmt.Fprintf(conn, "kill %s\n", name)
+
+	// 2. Kill by exact IP:port for all matching sessions
+	for _, sess := range sessions {
+		if strings.EqualFold(sess.CommonName, name) && sess.RealAddress != "" {
+			_, _ = fmt.Fprintf(conn, "kill %s\n", sess.RealAddress)
+		}
 	}
 	return nil
 }
 
-// QueryManagementSessions reads all live connected sessions from the
-// default inbound's management interface.
+// QueryManagementSessions reads all live connected sessions from the OpenVPN management interface.
 func (s *OpenVPNService) QueryManagementSessions() ([]OpenVPNLiveSession, error) {
-	return s.queryManagementSessionsAt(getMgmtAddress())
-}
-
-// queryManagementSessionsAt reads live sessions from one management socket.
-func (s *OpenVPNService) queryManagementSessionsAt(mgmtAddr string) ([]OpenVPNLiveSession, error) {
-	conn, err := net.DialTimeout("tcp", effectiveMgmtAddr(mgmtAddr), 1*time.Second)
+	conn, err := net.DialTimeout("tcp", getMgmtAddress(), 1*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -338,21 +314,7 @@ func (s *OpenVPNService) queryManagementSessionsAt(mgmtAddr string) ([]OpenVPNLi
 				if len(parts) >= 4 {
 					virtAddr = strings.TrimSpace(parts[3])
 				}
-				// A row with no common name yet but a username is a
-				// client that has NOT finished authenticating: the
-				// TLS handshake is done, the tunnel is not — the
-				// Virtual Address column is still empty and the
-				// bytes are handshake bytes only. Promoting the
-				// username to a client name credited ~3 KB per
-				// failed AUTH_FAILED dial to the victim's totals
-				// (and an attacker could exhaust a victim's quota
-				// by dialing with their username and a wrong
-				// password). Only promote once the session holds a
-				// tunnel address, i.e. it really authenticated —
-				// which also keeps cert-less userpass sessions
-				// (common_name UNDEF, username set, address
-				// assigned) counted.
-				if (cn == "UNDEF" || cn == "") && virtAddr != "" && len(parts) >= 10 {
+				if (cn == "UNDEF" || cn == "") && len(parts) >= 10 {
 					uCol := strings.TrimSpace(parts[9])
 					if uCol != "" && uCol != "UNDEF" {
 						cn = uCol
@@ -382,7 +344,6 @@ func (s *OpenVPNService) queryManagementSessionsAt(mgmtAddr string) ([]OpenVPNLi
 				sessions = append(sessions, OpenVPNLiveSession{
 					CommonName:     cn,
 					RealAddress:    realAddr,
-					VirtualAddress: virtAddr,
 					BytesReceived:  rx,
 					BytesSent:      tx,
 					ConnectedSince: since,
@@ -395,26 +356,7 @@ func (s *OpenVPNService) queryManagementSessionsAt(mgmtAddr string) ([]OpenVPNLi
 
 // ApplyLiveSessionDeltas computes byte deltas from active sessions, persists cumulative
 // traffic to open_vpn_users, and synchronizes open_vpn_sessions state.
-// The passed list is treated as the COMPLETE live set: stored sessions
-// missing from it are ended and pruned. Callers whose snapshot may not
-// cover every inbound must use ApplyLiveSessionDeltasPartial instead.
 func (s *OpenVPNService) ApplyLiveSessionDeltas(liveSessions []OpenVPNLiveSession) error {
-	return s.applyLiveSessionDeltas(liveSessions, true)
-}
-
-// ApplyLiveSessionDeltasPartial is ApplyLiveSessionDeltas for a
-// snapshot that covers only some inbounds (a scoped status view, or an
-// aggregate poll where a daemon failed to answer). Deltas for the
-// sessions present are credited exactly as in the full variant, but
-// stored sessions are NEVER pruned: the snapshot says nothing about
-// inbounds it does not cover, and deleting their rows would re-credit
-// their full counters on the next complete poll (double counting).
-// Pruning happens on the next full-coverage pass.
-func (s *OpenVPNService) ApplyLiveSessionDeltasPartial(liveSessions []OpenVPNLiveSession) error {
-	return s.applyLiveSessionDeltas(liveSessions, false)
-}
-
-func (s *OpenVPNService) applyLiveSessionDeltas(liveSessions []OpenVPNLiveSession, prune bool) error {
 	openvpnTrafficMu.Lock()
 	defer openvpnTrafficMu.Unlock()
 
@@ -444,18 +386,6 @@ func (s *OpenVPNService) applyLiveSessionDeltas(liveSessions []OpenVPNLiveSessio
 	for _, sess := range liveSessions {
 		cn := strings.TrimSpace(sess.CommonName)
 		if cn == "" || cn == "UNDEF" {
-			continue
-		}
-		// A row with no tunnel address has not finished authenticating:
-		// a cert-bearing pre-auth client already carries its cert CN in
-		// the management row, so the CN check above cannot tell it
-		// apart from a live session — but the Virtual Address column is
-		// still empty and the bytes are handshake bytes only. Crediting
-		// them charged ~3 KB per failed AUTH_FAILED dial to the victim's
-		// totals (and let anyone exhaust a victim's quota by dialing
-		// with their username and a wrong password). Only a session
-		// holding a tunnel address really authenticated.
-		if strings.TrimSpace(sess.VirtualAddress) == "" {
 			continue
 		}
 		realAddr := strings.TrimSpace(sess.RealAddress)
@@ -518,11 +448,9 @@ func (s *OpenVPNService) applyLiveSessionDeltas(liveSessions []OpenVPNLiveSessio
 		}
 	}
 
-	if prune {
-		for key, existing := range sessionMap {
-			if !activeKeys[key] {
-				_ = db.Delete(existing).Error
-			}
+	for key, existing := range sessionMap {
+		if !activeKeys[key] {
+			_ = db.Delete(existing).Error
 		}
 	}
 
@@ -540,19 +468,13 @@ func (s *OpenVPNService) applyLiveSessionDeltas(liveSessions []OpenVPNLiveSessio
 	return nil
 }
 
-// SyncTraffic scrapes live sessions from every inbound's management
-// socket and records the combined traffic deltas in DB. Sessions are
-// aggregated first and applied in one pass so the delta bookkeeping
-// never mistakes a session on another inbound for a disconnect. When
-// a daemon fails to answer, the snapshot is partial: deltas are still
-// credited, but nothing is pruned — the down inbound's sessions are
-// credited by delta (not in full) once it answers again.
+// SyncTraffic scrapes live sessions from the management socket and records traffic deltas in DB.
 func (s *OpenVPNService) SyncTraffic() error {
-	sessions, complete := s.aggregateSessionsWithCoverage()
-	if complete {
-		return s.ApplyLiveSessionDeltas(sessions)
+	sessions, err := s.QueryManagementSessions()
+	if err != nil {
+		return err
 	}
-	return s.ApplyLiveSessionDeltasPartial(sessions)
+	return s.ApplyLiveSessionDeltas(sessions)
 }
 
 // SyncAllCCD synchronizes all client CCD files against current database quotas and expiration state.
@@ -578,47 +500,28 @@ func (s *OpenVPNService) SyncAllCCD() error {
 		}
 	}
 
-	liveSessions := s.aggregateSessions()
+	liveSessions, _ := s.QueryManagementSessions()
 	onlineMap := make(map[string]bool)
 	for _, sess := range liveSessions {
-		// Same pre-auth rule as the accounting fold: a row with no
-		// tunnel address is a handshake in progress, not a live client.
-		if sess.CommonName != "" && sess.CommonName != "UNDEF" && sess.VirtualAddress != "" {
+		if sess.CommonName != "" && sess.CommonName != "UNDEF" {
 			onlineMap[strings.ToLower(sess.CommonName)] = true
 		}
 	}
 
-	// CCD entries are keyed by client NAME inside each inbound's CCD
-	// dir, and the two OpenVPN scopes may hold different users with the
-	// same name: each user is therefore synced against THEIR OWN
-	// scope's inbounds only, so one surface's sync can never write or
-	// remove the other surface's entries.
-	inboundsByScope := map[string][]model.VpnInbound{
-		model.VpnScopeInbound: s.listOpenVPNInboundsScoped(model.VpnScopeInbound),
-		model.VpnScopeModule:  s.listOpenVPNInboundsScoped(model.VpnScopeModule),
-	}
-	var firstErr error
-	for i := range users {
-		u := &users[i]
-		shouldBlock := openVPNUserBlocked(u, adminLimitMap, nowMs)
-		if inbounds := inboundsByScope[u.EffectiveScope()]; len(inbounds) > 0 {
-			if err := s.syncCCDForUser(u, inbounds, shouldBlock); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		} else {
-			if err := setClientBlocked(u.Name, shouldBlock); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
+	for _, u := range users {
+		totalUsed := u.Up + u.Down
+		isExpired := u.ExpiryTime > 0 && nowMs >= u.ExpiryTime
+		isTrafficExceeded := u.TotalGB > 0 && totalUsed >= (u.TotalGB*1024*1024*1024)
+		isAdminExceeded := u.OwnerAdminId > 0 && adminLimitMap[u.OwnerAdminId]
+
+		shouldBlock := !u.Enable || isExpired || isTrafficExceeded || isAdminExceeded
+		_ = setClientBlocked(u.Name, shouldBlock)
 
 		if shouldBlock && onlineMap[strings.ToLower(u.Name)] {
 			_ = s.KillClient(u.Name)
 		}
 	}
 
-	if firstErr != nil {
-		return fmt.Errorf("CCD sync failed: %w", firstErr)
-	}
 	return nil
 }
 
@@ -634,29 +537,25 @@ func (s *OpenVPNService) EnforceDeviceLimits() {
 		return
 	}
 
+	sessions, err := s.QueryManagementSessions()
+	if err != nil || len(sessions) == 0 {
+		return
+	}
+
 	userLimitMap := make(map[string]int)
 	for _, u := range limitedUsers {
 		userLimitMap[strings.ToLower(strings.TrimSpace(u.Name))] = u.LimitIP
 	}
 
-	// Group sessions by common name ACROSS all inbounds: the device
-	// limit is per client, not per inbound. Each session remembers the
-	// management socket it lives on so excess sessions are killed on
-	// the right instance.
-	type locatedSession struct {
-		addr string
-		sess OpenVPNLiveSession
-	}
-	sessionsByCN := make(map[string][]locatedSession)
-	for addr, sessions := range s.sessionsByMgmt() {
-		for _, sess := range sessions {
-			cn := strings.ToLower(strings.TrimSpace(sess.CommonName))
-			if cn == "" || cn == "undef" || cn == "server" {
-				continue
-			}
-			if _, ok := userLimitMap[cn]; ok {
-				sessionsByCN[cn] = append(sessionsByCN[cn], locatedSession{addr, sess})
-			}
+	// Group sessions by common name
+	sessionsByCN := make(map[string][]OpenVPNLiveSession)
+	for _, sess := range sessions {
+		cn := strings.ToLower(strings.TrimSpace(sess.CommonName))
+		if cn == "" || cn == "undef" || cn == "server" {
+			continue
+		}
+		if _, ok := userLimitMap[cn]; ok {
+			sessionsByCN[cn] = append(sessionsByCN[cn], sess)
 		}
 	}
 
@@ -664,48 +563,30 @@ func (s *OpenVPNService) EnforceDeviceLimits() {
 		return
 	}
 
+	conn, dialErr := net.DialTimeout("tcp", getMgmtAddress(), 1*time.Second)
+	if dialErr != nil {
+		return
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+
 	for cn, userSessions := range sessionsByCN {
 		limit := userLimitMap[cn]
-		if limit <= 0 || len(userSessions) <= limit {
-			continue
-		}
-		// Kill excess sessions beyond limit, each on its own socket.
-		conns := map[string]net.Conn{}
-		defer func() {
-			for _, conn := range conns {
-				_ = conn.Close()
-			}
-		}()
-		for i := limit; i < len(userSessions); i++ {
-			ls := userSessions[i]
-			if ls.sess.RealAddress == "" {
-				continue
-			}
-			conn, ok := conns[ls.addr]
-			if !ok {
-				dialed, dialErr := net.DialTimeout("tcp", effectiveMgmtAddr(ls.addr), 1*time.Second)
-				if dialErr != nil {
-					continue
+		if limit > 0 && len(userSessions) > limit {
+			// Kill excess sessions beyond limit
+			for i := limit; i < len(userSessions); i++ {
+				if userSessions[i].RealAddress != "" {
+					_, _ = fmt.Fprintf(conn, "kill %s\n", userSessions[i].RealAddress)
 				}
-				_ = dialed.SetDeadline(time.Now().Add(2 * time.Second))
-				conns[ls.addr] = dialed
-				conn = dialed
 			}
-			_, _ = fmt.Fprintf(conn, "kill %s\n", ls.sess.RealAddress)
 		}
 	}
 }
 
 // SyncTrafficAndEnforceLimits performs both delta traffic sync, CCD quota enforcement, and device limit enforcement.
 func (s *OpenVPNService) SyncTrafficAndEnforceLimits() {
-	if err := s.SyncTraffic(); err != nil {
-		logger.Errorf("openvpn: traffic sync failed: %v", err)
-	}
-	if err := s.SyncAllCCD(); err != nil {
-		// Job context: the log is the surface — a failed CCD sync means
-		// blocked/expired clients keep connecting on stale entries.
-		logger.Errorf("openvpn: %v", err)
-	}
+	_ = s.SyncTraffic()
+	_ = s.SyncAllCCD()
 	s.EnforceDeviceLimits()
 }
 
@@ -783,7 +664,7 @@ class DB:
             except Exception as e:
                 log_debug(f"psycopg2 connect failed: {e}")
 
-        db_path = os.environ.get("XUI_DB_PATH", "").strip() or "/etc/x-ui/x-ui.db"
+        db_path = "/etc/x-ui/x-ui.db"
         if os.path.exists(db_path):
             try:
                 import sqlite3
@@ -811,64 +692,6 @@ class DB:
         except Exception:
             pass
 
-def daemon_requires_password():
-    """Whether the invoking daemon authenticates by password.
-
-    OpenVPN exports the daemon's own config path to hooks in the
-    "config" environment variable. A userpass config is password-based
-    in both of its renderings: the legacy one renders
-    "verify-client-cert none" (the client certificate is not a
-    credential there, so the password is the ONLY factor), and the
-    current one renders "verify-client-cert optional" together with
-    "auth-user-pass-optional" (certificates are verified when
-    presented, but password sign-in stays mandatory for
-    username+password users — this hook enforces it). certpass and
-    cert configs verify the certificate and render neither marker, so
-    an empty stored password stays tolerable on them: the certificate
-    is the first factor and the password an optional second one. An
-    unreadable or missing config fails closed: the daemon is treated
-    as password-based.
-    """
-    conf = os.environ.get("config", "").strip()
-    if not conf:
-        return True
-    try:
-        with open(conf, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                parts = line.split()
-                if not parts:
-                    continue
-                directive = parts[0].lower()
-                if directive == "auth-user-pass-optional":
-                    return True
-                if len(parts) >= 2 and directive == "verify-client-cert" and parts[1].lower() == "none":
-                    return True
-        return False
-    except Exception:
-        return True
-
-def daemon_verifies_certs():
-    """Positive evidence that the invoking daemon verifies client
-    certificates against the CA: its config (the "config" environment
-    variable OpenVPN exports to hooks) is readable and does NOT carry
-    "verify-client-cert none". A missing or unreadable config is NOT
-    evidence — certificate-only authentication fails closed on it, so
-    a daemon still running a pre-transition config can never accept a
-    certificate it did not actually verify.
-    """
-    conf = os.environ.get("config", "").strip()
-    if not conf:
-        return False
-    try:
-        with open(conf, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                parts = line.split()
-                if len(parts) >= 2 and parts[0].lower() == "verify-client-cert" and parts[1].lower() == "none":
-                    return False
-        return True
-    except Exception:
-        return False
-
 def main():
     if len(sys.argv) < 2:
         log_debug("Rejected: no arguments provided")
@@ -888,11 +711,6 @@ def main():
         except Exception as e:
             log_debug(f"Failed to read cred_file: {e}")
             sys.exit(1)
-
-    # The RAW presented username, captured before any common_name
-    # substitution: the cert-only branch judges what the client
-    # actually sent, not the identity the certificate supplied.
-    raw_username = username
 
     common_name = os.environ.get("common_name", "").strip()
     remote_ip = os.environ.get("untrusted_ip", "").strip()
@@ -917,8 +735,8 @@ def main():
 
     try:
         row = db.query_one(
-            "SELECT password, enable, expiry_time, total_gb, up, down, cert_only FROM open_vpn_users WHERE LOWER(name) = LOWER(%s);",
-            "SELECT password, enable, expiry_time, total_gb, up, down, cert_only FROM open_vpn_users WHERE LOWER(name) = LOWER(?);",
+            "SELECT password, enable, expiry_time, total_gb, up, down FROM open_vpn_users WHERE LOWER(name) = LOWER(%s);",
+            "SELECT password, enable, expiry_time, total_gb, up, down FROM open_vpn_users WHERE LOWER(name) = LOWER(?);",
             (username,)
         )
         db.close()
@@ -927,45 +745,19 @@ def main():
             log_debug(f"REJECT: User '{username}' NOT found in database")
             sys.exit(1)
 
-        db_password, enable, expiry_time, total_gb, up, down, cert_only = row
+        db_password, enable, expiry_time, total_gb, up, down = row
 
         # 1. Enable check
         if not enable:
             log_debug(f"REJECT: User '{username}' is DISABLED")
             sys.exit(1)
 
-        # 2. Credential check.
-        if cert_only:
-            # Certificate-only account: the client certificate is the
-            # sole credential and any presented password is ignored.
-            # The identity must come FROM that certificate: a valid
-            # common_name (the CN-binding check above has already
-            # rejected a presented username that disagrees with it),
-            # and the daemon must positively verify certificates —
-            # under "verify-client-cert none" (or an unreadable
-            # config) the CN is an unverified claim, so fail closed.
-            if not common_name or common_name in ("UNDEF", "server"):
-                log_debug(f"REJECT: cert-only user '{username}' presented no client certificate (cn='{common_name}')")
-                sys.exit(1)
-            if raw_username and raw_username.lower() != common_name.lower():
-                log_debug(f"REJECT: cert-only user '{username}' presented username '{raw_username}' != cert cn='{common_name}'")
-                sys.exit(1)
-            if not daemon_verifies_certs():
-                log_debug(f"REJECT: cert-only user '{username}' but the daemon does not verify client certificates")
-                sys.exit(1)
+        # 2. Password check:
         # If user has a password in DB, verify exact match
-        elif db_password and str(db_password).strip() != "":
+        if db_password and str(db_password).strip() != "":
             if password != str(db_password).strip():
                 log_debug(f"REJECT: User '{username}' password mismatch! Provided wrong password from {remote_ip}")
                 sys.exit(1)
-        elif daemon_requires_password():
-            # Empty stored password on a password-based (userpass)
-            # daemon: there is no certificate factor to fall back on,
-            # so skipping the check would let ANY password in. Reject.
-            # (On cert-verifying daemons the certificate remains the
-            # credential and an empty password stays tolerated.)
-            log_debug(f"REJECT: User '{username}' has an empty password on a password-based daemon")
-            sys.exit(1)
 
         # 3. Expiry check
         now_ms = int(time.time() * 1000)
@@ -1090,7 +882,7 @@ class DB:
             except Exception as e:
                 log_debug(f"psycopg2 connect failed: {e}")
 
-        db_path = os.environ.get("XUI_DB_PATH", "").strip() or "/etc/x-ui/x-ui.db"
+        db_path = "/etc/x-ui/x-ui.db"
         if os.path.exists(db_path):
             try:
                 import sqlite3
@@ -1165,67 +957,17 @@ def main():
         bytes_rx = os.environ.get("bytes_received")
         bytes_tx = os.environ.get("bytes_sent")
         try:
-            # Only credit a disconnect that held a tunnel address
-            # (ifconfig_pool_remote_ip). OpenVPN runs
-            # client-disconnect for failed authentications too, with
-            # bytes_received/sent holding the TLS handshake bytes and
-            # no tunnel IP ever assigned — crediting those inflated
-            # the user's totals by ~3 KB per failed AUTH_FAILED dial
-            # (and an attacker could exhaust a victim's quota by
-            # dialing with their username and a wrong password). The
-            # live poll credits real sessions as they run; the
-            # disconnect hook only ever owes the tail of a session
-            # that actually connected. The session-row DELETE below
-            # still runs for every disconnect.
-            if bytes_rx is not None and bytes_tx is not None and cn and v_ip:
+            if bytes_rx is not None and bytes_tx is not None and cn:
                 try:
                     rx = int(bytes_rx)
                     tx = int(bytes_tx)
-                    # D5: the live poll (ApplyLiveSessionDeltas)
-                    # already credits deltas as the session runs, so
-                    # credit only the remainder not yet counted —
-                    # crediting the full totals here counted every
-                    # byte twice. The session row is deleted just
-                    # below, so its last_rx/last_tx are the final
-                    # polled values. A lookup failure (or a missing
-                    # row, e.g. after a panel restart) falls back to
-                    # the full totals, the old behaviour.
-                    last_rx, last_tx = 0, 0
-                    try:
-                        if t_port:
-                            sess = db.query_one(
-                                "SELECT last_rx, last_tx FROM open_vpn_sessions WHERE real_port = %s;",
-                                "SELECT last_rx, last_tx FROM open_vpn_sessions WHERE real_port = ?;",
-                                (t_port,)
-                            )
-                        elif cn:
-                            sess = db.query_one(
-                                "SELECT last_rx, last_tx FROM open_vpn_sessions WHERE LOWER(name) = LOWER(%s);",
-                                "SELECT last_rx, last_tx FROM open_vpn_sessions WHERE LOWER(name) = LOWER(?);",
-                                (cn,)
-                            )
-                        else:
-                            sess = None
-                        if sess:
-                            last_rx = int(sess[0] or 0)
-                            last_tx = int(sess[1] or 0)
-                    except Exception as e:
-                        log_debug(f"Disconnect session lookup failed, crediting full totals: {e}")
-                    rem_rx = rx - last_rx
-                    if rem_rx < 0:
-                        rem_rx = 0
-                    rem_tx = tx - last_tx
-                    if rem_tx < 0:
-                        rem_tx = 0
                     db.execute(
                         "UPDATE open_vpn_users SET up = up + %s, down = down + %s, updated_at = %s WHERE LOWER(name) = LOWER(%s);",
                         "UPDATE open_vpn_users SET up = up + ?, down = down + ?, updated_at = ? WHERE LOWER(name) = LOWER(?);",
-                        (rem_rx, rem_tx, now_ms, cn)
+                        (rx, tx, now_ms, cn)
                     )
                 except Exception as e:
                     log_debug(f"Disconnect accounting error: {e}")
-            elif bytes_rx is not None and bytes_tx is not None and cn:
-                log_debug(f"[DISCONNECT-SKIP] unauthenticated disconnect for '{cn}': no tunnel IP, handshake bytes rx={bytes_rx} tx={bytes_tx} not credited")
             if t_port:
                 db.execute(
                     "DELETE FROM open_vpn_sessions WHERE real_port = %s;",
@@ -1351,104 +1093,17 @@ if __name__ == "__main__":
     main()
 `
 
-// deployAuthHooks (re)writes the connect/auth hook scripts the rendered
-// server configs reference. A failed write is returned: in the certpass
-// and userpass modes OpenVPN cannot authenticate anyone without these
-// scripts, so deploying them is part of the config sync, not a nicety.
-func (s *OpenVPNService) deployAuthHooks() error {
+func (s *OpenVPNService) deployAuthHooks() {
 	binDir := "/usr/local/x-ui/bin"
 	if err := os.MkdirAll(binDir, 0755); err != nil {
-		return err
+		return
 	}
 	verifyPath := filepath.Join(binDir, "openvpn-verify.py")
 	authPath := filepath.Join(binDir, "openvpn-auth.py")
 
-	if err := writeModuleConfigFile(verifyPath, []byte(openvpnVerifyPyScript), 0755); err != nil {
-		return fmt.Errorf("write openvpn verify hook: %w", err)
-	}
-	if err := writeModuleConfigFile(authPath, []byte(openvpnAuthPyScript), 0755); err != nil {
-		return fmt.Errorf("write openvpn auth hook: %w", err)
-	}
-	return nil
+	_ = os.WriteFile(verifyPath, []byte(openvpnVerifyPyScript), 0755)
+	_ = os.WriteFile(authPath, []byte(openvpnAuthPyScript), 0755)
 }
-
-// openvpnLegacyConfigPatchScript converges the legacy module daemon
-// configs (/etc/openvpn/server/server.conf, /etc/openvpn/server.conf)
-// at startup: hooks, duplicate-cn, CCD — and, since fixed13, the
-// certificate posture of the unified model: "verify-client-cert
-// optional" (rewriting a legacy "verify-client-cert none" in place)
-// plus "auth-user-pass-optional", so certificate-only users can sign
-// in with their certificate while username+password users keep theirs.
-// Earlier revisions DELETED auth-user-pass-optional and forced
-// verify-client-cert none, which would have reverted the fixed13
-// model on every startup. It also strips "username-as-common-name"
-// wherever a previous revision added it: the directive empties the
-// session common_name for certificate-only clients (they present no
-// username), which made the connect hook reject them — the session
-// identity must stay the certificate CN (see RenderOpenVPNServerConfig).
-// OVPN_LEGACY_CONF_PATHS overrides the config list (tests only);
-// production uses the two legacy paths.
-const openvpnLegacyConfigPatchScript = `
-# Ensure duplicate-cn, client-config-dir, script-security, and auth verification hooks in server.conf
-mkdir -p /etc/openvpn/ccd
-mkdir -p /usr/local/x-ui/bin
-restart_needed=0
-for c in ${OVPN_LEGACY_CONF_PATHS:-/etc/openvpn/server/server.conf /etc/openvpn/server.conf}; do
-    if [ -f "$c" ]; then
-        if ! grep -q "duplicate-cn" "$c"; then
-            echo "duplicate-cn" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "client-config-dir" "$c"; then
-            echo "client-config-dir /etc/openvpn/ccd" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "script-security" "$c"; then
-            echo "script-security 2" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "auth-user-pass-verify" "$c"; then
-            echo "auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "auth-user-pass-optional" "$c"; then
-            echo "auth-user-pass-optional" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "client-connect /usr/local/x-ui/bin/openvpn-auth.py" "$c"; then
-            echo "client-connect /usr/local/x-ui/bin/openvpn-auth.py" >> "$c"
-            restart_needed=1
-        fi
-        if ! grep -q "client-disconnect /usr/local/x-ui/bin/openvpn-auth.py" "$c"; then
-            echo "client-disconnect /usr/local/x-ui/bin/openvpn-auth.py" >> "$c"
-            restart_needed=1
-        fi
-        if grep -q "^verify-client-cert none" "$c"; then
-            sed -i 's/^verify-client-cert none.*/verify-client-cert optional/' "$c"
-            restart_needed=1
-        elif ! grep -q "verify-client-cert optional" "$c"; then
-            echo "verify-client-cert optional" >> "$c"
-            restart_needed=1
-        fi
-        sed -i '/client-cert-not-required/d' "$c"
-        if grep -q "^username-as-common-name" "$c"; then
-            sed -i '/^username-as-common-name/d' "$c"
-            restart_needed=1
-        fi
-        sed -i '/tls-verify/d' "$c"
-        # Do not rewrite existing port/proto/MTU/MSS settings here. Static .ovpn
-        # files encode these values; changing the server during panel startup can
-        # silently disconnect users who have not downloaded a new profile.
-    fi
-done
-
-if [ "$restart_needed" -eq 1 ]; then
-    systemctl stop openvpn@server.service 2>/dev/null || true
-    systemctl disable openvpn@server.service 2>/dev/null || true
-    systemctl restart openvpn-server@server.service 2>/dev/null || systemctl restart openvpn@server.service 2>/dev/null || systemctl restart openvpn 2>/dev/null || true
-fi
-
-`
 
 // EnsureNAT enables IPv4 forwarding and adds iptables MASQUERADE for the VPN subnet,
 // while actively removing any dangerous or legacy port redirection rules that conflict with Xray inbounds or Tunnels.
@@ -1456,11 +1111,7 @@ func (s *OpenVPNService) EnsureNAT() {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
-	if err := s.deployAuthHooks(); err != nil {
-		// EnsureNAT has no error return; the log is the surface. The
-		// inbound sync path returns the same failure to its caller.
-		logger.Errorf("openvpn: deploy auth hooks: %v", err)
-	}
+	s.deployAuthHooks()
 
 	script := `
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
@@ -1482,7 +1133,62 @@ if [ -f /etc/default/x-ui ] && grep -q "postgres" /etc/default/x-ui; then
     fi
 fi
 
-` + openvpnLegacyConfigPatchScript + `
+# Ensure duplicate-cn, client-config-dir, script-security, and auth verification hooks in server.conf
+mkdir -p /etc/openvpn/ccd
+mkdir -p /usr/local/x-ui/bin
+restart_needed=0
+for c in /etc/openvpn/server/server.conf /etc/openvpn/server.conf; do
+    if [ -f "$c" ]; then
+        if ! grep -q "duplicate-cn" "$c"; then
+            echo "duplicate-cn" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "client-config-dir" "$c"; then
+            echo "client-config-dir /etc/openvpn/ccd" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "script-security" "$c"; then
+            echo "script-security 2" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "auth-user-pass-verify" "$c"; then
+            echo "auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file" >> "$c"
+            restart_needed=1
+        fi
+        if grep -q "auth-user-pass-optional" "$c"; then
+            sed -i '/auth-user-pass-optional/d' "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "client-connect /usr/local/x-ui/bin/openvpn-auth.py" "$c"; then
+            echo "client-connect /usr/local/x-ui/bin/openvpn-auth.py" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "client-disconnect /usr/local/x-ui/bin/openvpn-auth.py" "$c"; then
+            echo "client-disconnect /usr/local/x-ui/bin/openvpn-auth.py" >> "$c"
+            restart_needed=1
+        fi
+        if ! grep -q "verify-client-cert none" "$c"; then
+            echo "verify-client-cert none" >> "$c"
+            restart_needed=1
+        fi
+        sed -i '/client-cert-not-required/d' "$c"
+        if ! grep -q "username-as-common-name" "$c"; then
+            echo "username-as-common-name" >> "$c"
+            restart_needed=1
+        fi
+        sed -i '/tls-verify/d' "$c"
+        # Do not rewrite existing port/proto/MTU/MSS settings here. Static .ovpn
+        # files encode these values; changing the server during panel startup can
+        # silently disconnect users who have not downloaded a new profile.
+    fi
+done
+
+if [ "$restart_needed" -eq 1 ]; then
+    systemctl stop openvpn@server.service 2>/dev/null || true
+    systemctl disable openvpn@server.service 2>/dev/null || true
+    systemctl restart openvpn-server@server.service 2>/dev/null || systemctl restart openvpn@server.service 2>/dev/null || systemctl restart openvpn 2>/dev/null || true
+fi
+
 # Actively purge any legacy or rogue PREROUTING REDIRECT rules targeting OpenVPN so VLESS / Xray ports are never hijacked
 iptables -t nat -S PREROUTING 2>/dev/null | grep -E -- '(-j REDIRECT|--to-ports)' | while read -r r; do
     del_r=$(echo "$r" | sed 's/^-A/-D/')
@@ -1493,9 +1199,7 @@ done
 netfilter-persistent save >/dev/null 2>&1 || true
 `
 	_, _ = s.execPrivilegedBash(ctx, script)
-	if err := s.SyncAllCCD(); err != nil {
-		logger.Errorf("openvpn: %v", err)
-	}
+	_ = s.SyncAllCCD()
 }
 
 // GetStatus checks server state, active connections, database records, and issued client certs.
@@ -1579,96 +1283,12 @@ func getIranTunnelIP() string {
 }
 
 func (s *OpenVPNService) GetStatus(scopes ...OpenVPNAccessScope) (*OpenVPNStatus, error) {
-	return s.getStatus("", scopes...)
-}
-
-// GetStatusForInbound is GetStatus scoped to one inbound (ref = "" for
-// the default, a numeric id, or an inbound name): port/proto/subnet and
-// the online-client view describe that inbound only. The payload always
-// carries the full inbounds list either way.
-func (s *OpenVPNService) GetStatusForInbound(ref string, scopes ...OpenVPNAccessScope) (*OpenVPNStatus, error) {
-	return s.getStatus(ref, scopes...)
-}
-
-// adoptIssuedCertUsers creates module-scope user rows for easy-rsa
-// client certificates that have no row in ANY scope (knownNames holds
-// every existing name), so certs minted outside the panel — or left
-// behind when a DB restore rolled the registry back past their
-// creation — surface in the module client list instead of staying
-// invisible.
-//
-// Adopted rows are created DISABLED. A leftover cert must never
-// resurrect a working account: least of all with the empty password
-// this adoption has always written, which a password-based (userpass)
-// daemon would otherwise let straight in. An admin who actually wants
-// the account re-enables it and sets a password explicitly.
-func adoptIssuedCertUsers(db *gorm.DB, easyRsaDir string, knownNames map[string]bool) []*model.OpenVPNUser {
-	issuedPattern := filepath.Join(easyRsaDir, "pki", "issued", "*.crt")
-	certs, _ := filepath.Glob(issuedPattern)
-	var adopted []*model.OpenVPNUser
-	for _, crt := range certs {
-		name := strings.TrimSuffix(filepath.Base(crt), ".crt")
-		if name == "server" {
-			continue
-		}
-		if knownNames[name] {
-			continue
-		}
-		newUser := &model.OpenVPNUser{
-			Name:       name,
-			Enable:     false,
-			TotalGB:    0,
-			ExpiryTime: 0,
-			LimitIP:    0,
-			Scope:      model.VpnScopeModule,
-		}
-		if err := db.Create(newUser).Error; err != nil {
-			continue
-		}
-		// The model's enable column defaults to true and GORM treats
-		// a false field as "unset" on Create, so the insert above
-		// lands ENABLED — force the row disabled explicitly; the
-		// persisted state is the whole point of this helper.
-		if err := db.Model(newUser).Update("enable", false).Error; err != nil {
-			continue
-		}
-		newUser.Enable = false
-		knownNames[name] = true
-		adopted = append(adopted, newUser)
-	}
-	return adopted
-}
-
-func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessScope) (*OpenVPNStatus, error) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
 	scope := OpenVPNAccessScope{Mode: 2, IsOwner: true}
 	if len(scopes) > 0 {
 		scope = scopes[0]
-	}
-
-	// This status serves the legacy MODULE surface: everything in it —
-	// the inbound list, the resolved ?inbound= view, the client list,
-	// the session poll — is restricted to the module scope. The unified
-	// surfaces have their own endpoints and never read this payload's
-	// OpenVPN data. Make sure the module side owns a default inbound
-	// before describing it.
-	if database.GetDB() != nil {
-		_, _ = s.ensureModuleDefaultInbound()
-	}
-
-	// Resolve the optional inbound scope ("" keeps the whole-module
-	// view, aggregated across the module scope's inbounds).
-	var scopedIB *model.VpnInbound
-	if inboundRef != "" && database.GetDB() != nil {
-		if ib, err := NewVpnInboundService().ResolveInboundByRefScoped(model.VpnInboundKindOpenVPN, inboundRef, model.VpnScopeModule); err == nil {
-			scopedIB = ib
-		}
-	}
-	allInbounds := s.listOpenVPNInboundsScoped(model.VpnScopeModule)
-	if allInbounds == nil {
-		allInbounds = []model.VpnInbound{}
 	}
 
 	status := &OpenVPNStatus{
@@ -1683,7 +1303,6 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 		ConnectedClients:   []OpenVPNConnectedClient{},
 		Clients:            []OpenVPNClientInfo{},
 		AdminStats:         []OpenVPNAdminUsage{},
-		Inbounds:           allInbounds,
 	}
 
 	hasOpenvpn := false
@@ -1693,28 +1312,37 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 		hasOpenvpn = true
 	}
 
-	// The separate module does not require the legacy Inbounds daemon's
-	// server.conf or server certificate. The shared PKI is enough to render
-	// its own config and certificate on an explicit start.
-	status.Installed = hasOpenvpn && openVPNStackReady()
+	hasServerConf := false
+	if _, err := os.Stat(defaultServerConf); err == nil {
+		hasServerConf = true
+	} else if _, err := os.Stat("/etc/openvpn/server.conf"); err == nil {
+		hasServerConf = true
+	}
+
+	hasCerts := false
+	if _, err := os.Stat(filepath.Join(defaultServerDir, "ca.crt")); err == nil {
+		if _, err2 := os.Stat(filepath.Join(defaultServerDir, "server.crt")); err2 == nil {
+			hasCerts = true
+		}
+	} else if _, err := os.Stat(filepath.Join(defaultEasyRsaDir, "pki", "ca.crt")); err == nil {
+		hasCerts = true
+	}
+
+	status.Installed = hasOpenvpn && hasServerConf && hasCerts
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	units := allInbounds
-	if scopedIB != nil {
-		units = []model.VpnInbound{*scopedIB}
-	}
-	for i := range units {
-		if !units[i].Enable {
-			continue
-		}
-		unitName := ovpnInboundRuntime(&units[i]).Unit + ".service"
-		out, err := exec.CommandContext(ctx, "systemctl", "is-active", unitName).Output()
-		if err == nil && strings.TrimSpace(string(out)) == "active" {
+
+	out, err := exec.CommandContext(ctx, "systemctl", "is-active", openvpnUnitName).Output()
+	if err == nil && strings.TrimSpace(string(out)) == "active" {
+		status.Running = true
+	} else {
+		outAlt, errAlt := exec.CommandContext(ctx, "systemctl", "is-active", "openvpn@server.service").Output()
+		if errAlt == nil && strings.TrimSpace(string(outAlt)) == "active" {
 			status.Running = true
-			break
 		}
 	}
+
 	confPath := defaultServerConf
 	if _, err := os.Stat(confPath); os.IsNotExist(err) {
 		confPath = "/etc/openvpn/server.conf"
@@ -1766,60 +1394,9 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 	status.RemoteHost = savedHost
 	status.RemotePort = savedPort
 
-	// The module default inbound's own endpoint wins over the legacy
-	// settings: an admin who set the public remote (host/port) on the
-	// inbound row — e.g. an Iran entry forwarded on a different port
-	// than the daemon listens on — expects status and generated
-	// profiles to advertise THAT endpoint. The settings table is only
-	// the fallback for installs with no default inbound row.
-	if def := s.defaultOpenVPNInboundForScope(model.VpnScopeModule); def != nil {
-		if def.RemoteHost != "" {
-			status.RemoteHost = def.RemoteHost
-		}
-		if rp := def.PublicRemotePort(); rp > 0 {
-			status.RemotePort = rp
-		}
-	}
-
-	// A scoped view describes the resolved inbound's own endpoint.
-	if scopedIB != nil {
-		if scopedIB.Port > 0 {
-			status.Port = scopedIB.Port
-		}
-		if scopedIB.Proto != "" {
-			status.Proto = scopedIB.Proto
-		}
-		if scopedIB.Subnet != "" {
-			status.Subnet = scopedIB.Subnet
-		}
-		if scopedIB.RemoteHost != "" {
-			status.RemoteHost = scopedIB.RemoteHost
-		}
-		if rp := scopedIB.PublicRemotePort(); rp > 0 {
-			status.RemotePort = rp
-		}
-	}
-
-	// Read live sessions via the management socket(s) and sync deltas
-	// to DB: only the scoped inbound's socket when scoped, otherwise
-	// every inbound aggregated in a single delta pass. A scoped view
-	// is always a partial snapshot, and so is an aggregate poll where
-	// a daemon failed to answer: both are applied WITHOUT pruning, so
-	// viewing one inbound's status (or a daemon being briefly down)
-	// can never wipe the other inbounds' session rows — wiping them
-	// re-credited their full counters on the next poll.
-	var liveSessions []OpenVPNLiveSession
-	if scopedIB != nil {
-		liveSessions, _ = s.QueryManagementSessionsFor(ovpnInboundRuntime(scopedIB).MgmtAddr)
-		_ = s.ApplyLiveSessionDeltasPartial(liveSessions)
-	} else {
-		// Module-scope sockets only, and always applied WITHOUT
-		// pruning: this surface's snapshot covers only its own scope,
-		// so it must never wipe the inbound scope's session rows (the
-		// periodic traffic job prunes, with whole-deployment coverage).
-		liveSessions, _ = pollInboundSessions(s.mgmtAddrsForScope(model.VpnScopeModule), s.QueryManagementSessionsFor)
-		_ = s.ApplyLiveSessionDeltasPartial(liveSessions)
-	}
+	// Read live sessions via management socket and sync deltas to DB
+	liveSessions, _ := s.QueryManagementSessions()
+	_ = s.ApplyLiveSessionDeltas(liveSessions)
 
 	var sessionsByCN = make(map[string][]OpenVPNLiveSession)
 	for _, sess := range liveSessions {
@@ -1837,30 +1414,35 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 	}
 	status.OnlineClients = len(sessionsByCN)
 
-	// Fetch DB records — module scope only. The user map keeps the
-	// module rows; name-existence for cert adoption is checked across
-	// ALL scopes below, so the module surface never adopts (or
-	// duplicates) a user the inbound surface already owns.
+	// Fetch DB records
 	db := database.GetDB()
-	var allUsers []*model.OpenVPNUser
-	_ = db.Find(&allUsers).Error
 	var dbUsers []*model.OpenVPNUser
+	_ = db.Find(&dbUsers).Error
 	var userMap = make(map[string]*model.OpenVPNUser)
-	anyScopeNames := make(map[string]bool)
-	for _, u := range allUsers {
-		anyScopeNames[u.Name] = true
-		if u.EffectiveScope() != model.VpnScopeModule {
-			continue
-		}
+	for _, u := range dbUsers {
 		userMap[u.Name] = u
-		dbUsers = append(dbUsers, u)
 	}
 
-	// Also discover any physical certs created via easyrsa that are
-	// not yet in DB (adopted DISABLED — see adoptIssuedCertUsers).
-	for _, adoptedUser := range adoptIssuedCertUsers(db, defaultEasyRsaDir, anyScopeNames) {
-		userMap[adoptedUser.Name] = adoptedUser
-		dbUsers = append(dbUsers, adoptedUser)
+	// Also discover any physical certs created via easyrsa that are not yet in DB
+	issuedPattern := filepath.Join(defaultEasyRsaDir, "pki", "issued", "*.crt")
+	certs, _ := filepath.Glob(issuedPattern)
+	for _, crt := range certs {
+		name := strings.TrimSuffix(filepath.Base(crt), ".crt")
+		if name == "server" {
+			continue
+		}
+		if _, exists := userMap[name]; !exists {
+			newUser := &model.OpenVPNUser{
+				Name:       name,
+				Enable:     true,
+				TotalGB:    0,
+				ExpiryTime: 0,
+				LimitIP:    0,
+			}
+			_ = db.Create(newUser).Error
+			userMap[name] = newUser
+			dbUsers = append(dbUsers, newUser)
+		}
 	}
 
 	nowMs := time.Now().UnixMilli()
@@ -1982,8 +1564,6 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 			OwnerAdminUsername: adminNameMap[u.OwnerAdminId],
 			SubId:              u.SubId,
 			SubUrl:             subUrl,
-			InboundIds:         u.InboundIds,
-			StaticIp:           u.StaticIp,
 		}
 
 		status.Clients = append(status.Clients, clientInfo)
@@ -2062,11 +1642,6 @@ func (s *OpenVPNService) CanManageClient(scope OpenVPNAccessScope, name string) 
 	if err := db.Where("name = ?", name).First(&user).Error; err != nil {
 		return fmt.Errorf("کلاینت '%s' یافت نشد", name)
 	}
-	// The module surface manages MODULE-scope clients only; an
-	// inbound-scope client of the same name is not theirs to touch.
-	if user.EffectiveScope() != model.VpnScopeModule {
-		return fmt.Errorf("کلاینت '%s' یافت نشد", name)
-	}
 	if user.OwnerAdminId != scope.AdminID {
 		return errors.New("شما فقط مجاز به مدیریت کلاینت‌های اختصاصی خود هستید")
 	}
@@ -2094,8 +1669,8 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		return fmt.Errorf("client '%s' already exists in database", name)
 	}
 
-	if err := s.requireOpenVPNStackLocked(); err != nil {
-		return err
+	if err := s.ensureEasyRSALocked(); err != nil {
+		return fmt.Errorf("failed to initialize openvpn easy-rsa environment: %w", err)
 	}
 
 	crtFile := filepath.Join(defaultEasyRsaDir, "pki", "issued", name+".crt")
@@ -2103,8 +1678,31 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		return fmt.Errorf("client '%s' already exists in certificates", name)
 	}
 
-	if err := s.issueClientCert(name); err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	cmd := fmt.Sprintf("cd %s && ./easyrsa --batch build-client-full %s nopass", defaultEasyRsaDir, name)
+	out, err := s.execPrivilegedBash(ctx, cmd)
+	if err != nil || func() bool { _, e := os.Stat(crtFile); return e != nil }() {
+		opensslCmd := fmt.Sprintf(`
+mkdir -p /etc/openvpn/easy-rsa/pki/reqs /etc/openvpn/easy-rsa/pki/issued /etc/openvpn/easy-rsa/pki/private /etc/openvpn/easy-rsa/pki/inline
+[ -f /etc/openvpn/easy-rsa/vars ] || touch /etc/openvpn/easy-rsa/vars
+openssl req -new -nodes -newkey rsa:2048 \
+    -keyout /etc/openvpn/easy-rsa/pki/private/%s.key \
+    -out /tmp/%s.csr -subj "/CN=%s" >/dev/null 2>&1
+cat << 'EOF_EXT' > /tmp/%s.ext
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature
+extendedKeyUsage = clientAuth
+EOF_EXT
+openssl x509 -req -in /tmp/%s.csr \
+    -CA /etc/openvpn/server/ca.crt -CAkey /etc/openvpn/server/ca.key \
+    -CAcreateserial -out /etc/openvpn/easy-rsa/pki/issued/%s.crt -days 3650 -extfile /tmp/%s.ext >/dev/null 2>&1
+rm -f /tmp/%s.csr /tmp/%s.ext
+`, name, name, name, name, name, name, name, name, name)
+		if outOss, errOss := s.execPrivilegedBash(ctx, opensslCmd); errOss != nil {
+			return fmt.Errorf("failed to create client: %v (output: %s / openssl: %s)", err, string(out), string(outOss))
+		}
 	}
 
 	uOwner := 0
@@ -2124,14 +1722,6 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		return fmt.Errorf("certificate was not generated: %v", err)
 	}
 
-	// Module-surface create: the row belongs to the MODULE scope and
-	// the module side's default inbound must exist for its entitlement
-	// to resolve against. (Name uniqueness above stays global on
-	// purpose: client certificates live in the one shared PKI, keyed
-	// by name, so a name can only ever have one row.)
-	if _, err := s.ensureModuleDefaultInbound(); err != nil {
-		return err
-	}
 	user := &model.OpenVPNUser{
 		Name:         name,
 		Password:     password,
@@ -2141,20 +1731,10 @@ func (s *OpenVPNService) AddClient(name string, password string, totalGB int64, 
 		LimitIP:      limitIP,
 		OwnerAdminId: uOwner,
 		SubId:        RandomOpenVPNSubId(),
-		Scope:        model.VpnScopeModule,
-		// An explicitly empty password on a fresh create is the
-		// caller's certificate-only choice (fixed13): the certificate
-		// issued above is the sole credential. (Cert adoption never
-		// passes through here — adoptIssuedCertUsers writes its
-		// disabled rows directly and keeps CertOnly=false.)
-		CertOnly: password == "",
 	}
 	if err := db.Create(user).Error; err != nil {
 		return fmt.Errorf("client cert created but failed to save to database: %w", err)
 	}
-	// Fresh user: baseline the entitled set at zero so the inbounds
-	// count everything this user does from now on.
-	initVpnUserBaselines(vpnBaselineUserOpenVPN, model.VpnScopeModule, user.Name, user.InboundIds)
 
 	return nil
 }
@@ -2197,39 +1777,24 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 	password = strings.TrimSpace(password)
 	db := database.GetDB()
 
-	// Check if user already exists in DB by sub_id, email, or name.
-	// This is the UNIFIED surface's create: only an INBOUND-scope row
-	// may be refreshed here — a module-scope row with the same identity
-	// belongs to the legacy module section and is never adopted or
-	// mutated from this side.
+	// Check if user already exists in DB by sub_id, email, or name
 	var existing model.OpenVPNUser
 	found := false
-	lookupInbound := func(query string, arg string) bool {
-		var candidate model.OpenVPNUser
-		if db.Where(query, arg).First(&candidate).Error == nil && candidate.Id > 0 &&
-			candidate.EffectiveScope() == model.VpnScopeInbound {
-			existing = candidate
-			return true
-		}
-		return false
-	}
-	if subId != "" && lookupInbound("sub_id = ?", subId) {
+	if subId != "" && db.Where("sub_id = ?", subId).First(&existing).Error == nil && existing.Id > 0 {
 		found = true
-	} else if email != "" && lookupInbound("email = ?", email) {
+	} else if email != "" && db.Where("email = ?", email).First(&existing).Error == nil && existing.Id > 0 {
 		found = true
-	} else if name != "" && lookupInbound("name = ?", name) {
+	} else if name != "" && db.Where("name = ?", name).First(&existing).Error == nil && existing.Id > 0 {
 		found = true
 	}
 
 	if found {
 		existing.Enable = true
+		existing.QuotaDisabled = false
 		existing.TotalGB = totalGB
 		existing.ExpiryTime = expiryTime
 		if password != "" {
 			existing.Password = password
-			// An explicit new password is a username+password
-			// credential: the row leaves certificate-only mode.
-			existing.CertOnly = false
 		}
 		if subId != "" {
 			existing.SubId = subId
@@ -2237,7 +1802,7 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 		if email != "" {
 			existing.Email = email
 		}
-		_ = setClientBlockedForUser(&existing, false)
+		_ = setClientBlocked(existing.Name, false)
 		return db.Save(&existing).Error
 	}
 
@@ -2263,14 +1828,35 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 		name = SanitizeOpenVPNClientName(prefix+"_"+suffix, subId)
 	}
 
-	if err := s.requireOpenVPNStackLocked(); err != nil {
-		return err
+	if err := s.ensureEasyRSALocked(); err != nil {
+		return fmt.Errorf("failed to initialize openvpn easy-rsa environment: %w", err)
 	}
 
 	crtFile := filepath.Join(defaultEasyRsaDir, "pki", "issued", name+".crt")
 	if _, err := os.Stat(crtFile); err != nil {
-		if err := s.issueClientCert(name); err != nil {
-			return err
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		cmd := fmt.Sprintf("cd %s && ./easyrsa --batch build-client-full %s nopass", defaultEasyRsaDir, name)
+		_, err := s.execPrivilegedBash(ctx, cmd)
+		if err != nil || func() bool { _, e := os.Stat(crtFile); return e != nil }() {
+			opensslCmd := fmt.Sprintf(`
+mkdir -p /etc/openvpn/easy-rsa/pki/reqs /etc/openvpn/easy-rsa/pki/issued /etc/openvpn/easy-rsa/pki/private /etc/openvpn/easy-rsa/pki/inline
+[ -f /etc/openvpn/easy-rsa/vars ] || touch /etc/openvpn/easy-rsa/vars
+openssl req -new -nodes -newkey rsa:2048 \
+    -keyout /etc/openvpn/easy-rsa/pki/private/%s.key \
+    -out /tmp/%s.csr -subj "/CN=%s" >/dev/null 2>&1
+cat << 'EOF_EXT' > /tmp/%s.ext
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature
+extendedKeyUsage = clientAuth
+EOF_EXT
+openssl x509 -req -in /tmp/%s.csr \
+    -CA /etc/openvpn/easy-rsa/pki/ca.crt -CAkey /etc/openvpn/easy-rsa/pki/private/ca.key \
+    -CAcreateserial -out /etc/openvpn/easy-rsa/pki/issued/%s.crt -days 3650 -extfile /tmp/%s.ext >/dev/null 2>&1
+rm -f /tmp/%s.csr /tmp/%s.ext
+`, name, name, name, name, name, name, name, name, name)
+			_, _ = s.execPrivilegedBash(ctx, opensslCmd)
 		}
 	}
 
@@ -2294,20 +1880,12 @@ func (s *OpenVPNService) AddClientWithSub(name string, password string, totalGB 
 		OwnerAdminId: uOwner,
 		SubId:        finalSubId,
 		Email:        email,
-		Scope:        model.VpnScopeInbound,
-		// Fresh row with an explicitly empty password: the caller's
-		// certificate-only choice (fixed13). Callers that want
-		// username+password auth always supply a password (the legacy
-		// EnableOpenVPN path generates one itself).
-		CertOnly: password == "",
 	}
-	if err := createLinkedVPNUser(db, user, subId); err != nil {
+	if err := db.Create(user).Error; err != nil {
 		return fmt.Errorf("failed to save openvpn user to database: %w", err)
 	}
-	// Fresh user: baseline the entitled set at zero.
-	initVpnUserBaselines(vpnBaselineUserOpenVPN, model.VpnScopeInbound, user.Name, user.InboundIds)
 
-	_ = setClientBlockedForUser(user, !user.Enable)
+	_ = setClientBlocked(name, false)
 	return nil
 }
 
@@ -2325,15 +1903,12 @@ func (s *OpenVPNService) DeleteClientBySubOrEmail(subId string, email string) er
 	}
 
 	for _, user := range users {
-		// Identity-addressed deletes belong to the unified surface:
-		// module-scope rows are never deleted through this path.
-		if user.EffectiveScope() != model.VpnScopeInbound {
-			continue
-		}
+		// Preserve the client's usage in its owner's lifetime counter
+		// before the row disappears (see FlushOpenVPNUserUsage).
+		FlushOpenVPNUserUsage(db, user.Name)
 		db.Delete(&user)
 		ccdPath := filepath.Join("/etc/openvpn/ccd", user.Name)
 		_ = os.Remove(ccdPath)
-		removeOpenVPNClientCertFiles(user.Name)
 	}
 	return nil
 }
@@ -2364,68 +1939,58 @@ func (s *OpenVPNService) UpdateClient(name string, password string, totalGB int6
 		}
 	}
 
-	// Re-read the row so the save below cannot clobber traffic
-	// counters the periodic job committed since the load above (the
-	// old inline code re-read after its SyncTraffic pre-read for the
-	// same reason), then re-apply the submitted password.
+	// Commit any pending session bytes before updating limits or kicking
+	_ = s.SyncTraffic()
 	_ = db.Where("name = ?", name).First(&user)
-	if password != "" {
-		user.Password = password
-		// Setting a password is an explicit username+password
-		// credential: the row leaves certificate-only mode.
-		user.CertOnly = false
-	}
 
 	user.TotalGB = totalGB
 	user.ExpiryTime = expiryTime
 	user.LimitIP = limitIP
+	if enable != user.Enable {
+		// Manual toggle: no longer a quota disable, so an admin-quota
+		// reset must not auto re-activate this user later.
+		user.QuotaDisabled = false
+	}
 	user.Enable = enable
 
 	if err := db.Save(&user).Error; err != nil {
 		return err
 	}
 
-	// Everything past the save is daemon convergence, and none of it
-	// runs inline anymore: the old code committed pending session
-	// bytes (SyncTraffic — a poll of every inbound's management
-	// socket), rewrote the client's CCD block state and kicked live
-	// sessions before returning, so on a host with a dead daemon each
-	// of those polls burned its full dial+read deadline and the save
-	// blew the HTTP write timeout even though the row had landed.
-	// The durable client-sync queue performs the same convergence
-	// asynchronously: its CCD pass recomputes this client's block
-	// state from the saved row (openVPNUserBlocked covers disabled /
-	// expired / over-quota — plus the owning-admin limit and the
-	// combined cross-module block, a superset of the predicate the
-	// inline code applied) and kicks a blocked client that is still
-	// online; its device-limit pass applies a lowered LimitIP to live
-	// sessions. Traffic deltas keep flowing through the periodic
-	// OpenVPN job, as they did between edits before.
-	return EnqueueOpenVPNClientSync(name)
-}
+	nowMs := time.Now().UnixMilli()
+	totalUsed := user.Up + user.Down
+	isExpired := user.ExpiryTime > 0 && nowMs >= user.ExpiryTime
+	isTrafficExceeded := user.TotalGB > 0 && totalUsed >= (user.TotalGB*1024*1024*1024)
 
-// SetClientCertOnly switches an existing row's OpenVPN auth mode
-// (fixed13): certOnly=true marks the row certificate-only and clears
-// the stored password (the certificate is the sole credential);
-// certOnly=false only clears the marker — the caller supplies the new
-// password through UpdateClient. Mode is written explicitly here and
-// at create time; it is never inferred from the stored password.
-func (s *OpenVPNService) SetClientCertOnly(name string, certOnly bool) error {
-	db := database.GetDB()
-	if db == nil {
-		return errors.New("db not initialized")
+	shouldBlock := !user.Enable || isExpired || isTrafficExceeded
+	_ = setClientBlocked(name, shouldBlock)
+
+	// If disabled, expired, or over traffic, kick active session immediately
+	if shouldBlock {
+		_ = s.KillClient(name)
+	} else if user.LimitIP > 0 {
+		// Enforce concurrent limit immediately on active sessions
+		if sessions, err := s.QueryManagementSessions(); err == nil {
+			var matching []OpenVPNLiveSession
+			for _, sess := range sessions {
+				if strings.EqualFold(sess.CommonName, name) {
+					matching = append(matching, sess)
+				}
+			}
+			if len(matching) > user.LimitIP {
+				conn, dialErr := net.DialTimeout("tcp", getMgmtAddress(), 1*time.Second)
+				if dialErr == nil {
+					for i := user.LimitIP; i < len(matching); i++ {
+						if matching[i].RealAddress != "" {
+							_, _ = fmt.Fprintf(conn, "kill %s\n", matching[i].RealAddress)
+						}
+					}
+					_ = conn.Close()
+				}
+			}
+		}
 	}
-	updates := map[string]any{"cert_only": certOnly}
-	if certOnly {
-		updates["password"] = ""
-	}
-	res := db.Model(&model.OpenVPNUser{}).Where("name = ?", name).Updates(updates)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("client '%s' not found", name)
-	}
+
 	return nil
 }
 
@@ -2446,8 +2011,8 @@ func (s *OpenVPNService) ResetClientTraffic(name string) error {
 		return err
 	}
 
-	{
-		for _, sess := range s.aggregateSessions() {
+	if sessions, err := s.QueryManagementSessions(); err == nil {
+		for _, sess := range sessions {
 			if strings.EqualFold(sess.CommonName, name) {
 				realAddr := strings.TrimSpace(sess.RealAddress)
 				realIp := realAddr
@@ -2478,39 +2043,7 @@ func (s *OpenVPNService) ResetClientTraffic(name string) error {
 	return nil
 }
 
-// removeOpenVPNClientCertFiles deletes a client's easy-rsa material
-// (issued certificate, private key, request, inline file) directly
-// from the panel process. It is the deletion guarantee behind
-// DeleteClient: the privileged revoke script is best-effort, but the
-// status endpoint's cert adoption (adoptIssuedCertUsers) resurrects a
-// module-scope user row for any issued certificate that still exists
-// on disk, so the files must go even when the shell path cannot run.
-func removeOpenVPNClientCertFiles(name string) {
-	for _, rel := range []string{
-		filepath.Join("pki", "issued", name+".crt"),
-		filepath.Join("pki", "private", name+".key"),
-		filepath.Join("pki", "reqs", name+".req"),
-		filepath.Join("pki", "inline", name+".inline"),
-	} {
-		_ = os.Remove(filepath.Join(defaultEasyRsaDir, rel))
-	}
-}
-
-// DeleteClient deletes a client from the DB and removes its
-// certificate material; the revocation itself is queued. Inline, this
-// does ONLY the two things that must be atomic with the delete: the
-// DB rows go, and the cert files go (removeOpenVPNClientCertFiles is
-// the anti-resurrection guarantee — any issued certificate left on
-// disk is re-adopted as a fresh module-scope user row by the next
-// GetStatus). Everything privileged or polling — the session kick,
-// the easy-rsa revoke script, the CRL regeneration — moves to the
-// durable client-sync queue (EnqueueOpenVPNClientRevoke): on a host
-// with a degraded systemd/dbus the revoke script alone could burn a
-// minute of context per attempt, which hung the delete request long
-// past the HTTP write timeout even though the row had been deleted.
-// A failed enqueue is returned (not hidden): without the queued task
-// the revoked certificate would never reach the CRL, and a retry of
-// this delete is safe — every step above is idempotent.
+// DeleteClient revokes and deletes a client certificate and removes it from DB.
 func (s *OpenVPNService) DeleteClient(name string) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
@@ -2520,14 +2053,28 @@ func (s *OpenVPNService) DeleteClient(name string) error {
 		return fmt.Errorf("invalid client name")
 	}
 
+	// Fold the client's not-yet-counted traffic into its owner's
+	// lifetime usage first, so deleting it cannot free the admin's quota.
+	FlushOpenVPNUserUsage(database.GetDB(), name)
+
+	// Kick active connection
+	_ = s.KillClient(name)
+	_ = setClientBlocked(name, false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cmd := fmt.Sprintf("mkdir -p %s/pki/reqs %s/pki/inline && [ -f %s/vars ] || touch %s/vars && cd %s && (./easyrsa --batch revoke %s >/dev/null 2>&1 || true) && rm -f pki/issued/%s.crt pki/private/%s.key pki/reqs/%s.req pki/inline/%s.inline",
+		defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, defaultEasyRsaDir, name, name, name, name, name)
+	_, _ = s.execPrivilegedBash(ctx, cmd)
+
 	db := database.GetDB()
 	_ = db.Where("LOWER(name) = ?", strings.ToLower(name)).Delete(&model.OpenVPNSession{}).Error
 	if err := db.Where("name = ?", name).Delete(&model.OpenVPNUser{}).Error; err != nil {
 		return fmt.Errorf("failed to delete client from database: %w", err)
 	}
-	removeOpenVPNClientCertFiles(name)
 
-	return EnqueueOpenVPNClientRevoke(name)
+	return nil
 }
 
 func openVPNAuthPassBlock(username, password string, inlineAuth bool) string {
@@ -2551,26 +2098,6 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 	var user model.OpenVPNUser
 	_ = db.Where("name = ?", name).First(&user)
 
-	// Endpoint resolution mirrors openVPNInboundRemote for the
-	// default inbound of the user's own scope: attached Host override
-	// → inbound RemoteHost/RemotePort → legacy module settings →
-	// detected IP/1194. The inbound row must win over the settings
-	// table: when the public entry is forwarded on a different port
-	// than the daemon listens on (Iran entry 8443 → daemon 1194),
-	// the row carries 8443 while the legacy setting still says 1194,
-	// and a profile generated from the setting alone points at a
-	// filtered port and never connects.
-	if user.Id > 0 {
-		if def := s.defaultOpenVPNInboundForScope(user.EffectiveScope()); def != nil {
-			host, port, _ := openVPNInboundRemote(def)
-			if remoteIP == "" {
-				remoteIP = host
-			}
-			if remotePort <= 0 {
-				remotePort = port
-			}
-		}
-	}
 	if remoteIP == "" {
 		remoteIP = getOpenVPNSetting("openvpn_remote_host", detectServerIP())
 	}
@@ -2582,39 +2109,76 @@ func (s *OpenVPNService) GetClientConfig(name string, remoteIP string, remotePor
 		remotePort = savedPort
 	}
 
-	caData, cleanCert, keyData, err := readClientCertMaterial(name)
+	caPath := filepath.Join(defaultServerDir, "ca.crt")
+	if _, err := os.Stat(caPath); os.IsNotExist(err) {
+		caPath = filepath.Join(defaultEasyRsaDir, "pki", "ca.crt")
+	}
+	crtPath := filepath.Join(defaultEasyRsaDir, "pki", "issued", name+".crt")
+	keyPath := filepath.Join(defaultEasyRsaDir, "pki", "private", name+".key")
+
+	caData, err := os.ReadFile(caPath)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to read ca.crt: %w", err)
+	}
+	crtRaw, err := os.ReadFile(crtPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s.crt: %w", name, err)
+	}
+	keyData, err := os.ReadFile(keyPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s.key: %w", name, err)
 	}
 
-	// Certificate-only users get NO auth-user-pass at all: their
-	// certificate (embedded below) is the sole credential.
-	authPassBlock := ""
-	if !user.CertOnly {
-		authPassBlock = openVPNAuthPassBlock(user.Name, user.Password, inlineAuth)
+	certRegex := regexp.MustCompile(`(?s)-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----`)
+	matches := certRegex.FindAllString(string(crtRaw), -1)
+	cleanCert := string(crtRaw)
+	if len(matches) > 0 {
+		cleanCert = matches[0]
 	}
+
+	authPassBlock := openVPNAuthPassBlock(user.Name, user.Password, inlineAuth)
 
 	proto := getOpenVPNSetting("openvpn_proto", "tcp")
 	if proto != "udp" && proto != "tcp" {
 		proto = "tcp"
 	}
 
-	return buildClientProfile(proto, remoteIP, remotePort, authPassBlock, caData, cleanCert, keyData, ""), nil
+	ovpn := fmt.Sprintf(`client
+dev tun
+proto %s
+remote %s %d
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+;remote-cert-tls server
+data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
+data-ciphers-fallback AES-256-GCM
+cipher AES-256-GCM
+auth SHA256
+tun-mtu 1400
+mssfix 1240
+sndbuf 524288
+rcvbuf 524288
+tcp-nodelay
+verb 3
+%s
+<ca>
+%s
+</ca>
+<cert>
+%s
+</cert>
+<key>
+%s
+</key>
+`, proto, remoteIP, remotePort, authPassBlock, strings.TrimSpace(string(caData)), strings.TrimSpace(cleanCert), strings.TrimSpace(string(keyData)))
+
+	return ovpn, nil
 }
 
 // GetGenericClientConfig returns a generic .ovpn profile template that authenticates via username and password.
 func (s *OpenVPNService) GetGenericClientConfig(remoteIP string, remotePort int) (string, error) {
-	// Same endpoint rule as GetClientConfig: the module default
-	// inbound's public remote wins over the legacy settings.
-	if def := s.defaultOpenVPNInbound(); def != nil {
-		host, port, _ := openVPNInboundRemote(def)
-		if remoteIP == "" {
-			remoteIP = host
-		}
-		if remotePort <= 0 {
-			remotePort = port
-		}
-	}
 	if remoteIP == "" {
 		remoteIP = getOpenVPNSetting("openvpn_remote_host", detectServerIP())
 	}
@@ -2709,100 +2273,30 @@ func (s *OpenVPNService) FindUserBySubIdOrEmail(id string) (*model.OpenVPNUser, 
 	return nil, errors.New("openvpn user not found")
 }
 
-// RestartService restarts the MODULE scope's OpenVPN daemons (the
-// module page's restart action). The inbound scope's daemons — the
-// legacy openvpn-server@server unit included — belong to the unified
-// surface and are never started, stopped or restarted from here.
+// RestartService restarts OpenVPN and ensures firewall rules.
 func (s *OpenVPNService) RestartService() error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
-	// Ensure the shared PKI exists BEFORE attempting restart.
-	if err := s.requireOpenVPNStackLocked(); err != nil {
+	// Ensure certificates and server.conf exist BEFORE attempting restart
+	if err := s.ensureEasyRSALocked(); err != nil {
 		return fmt.Errorf("failed to prepare OpenVPN configuration: %w", err)
 	}
-	def, err := s.ensureModuleDefaultInbound()
-	if err != nil {
-		return err
-	}
-	targets, err := openVPNModuleRestartTargets(def, s.listOpenVPNInbounds())
-	if err != nil {
-		return err
-	}
-	for _, ib := range targets {
-		if inUse, reason := isPortInUseByInbounds(ib.Port); inUse {
-			return errors.New(reason)
-		}
-	}
 
-	var errs []error
-	for i := range targets {
-		ib := &targets[i]
-		wasDisabled := !ib.Enable
-		ib.Enable = true
-		if err := s.restartModuleInbound(ib, wasDisabled); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// An explicit start may activate the module default if none are enabled;
-// it must not take over a port or restart a daemon owned by Inbounds.
-func openVPNModuleRestartTargets(def *model.VpnInbound, all []model.VpnInbound) ([]model.VpnInbound, error) {
-	var targets []model.VpnInbound
-	for _, ib := range all {
-		if ib.EffectiveScope() == model.VpnScopeModule && ib.Enable {
-			targets = append(targets, ib)
-		}
-	}
-	if len(targets) == 0 {
-		if def == nil || def.EffectiveScope() != model.VpnScopeModule {
-			return nil, errors.New("no OpenVPN module inbound is configured")
-		}
-		targets = append(targets, *def)
-	}
-	for _, ib := range targets {
-		for _, other := range all {
-			if other.Id != ib.Id && other.Enable && other.Port == ib.Port && strings.EqualFold(other.Proto, ib.Proto) {
-				return nil, fmt.Errorf("OpenVPN module port %d/%s is in use by %q; choose a different port in OpenVPN settings", ib.Port, ib.Proto, other.Name)
-			}
-		}
-	}
-	return targets, nil
-}
-
-func (s *OpenVPNService) restartModuleInbound(ib *model.VpnInbound, wasDisabled bool) error {
-	unit := ovpnInboundRuntime(ib).Unit + ".service"
-	probeCtx, probeCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_, statusErr := s.execPrivileged(probeCtx, "systemctl", "is-active", "--quiet", unit)
-	probeCancel()
-	if err := s.SyncOpenVPNInbound(ib); err != nil {
-		if wasDisabled {
-			ib.Enable = false
-			_ = s.SyncOpenVPNInbound(ib)
-		}
-		return fmt.Errorf("failed to prepare and start %s: %w", unit, err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if statusErr == nil {
-		if _, err := s.execPrivileged(ctx, "systemctl", "restart", unit); err != nil {
-			return fmt.Errorf("failed to restart %s: %w", unit, err)
-		}
-	}
-	if _, err := s.execPrivileged(ctx, "systemctl", "is-active", "--quiet", unit); err != nil {
-		if wasDisabled {
-			ib.Enable = false
-			_ = s.SyncOpenVPNInbound(ib)
-		}
-		return fmt.Errorf("%s is not active after startup: %w", unit, err)
-	}
-	if wasDisabled {
-		if err := database.GetDB().Model(ib).Update("enable", true).Error; err != nil {
-			ib.Enable = false
-			_ = s.SyncOpenVPNInbound(ib)
-			return fmt.Errorf("failed to save enabled module inbound: %w", err)
+
+	s.EnsureNAT()
+
+	_, _ = s.execPrivileged(ctx, "systemctl", "stop", "openvpn@server.service")
+	_, _ = s.execPrivileged(ctx, "systemctl", "disable", "openvpn@server.service")
+	_, err := s.execPrivileged(ctx, "systemctl", "restart", openvpnUnitName)
+	if err != nil {
+		_, errAlt := s.execPrivileged(ctx, "systemctl", "restart", "openvpn@server.service")
+		if errAlt != nil {
+			diagCmd := "cat /var/log/openvpn/openvpn.log 2>&1 | tail -n 12 || journalctl -u openvpn-server@server -u openvpn@server -n 12 --no-pager 2>&1"
+			diagOut, _ := s.execPrivilegedBash(ctx, diagCmd)
+			return fmt.Errorf("restart failed: %v\nDiagnostic logs:\n%s", errAlt, strings.TrimSpace(string(diagOut)))
 		}
 	}
 	return nil
@@ -2832,110 +2326,56 @@ func (s *OpenVPNService) SaveSettings(remoteHost string, remotePort int, serverP
 		}
 	}
 
-	// Keep the module default inbound's public remote in step with
-	// the settings saved here, so the two endpoint sources can never
-	// diverge again (status/profiles read the inbound row first).
-	if remoteHost != "" || (remotePort > 0 && remotePort <= 65535) {
-		if def, err := s.ensureModuleDefaultInbound(); err == nil && def != nil {
-			changed := false
-			if remoteHost != "" && def.RemoteHost != remoteHost {
-				def.RemoteHost = remoteHost
-				changed = true
-			}
-			if remotePort > 0 && remotePort <= 65535 && def.RemotePort != remotePort {
-				def.RemotePort = remotePort
-				changed = true
-			}
-			if changed {
-				if err := NewVpnInboundService().UpdateInbound(def); err != nil {
-					return fmt.Errorf("failed to sync the module default inbound remote: %w", err)
+	if serverPort > 0 && serverPort <= 65535 {
+		_ = setOpenVPNSetting("openvpn_server_port", strconv.Itoa(serverPort))
+		for _, confPath := range []string{"/etc/openvpn/server/server.conf", "/etc/openvpn/server.conf"} {
+			if data, err := os.ReadFile(confPath); err == nil {
+				content := string(data)
+				re := regexp.MustCompile(`(?m)^port\s+\d+`)
+				if re.MatchString(content) {
+					newContent := re.ReplaceAllString(content, fmt.Sprintf("port %d", serverPort))
+					_ = os.WriteFile(confPath, []byte(newContent), 0644)
 				}
 			}
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		s.EnsureNAT()
+		_, _ = s.execPrivileged(ctx, "systemctl", "stop", "openvpn@server.service")
+		_, _ = s.execPrivileged(ctx, "systemctl", "disable", "openvpn@server.service")
+		_, _ = s.execPrivileged(ctx, "systemctl", "restart", openvpnUnitName)
 	}
 
-	if serverPort > 0 && serverPort <= 65535 {
-		if err := setOpenVPNSetting("openvpn_server_port", strconv.Itoa(serverPort)); err != nil {
-			return fmt.Errorf("failed to save server port: %w", err)
-		}
-		// The port belongs to the MODULE scope's default inbound now:
-		// move that row and re-render ITS daemon config. The legacy
-		// server.conf belongs to the inbound scope and is never
-		// rewritten from the module surface.
-		if def, err := s.ensureModuleDefaultInbound(); err == nil && def != nil && def.Port != serverPort {
-			def.Port = serverPort
-			if err := NewVpnInboundService().UpdateInbound(def); err != nil {
-				return fmt.Errorf("failed to move the module default inbound to port %d: %w", serverPort, err)
-			}
-			if def.Enable {
-				if err := s.SyncOpenVPNInbound(def); err != nil {
-					return fmt.Errorf("failed to re-sync the module default inbound: %w", err)
-				}
-			}
-		}
-	}
+	// Always refresh NAT & purge legacy redirects whenever settings are saved
+	s.EnsureNAT()
 
 	return nil
 }
 
-// errOpenVPNStackNotInstalled is the ONE failure every OpenVPN client
-// operation returns when the shared stack is absent. Installing or
-// rebuilding the stack is an explicit, admin-triggered action (the
-// OpenVPN page's install flow, queued via EnqueueOpenVPNInstall); a
-// client add/update, a daemon restart or a profile render must never
-// install packages or rebuild the CA as a side effect — on a host
-// whose package/system layer is slow that turned a one-second client
-// create into a minutes-long inline apt-get that then failed the whole
-// attach, and a completed run would have rebuilt the shared CA and
-// invalidated every existing client.
-var errOpenVPNStackNotInstalled = errors.New("OpenVPN stack is not installed: the shared easy-rsa PKI was not found (missing " +
-	"/etc/openvpn/easy-rsa/pki/ca.crt or /etc/openvpn/easy-rsa/pki/private/ca.key). " +
-	"Install OpenVPN from the panel's OpenVPN page first; client operations never install it implicitly")
+func (s *OpenVPNService) ensureEasyRSALocked() error {
+	serverConf := defaultServerConf
+	caCrt := filepath.Join(defaultServerDir, "ca.crt")
+	serverCrt := filepath.Join(defaultServerDir, "server.crt")
+	serverKey := filepath.Join(defaultServerDir, "server.key")
 
-// openVPNStackReady reports whether the shared OpenVPN stack can serve
-// CLIENT operations. Readiness is judged on what those operations
-// actually need — the shared easy-rsa PKI (its CA certificate and key)
-// plus a working issuance path (easy-rsa itself, or the openssl
-// fallback in issueClientCert). It deliberately does NOT look at any
-// daemon's server config or per-daemon certificate copies: on a
-// multi-inbound host the per-daemon configs live next to the PKI
-// (open.conf, open-udp.conf, mod-*.conf) and the legacy
-// server/server.conf may legitimately not exist at all, while the PKI
-// is complete — the old readiness check mistook exactly that state for
-// "not installed" and ran a full reinstall inside every client create.
-func openVPNStackReady() bool {
-	if !fileExists(filepath.Join(defaultEasyRsaDir, "pki", "ca.crt")) {
-		return false
+	if _, err1 := os.Stat(serverConf); err1 == nil {
+		if _, err2 := os.Stat(caCrt); err2 == nil {
+			if _, err3 := os.Stat(serverCrt); err3 == nil {
+				if _, err4 := os.Stat(serverKey); err4 == nil {
+					return nil
+				}
+			}
+		}
 	}
-	if !fileExists(filepath.Join(defaultEasyRsaDir, "pki", "private", "ca.key")) {
-		return false
-	}
-	if fileExists(filepath.Join(defaultEasyRsaDir, "easyrsa")) {
-		return true
-	}
-	_, err := exec.LookPath("openssl")
-	return err == nil
-}
 
-// requireOpenVPNStackLocked is the readiness gate for every operation
-// that issues or revokes certificates (callers hold s.lock). It never
-// installs anything: a missing PKI yields errOpenVPNStackNotInstalled.
-func (s *OpenVPNService) requireOpenVPNStackLocked() error {
-	if openVPNStackReady() {
-		return nil
+	savedPort, _ := strconv.Atoi(getOpenVPNSetting("openvpn_server_port", "1194"))
+	if savedPort <= 0 {
+		savedPort = 1194
 	}
-	return errOpenVPNStackNotInstalled
+	return s.autoInstallOpenVPNInternal(savedPort, "tcp")
 }
 
 // AutoInstallOpenVPN performs a one-click automated installation of OpenVPN and Easy-RSA on fresh servers.
-//
-// This is the ONLY path that installs packages or builds the shared
-// CA, and it is reached exclusively from the explicit install flow:
-// the OpenVPN page's install endpoint enqueues it on the durable VPN
-// sync queue (EnqueueOpenVPNInstall) and the queue worker runs it
-// here. Client operations never call it — they gate on
-// requireOpenVPNStackLocked and fail with errOpenVPNStackNotInstalled
-// when the stack is absent.
 func (s *OpenVPNService) AutoInstallOpenVPN(port int, proto string) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
@@ -3029,19 +2469,6 @@ cp -f /etc/openvpn/server/ca.key /etc/openvpn/easy-rsa/pki/private/ca.key 2>/dev
 cp -f /etc/openvpn/server/server.crt /etc/openvpn/easy-rsa/pki/issued/server.crt 2>/dev/null || true
 cp -f /etc/openvpn/server/server.key /etc/openvpn/easy-rsa/pki/private/server.key 2>/dev/null || true
 
-# 4b. Publish an initially empty CRL: server.conf verifies client certs
-# against it (crl-verify), and the daemon refuses to start when the
-# file is missing. The panel regenerates it after every revocation.
-[ -f /etc/openvpn/easy-rsa/pki/index.txt ] || touch /etc/openvpn/easy-rsa/pki/index.txt
-[ -f /etc/openvpn/easy-rsa/pki/index.txt.attr ] || printf 'unique_subject = no\n' > /etc/openvpn/easy-rsa/pki/index.txt.attr
-[ -f /etc/openvpn/easy-rsa/pki/serial ] || cp -f /etc/openvpn/easy-rsa/pki/ca.srl /etc/openvpn/easy-rsa/pki/serial 2>/dev/null || printf '01\n' > /etc/openvpn/easy-rsa/pki/serial
-[ -f /etc/openvpn/easy-rsa/pki/crlnumber ] || printf '01\n' > /etc/openvpn/easy-rsa/pki/crlnumber
-mkdir -p /etc/openvpn/easy-rsa/pki/certs_by_serial
-if [ -f /etc/openvpn/easy-rsa/easyrsa ]; then
-    (cd /etc/openvpn/easy-rsa && ./easyrsa --batch gen-crl >/dev/null 2>&1 || true)
-fi
-[ -f /etc/openvpn/easy-rsa/pki/crl.pem ] && cp -f /etc/openvpn/easy-rsa/pki/crl.pem /etc/openvpn/server/crl.pem || true
-
 # 5. Write server.conf
 cat << 'EOF_CONF' > /etc/openvpn/server/server.conf
 port %d
@@ -3080,11 +2507,10 @@ persist-tun
 status /var/log/openvpn/openvpn-status.log 10
 status-version 2
 log-append /var/log/openvpn/openvpn.log
-verb 1
+verb 3
 management 127.0.0.1 7505
 duplicate-cn
 client-config-dir /etc/openvpn/ccd
-crl-verify /etc/openvpn/server/crl.pem
 script-security 2
 auth-user-pass-verify /usr/local/x-ui/bin/openvpn-verify.py via-file
 client-connect /usr/local/x-ui/bin/openvpn-auth.py
@@ -3092,23 +2518,6 @@ client-disconnect /usr/local/x-ui/bin/openvpn-auth.py
 EOF_CONF
 
 cp -f /etc/openvpn/server/server.conf /etc/openvpn/server.conf 2>/dev/null || true
-
-# 5b. Bound the daemon logs: every daemon config log-appends into
-# /var/log/openvpn/ with no rotation — a tight error loop once grew
-# one log to 5.2 GB and filled the disk (F1). Rotate by size so a
-# runaway daemon can never do that again; the panel also enforces a
-# size cap from its sync queue (see openvpn_logs.go).
-cat << 'EOF_LOGROTATE' > /etc/logrotate.d/x-ui-openvpn
-/var/log/openvpn/openvpn.log /var/log/openvpn/openvpn-*.log {
-    size 50M
-    rotate 3
-    compress
-    delaycompress
-    copytruncate
-    missingok
-    notifempty
-}
-EOF_LOGROTATE
 
 # 6. Enable routing & systemd service
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true

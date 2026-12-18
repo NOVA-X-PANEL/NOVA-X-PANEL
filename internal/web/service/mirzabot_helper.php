@@ -79,7 +79,6 @@ if ($cmd === 'status') {
 
     $installed = !empty($token) && $token !== '{API_KEY}';
     $running = false;
-    $botStatus = '';
     $users = 0;
     $orders = 0;
 
@@ -91,8 +90,7 @@ if ($cmd === 'status') {
         if ($db) {
             try {
                 $statusRow = $db->query("SELECT Bot_Status FROM setting LIMIT 1")->fetch(PDO::FETCH_ASSOC);
-                $botStatus = (string)($statusRow['Bot_Status'] ?? '');
-                if ($botStatus === 'botstatusoff') {
+                if (($statusRow['Bot_Status'] ?? '') === 'botstatusoff') {
                     $running = false;
                 }
                 $users = (int) $db->query("SELECT COUNT(*) FROM user")->fetchColumn();
@@ -110,7 +108,6 @@ if ($cmd === 'status') {
         'domain' => (string)$domain,
         'registered_users' => $users,
         'active_orders' => $orders,
-        'bot_status' => $botStatus,
     ]);
     exit(0);
 }

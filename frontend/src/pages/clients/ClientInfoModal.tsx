@@ -76,7 +76,6 @@ const NO_HOSTS: HostRecord[] = [];
 
 interface ApiMsg<T = unknown> {
   success?: boolean;
-  msg?: string;
   obj?: T;
 }
 
@@ -281,7 +280,6 @@ export default function ClientInfoModal({
         `/panel/api/clients/clearIps/${encodeURIComponent(client.email)}`,
       )) as ApiMsg;
       if (msg?.success) setClientIps([]);
-      else messageApi.error(msg?.msg || t('somethingWentWrong'));
     } finally {
       setIpsClearing(false);
     }

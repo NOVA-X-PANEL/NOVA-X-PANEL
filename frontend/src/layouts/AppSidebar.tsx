@@ -73,8 +73,6 @@ type IconName =
   | 'cluster'
   | 'hashem'
   | 'openvpn'
-  | 'openconnect'
-  | 'l2tp'
   | 'telegramShop'
   | 'admins'
   | 'roles'
@@ -95,8 +93,6 @@ const iconByName: Record<IconName, ComponentType> = {
   cluster: ClusterOutlined,
   hashem: ThunderboltOutlined,
   openvpn: SafetyOutlined,
-  openconnect: SafetyCertificateOutlined,
-  l2tp: GlobalOutlined,
   telegramShop: ShoppingCartOutlined,
   admins: UserSwitchOutlined,
   roles: SafetyCertificateOutlined,
@@ -253,9 +249,6 @@ export default function AppSidebar() {
       { key: '/nodes', icon: 'cluster', title: t('menu.nodes') },
       { key: '/nova-tunnel', icon: 'hashem', title: t('menu.hashem') },
       { key: '/openvpn', icon: 'openvpn', title: t('menu.openvpn') },
-      // OpenConnect / L2TP have no sidebar entries: their inbounds are
-      // managed from the unified Inbounds page (Ovira model). The routes
-      // themselves stay for deep links and per-module client management.
       { key: '/telegram-shop', icon: 'telegramShop', title: t('menu.telegramShop') },
       { key: '/admins', icon: 'admins', title: t('menu.admins') },
       { key: '/admin-roles', icon: 'roles', title: t('menu.adminRoles') },

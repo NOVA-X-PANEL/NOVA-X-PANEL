@@ -286,12 +286,12 @@ func TestForwardedPortsOnlyChangeStillReconcilesPortForwards(t *testing.T) {
 		t.Fatalf("generate peer keypair: %v", err)
 	}
 
-	forwardedPort := freePort(t)
+	const forwardedPort = 58930
 	m := &Manager{ifaces: map[int]*managed{}}
 	inst := amneziawg.Instance{
 		Id:            6,
 		InterfaceName: "awgtest6",
-		ListenPort:    0,
+		ListenPort:    58716,
 		PrivateKey:    priv,
 		PublicKey:     pub,
 		Address:       []string{"10.205.0.1/24"},

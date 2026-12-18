@@ -301,3 +301,43 @@ func TestSyncAccountingFoldsL2TPLiveSession(t *testing.T) {
 		t.Fatal("rendered hooks must embed the spool directories")
 	}
 }
+
+func TestL2TPDownPrefersFinalPPPDStatsAndFallsBack(t *testing.T) {
+	root := t.TempDir()
+	_, down, _ := setL2TPHookTestPaths(t, root)
+	old := l2tpSysNetDir
+	l2tpSysNetDir = filepath.Join(root, "sys")
+	t.Cleanup(func() { l2tpSysNetDir = old })
+	writeFakeIfaceCounters(t, l2tpSysNetDir, "ppp77", 123, 456)
+	if err := NewL2TPService().EnsureL2TPAccountingHooks(); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		recv, sent string
+		rx, tx     int64
+	}{
+		{"000789", "950", 789, 950},
+		{"", "not-a-number", 123, 456},
+	} {
+		cmd := exec.Command("sh", down, "ppp77")
+		cmd.Env = append(os.Environ(), "PEERNAME=qa", "BYTES_RCVD="+tc.recv, "BYTES_SENT="+tc.sent)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("case %d: %s: %v", i, out, err)
+		}
+		files, err := filepath.Glob(filepath.Join(l2tpFinalDir(), "*.json"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("case %d: final files %v (%v)", i, files, err)
+		}
+		b, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := parseL2TPFinalRecord(b)
+		if err != nil || rec.Rx != tc.rx || rec.Tx != tc.tx {
+			t.Fatalf("case %d: final=%s; want rx=%d tx=%d, error %v", i, b, tc.rx, tc.tx, err)
+		}
+		if err := os.Remove(files[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

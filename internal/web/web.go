@@ -412,7 +412,7 @@ const (
 	cadenceTuic          = "@every 10s"
 	cadenceOpenVPN       = "@every 10s"
 	cadenceOpenConnect   = "@every 10s"
-	cadenceL2TP          = "@every 10s"
+	cadenceL2TP          = "@every 5s"
 	cadenceSharedQuota   = "@every 30s"
 	cadenceClientIPScan  = "@every 10s"
 	cadenceNodeHeartbeat = "@every 5s"
@@ -481,6 +481,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	// L2TP/IPsec accounting + enforcement
 	l2tpJob := job.NewL2TPJob()
+	go service.RunIKEv2FinalCollector(s.ctx)
 	_, _ = s.cron.AddJob(cadenceL2TP, l2tpJob)
 	go l2tpJob.Run()
 

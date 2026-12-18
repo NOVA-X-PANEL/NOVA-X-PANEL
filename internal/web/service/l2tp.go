@@ -48,9 +48,9 @@ import (
 //     records that bind an interface (pppN) to the authenticated username,
 //     (b) live /sys/class/net/<pppN> counters folded in as deltas, and
 //     (c) ip-down hook records with the session's final interface counters.
-//     If the interface is already gone when ip-down runs, the final record
-//     carries zeros and the last polled values stand (a small loss window,
-//     like a daemon restart in the OpenVPN module). IKEv2 sessions do not
+//     Prefer pppd's own final byte counters, which are available even
+//     after the interface disappears. Fall back to the interface and then
+//     to the last sample if neither source is available. IKEv2 sessions do not
 //     pass through PPP at all; they are metered separately by polling
 //     `ipsec statusall` (see syncIKEv2Sessions in l2tp_ipsec.go) — the same
 //     approximation class: sessions that start and end between polls are
@@ -1188,6 +1188,7 @@ func (s *L2TPService) SyncAccounting() error {
 	}
 
 	s.processFinalRecords(db)
+	drainIKEv2Finals(db)
 
 	// IKEv2 sessions never touch PPP: fold their statusall counters too
 	// (approximate, poll-delta based — see syncIKEv2Sessions).
@@ -1545,19 +1546,29 @@ exit 0
 
 func renderL2TPIPDownHook() string {
 	return fmt.Sprintf(`#!/bin/sh
-# NOVA X Panel: L2TP accounting finalizer. Reads the interface counters one
-# last time (they may already be gone, in which case zeros are recorded and
-# the panel's last polled values stand) and drops the session's final record.
+# NOVA X Panel: pppd exports its final session counters to ip-down.
+# A late read of the interface is only a fallback: it may already be gone.
 [ -n "$PEERNAME" ] || exit 0
 mkdir -p %[1]s
 since=$(sed -n 's/.*"since":\([0-9]*\).*/\1/p' "%[2]s/$1.json" 2>/dev/null)
-RX=$(cat /sys/class/net/$1/statistics/rx_bytes 2>/dev/null || echo "$BYTES_RCVD")
-TX=$(cat /sys/class/net/$1/statistics/tx_bytes 2>/dev/null || echo "$BYTES_SENT")
+counter() {
+    value=$1
+    case "$value" in
+        ''|*[!0-9]*) value=$(cat "$2" 2>/dev/null) ;;
+    esac
+    case "$value" in
+        ''|*[!0-9]*) echo 0 ;;
+        *) value=$(printf '%%s' "$value" | sed 's/^0*//'); echo "${value:-0}" ;;
+    esac
+}
+RX=$(counter "$BYTES_RCVD" "%[3]s/$1/statistics/rx_bytes")
+TX=$(counter "$BYTES_SENT" "%[3]s/$1/statistics/tx_bytes")
 f="%[1]s/$1-$(date +%%s)-$$.json"
-printf '{"user":"%%s","interface":"%%s","since":%%s,"rx":%%s,"tx":%%s,"at":%%s}' "$PEERNAME" "$1" "${since:-0}" "${RX:-0}" "${TX:-0}" "$(date +%%s)" > "$f.tmp" && mv "$f.tmp" "$f"
-rm -f "%[2]s/$1.json"
+if printf '{"user":"%%s","interface":"%%s","since":%%s,"rx":%%s,"tx":%%s,"at":%%s}' "$PEERNAME" "$1" "${since:-0}" "$RX" "$TX" "$(date +%%s)" > "$f.tmp" && mv "$f.tmp" "$f"; then
+    rm -f "%[2]s/$1.json"
+fi
 exit 0
-`, l2tpFinalDir(), l2tpSessionsDir())
+`, l2tpFinalDir(), l2tpSessionsDir(), l2tpSysNetDir)
 }
 
 // EnsureL2TPAccountingHooks installs (or repairs) the pppd ip-up/ip-down

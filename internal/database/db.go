@@ -98,6 +98,7 @@ func allModels() []any {
 		&model.VPNFinalReceipt{},
 		&model.L2TPUser{},
 		&model.L2TPSession{},
+		&model.IKEv2ChildCounter{},
 		&model.VpnInbound{},
 		&model.VpnInboundTrafficBaseline{},
 		&model.VpnSyncTask{},

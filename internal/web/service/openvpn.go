@@ -1693,43 +1693,28 @@ func (s *OpenVPNService) getStatus(inboundRef string, scopes ...OpenVPNAccessSco
 		hasOpenvpn = true
 	}
 
-	hasServerConf := false
-	if _, err := os.Stat(defaultServerConf); err == nil {
-		hasServerConf = true
-	} else if _, err := os.Stat("/etc/openvpn/server.conf"); err == nil {
-		hasServerConf = true
-	}
-
-	hasCerts := false
-	if _, err := os.Stat(filepath.Join(defaultServerDir, "ca.crt")); err == nil {
-		if _, err2 := os.Stat(filepath.Join(defaultServerDir, "server.crt")); err2 == nil {
-			hasCerts = true
-		}
-	} else if _, err := os.Stat(filepath.Join(defaultEasyRsaDir, "pki", "ca.crt")); err == nil {
-		hasCerts = true
-	}
-
-	status.Installed = hasOpenvpn && hasServerConf && hasCerts
+	// The separate module does not require the legacy Inbounds daemon's
+	// server.conf or server certificate. The shared PKI is enough to render
+	// its own config and certificate on an explicit start.
+	status.Installed = hasOpenvpn && openVPNStackReady()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	// Running describes the MODULE scope's daemon: the scoped inbound's
-	// unit, or the module default's unit for the aggregate view. The
-	// legacy unit belongs to the inbound scope and is never consulted
-	// here.
-	unitIB := scopedIB
-	if unitIB == nil {
-		unitIB = s.defaultOpenVPNInboundForScope(model.VpnScopeModule)
+	units := allInbounds
+	if scopedIB != nil {
+		units = []model.VpnInbound{*scopedIB}
 	}
-	if unitIB != nil {
-		unitName := ovpnInboundRuntime(unitIB).Unit + ".service"
+	for i := range units {
+		if !units[i].Enable {
+			continue
+		}
+		unitName := ovpnInboundRuntime(&units[i]).Unit + ".service"
 		out, err := exec.CommandContext(ctx, "systemctl", "is-active", unitName).Output()
 		if err == nil && strings.TrimSpace(string(out)) == "active" {
 			status.Running = true
+			break
 		}
 	}
-
 	confPath := defaultServerConf
 	if _, err := os.Stat(confPath); os.IsNotExist(err) {
 		confPath = "/etc/openvpn/server.conf"
@@ -2736,28 +2721,91 @@ func (s *OpenVPNService) RestartService() error {
 	if err := s.requireOpenVPNStackLocked(); err != nil {
 		return fmt.Errorf("failed to prepare OpenVPN configuration: %w", err)
 	}
-	if _, err := s.ensureModuleDefaultInbound(); err != nil {
+	def, err := s.ensureModuleDefaultInbound()
+	if err != nil {
 		return err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	var firstErr error
-	for _, ib := range s.listOpenVPNInboundsScoped(model.VpnScopeModule) {
-		if !ib.Enable {
-			continue
-		}
-		ib := ib
-		if ib.Subnet != "" {
-			ensureModuleNAT(ib.Subnet)
-		}
-		unit := ovpnInboundRuntime(&ib).Unit + ".service"
-		if _, err := s.execPrivileged(ctx, "systemctl", "restart", unit); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("failed to restart %s: %w", unit, err)
+	targets, err := openVPNModuleRestartTargets(def, s.listOpenVPNInbounds())
+	if err != nil {
+		return err
+	}
+	for _, ib := range targets {
+		if inUse, reason := isPortInUseByInbounds(ib.Port); inUse {
+			return errors.New(reason)
 		}
 	}
-	return firstErr
+
+	var errs []error
+	for i := range targets {
+		ib := &targets[i]
+		wasDisabled := !ib.Enable
+		ib.Enable = true
+		if err := s.restartModuleInbound(ib, wasDisabled); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// An explicit start may activate the module default if none are enabled;
+// it must not take over a port or restart a daemon owned by Inbounds.
+func openVPNModuleRestartTargets(def *model.VpnInbound, all []model.VpnInbound) ([]model.VpnInbound, error) {
+	var targets []model.VpnInbound
+	for _, ib := range all {
+		if ib.EffectiveScope() == model.VpnScopeModule && ib.Enable {
+			targets = append(targets, ib)
+		}
+	}
+	if len(targets) == 0 {
+		if def == nil || def.EffectiveScope() != model.VpnScopeModule {
+			return nil, errors.New("no OpenVPN module inbound is configured")
+		}
+		targets = append(targets, *def)
+	}
+	for _, ib := range targets {
+		for _, other := range all {
+			if other.Id != ib.Id && other.Enable && other.Port == ib.Port && strings.EqualFold(other.Proto, ib.Proto) {
+				return nil, fmt.Errorf("OpenVPN module port %d/%s is in use by %q; choose a different port in OpenVPN settings", ib.Port, ib.Proto, other.Name)
+			}
+		}
+	}
+	return targets, nil
+}
+
+func (s *OpenVPNService) restartModuleInbound(ib *model.VpnInbound, wasDisabled bool) error {
+	unit := ovpnInboundRuntime(ib).Unit + ".service"
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, statusErr := s.execPrivileged(probeCtx, "systemctl", "is-active", "--quiet", unit)
+	probeCancel()
+	if err := s.SyncOpenVPNInbound(ib); err != nil {
+		if wasDisabled {
+			ib.Enable = false
+			_ = s.SyncOpenVPNInbound(ib)
+		}
+		return fmt.Errorf("failed to prepare and start %s: %w", unit, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if statusErr == nil {
+		if _, err := s.execPrivileged(ctx, "systemctl", "restart", unit); err != nil {
+			return fmt.Errorf("failed to restart %s: %w", unit, err)
+		}
+	}
+	if _, err := s.execPrivileged(ctx, "systemctl", "is-active", "--quiet", unit); err != nil {
+		if wasDisabled {
+			ib.Enable = false
+			_ = s.SyncOpenVPNInbound(ib)
+		}
+		return fmt.Errorf("%s is not active after startup: %w", unit, err)
+	}
+	if wasDisabled {
+		if err := database.GetDB().Model(ib).Update("enable", true).Error; err != nil {
+			ib.Enable = false
+			_ = s.SyncOpenVPNInbound(ib)
+			return fmt.Errorf("failed to save enabled module inbound: %w", err)
+		}
+	}
+	return nil
 }
 
 // SaveSettings permanently stores endpoint and core port settings in DB and updates server.conf if port changed.

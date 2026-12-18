@@ -599,6 +599,7 @@ type IPSecLiveSession struct {
 	hasRx, hasTx bool
 	BytesIn      int64 // bytes_i: client -> server (user upload)
 	BytesOut     int64 // bytes_o: server -> client (user download)
+	children     map[string]ikev2ChildSample
 }
 
 var (
@@ -615,6 +616,8 @@ var (
 	ipsecEAPIdentRe = regexp.MustCompile(`Remote EAP identity:\s*(\S+)`)
 	ipsecBytesInRe  = regexp.MustCompile(`(\d+)\s+bytes_i|bytes_i\s*\(\s*(\d+)`)
 	ipsecBytesOutRe = regexp.MustCompile(`(\d+)\s+bytes_o|bytes_o\s*\(\s*(\d+)`)
+	ipsecChildRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]+\{(\d+)\}:`)
+	ipsecChildSPIs  = regexp.MustCompile(`SPIs: ([0-9a-fA-F]+)_i ([0-9a-fA-F]+)_o`)
 )
 
 func ipsecByteCount(re *regexp.Regexp, line string) (int64, bool) {
@@ -708,13 +711,28 @@ func parseIPSecSessions(output string, pending map[string]bool) []IPSecLiveSessi
 		if m := ipsecEAPIdentRe.FindStringSubmatch(line); m != nil {
 			cur.Identity = m[1]
 		}
-		if n, ok := ipsecByteCount(ipsecBytesInRe, line); ok {
+		rx, gotRx := ipsecByteCount(ipsecBytesInRe, line)
+		tx, gotTx := ipsecByteCount(ipsecBytesOutRe, line)
+		if gotRx {
 			cur.hasRx = true
-			cur.BytesIn += n
+			cur.BytesIn += rx
 		}
-		if n, ok := ipsecByteCount(ipsecBytesOutRe, line); ok {
+		if gotTx {
 			cur.hasTx = true
-			cur.BytesOut += n
+			cur.BytesOut += tx
+		}
+		if id := ipsecChildRe.FindStringSubmatch(trimmed); id != nil {
+			if cur.children == nil {
+				cur.children = make(map[string]ikev2ChildSample)
+			}
+			child := cur.children[id[1]]
+			if spis := ipsecChildSPIs.FindStringSubmatch(trimmed); spis != nil {
+				child.Key = ikev2ChildKey(id[1], spis[1], spis[2])
+			}
+			if gotRx && gotTx {
+				child.Rx, child.Tx, child.Complete = rx, tx, true
+			}
+			cur.children[id[1]] = child
 		}
 	}
 	return sessions
@@ -722,14 +740,9 @@ func parseIPSecSessions(output string, pending map[string]bool) []IPSecLiveSessi
 
 // syncIKEv2Sessions folds `ipsec statusall` counters into L2TPUser totals.
 //
-// HONEST LIMITS (same approximation class as the PPP path, not better):
-// statusall is POLLED, and polling is delta-based against the last seen
-// counters of a still-live SA. A session that starts AND ends between two
-// polls is missed entirely — its traffic is never counted. A session that
-// ends between polls loses whatever bytes moved after the last poll that
-// saw it, because a closed SA disappears from statusall with no final
-// record (unlike pppd's ip-down hook). Counters are only exact for SAs
-// that stay up across polls. Do not present these numbers as precise.
+// Per-child counters share a high-water mark with queued VICI final events.
+// If VICI is unavailable or loses an event, statusall alone can still miss
+// the final bytes of a session or an entire between-poll connection.
 func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 	// 15s, not 5s: the privileged-exec systemd-run probe alone budgets
 	// 8s (systemdRunProbeTimeout), so a 5s caller context lets a slow
@@ -793,8 +806,8 @@ func (s *L2TPService) syncIKEv2Sessions(db *gorm.DB) {
 		}
 	}
 
-	// Drop bookkeeping rows whose SA vanished from statusall (its final
-	// bytes after the last sighting are lost — see the limits note above).
+	// Mark vanished SAs offline. Their VICI event can settle bytes even
+	// after this sweep, since child high-water marks stay durable.
 	var rows []model.L2TPSession
 	if err := db.Where("ended = ? AND interface LIKE ?", false, "ikev2:%").Find(&rows).Error; err != nil {
 		logger.Errorf("l2tp: listing IKEv2 session rows for sweep failed: %v", err)
@@ -822,9 +835,30 @@ func foldIKEv2Traffic(db *gorm.DB, iface string, sess IPSecLiveSession, nowSec, 
 		var row model.L2TPSession
 		err := tx.Where("LOWER(name) = ? AND interface = ? AND remote_ip = ? AND ended = ?", name, iface, sess.UniqueId, false).
 			Order("connected_at DESC, id DESC").First(&row).Error
+		missing := errors.Is(err, gorm.ErrRecordNotFound)
+		if err != nil && !missing {
+			return err
+		}
+		childMeter := row.ChildMeter || (missing && sess.hasCompleteChildren())
+		if childMeter {
+			if !sess.hasCompleteChildren() {
+				return nil // Never switch counter units mid-session.
+			}
+			if missing {
+				row = model.L2TPSession{Name: sess.Identity, Interface: iface, RemoteIp: sess.UniqueId, ConnectedAt: nowSec, ChildMeter: true}
+				if err := tx.Create(&row).Error; err != nil {
+					return err
+				}
+			}
+			for _, child := range sess.children {
+				if err := foldIKEv2Child(tx, name, child, nowMs); err != nil {
+					return err
+				}
+			}
+			return tx.Model(&row).Update("updated_at", nowMs).Error
+		}
 		var dRx, dTx int64
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
+		if missing {
 			dRx, dTx = sess.BytesIn, sess.BytesOut
 			row = model.L2TPSession{
 				Name: sess.Identity, Interface: iface, RemoteIp: sess.UniqueId, ConnectedAt: nowSec,
@@ -833,9 +867,7 @@ func foldIKEv2Traffic(db *gorm.DB, iface string, sess IPSecLiveSession, nowSec, 
 			if err := tx.Create(&row).Error; err != nil {
 				return err
 			}
-		case err != nil:
-			return err
-		default:
+		} else {
 			dRx = counterDelta(row.LastRx, sess.BytesIn)
 			dTx = counterDelta(row.LastTx, sess.BytesOut)
 			if err := tx.Model(&row).Updates(map[string]any{

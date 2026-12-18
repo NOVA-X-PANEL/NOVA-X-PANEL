@@ -401,3 +401,19 @@ func TestOpenVPNAddClientWithSubIgnoresModuleRows(t *testing.T) {
 		t.Fatalf("inbound row must be refreshed: %+v", afterIn)
 	}
 }
+
+func TestOpenVPNModuleRestartNeverStartsInboundScopeOrSilentlySkips(t *testing.T) {
+	module := model.VpnInbound{Id: 2, Name: "module", Scope: model.VpnScopeModule, Port: 1194, Proto: "tcp"}
+	inbound := model.VpnInbound{Id: 1, Name: "server", Scope: model.VpnScopeInbound, Port: 1194, Proto: "tcp", Enable: true}
+	if _, err := openVPNModuleRestartTargets(&module, []model.VpnInbound{inbound, module}); err == nil {
+		t.Fatal("expected a port conflict instead of success without starting anything")
+	}
+	module.Port = 1195
+	targets, err := openVPNModuleRestartTargets(&module, []model.VpnInbound{inbound, module})
+	if err != nil || len(targets) != 1 || targets[0].Id != module.Id || targets[0].Enable {
+		t.Fatalf("explicit start must pick the disabled module default, got %+v: %v", targets, err)
+	}
+	if _, err := openVPNModuleRestartTargets(nil, []model.VpnInbound{inbound}); err == nil {
+		t.Fatal("missing module config must not start an inbound-scope daemon or report success")
+	}
+}

@@ -71,6 +71,7 @@ func migrationModels() []any {
 		&model.VPNFinalReceipt{},
 		&model.L2TPUser{},
 		&model.L2TPSession{},
+		&model.IKEv2ChildCounter{},
 		&model.VpnInbound{},
 		&model.VpnInboundTrafficBaseline{},
 		&model.VpnSyncTask{},
@@ -224,6 +225,11 @@ func copyAllModels(src, dst *gorm.DB) error {
 }
 
 func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
+	// Backups from before per-child IKEv2 accounting have no such table.
+	// Keep the source untouched; the new destination table starts empty.
+	if _, ok := mdl.(*model.IKEv2ChildCounter); ok && !src.Migrator().HasTable(mdl) {
+		return 0, nil
+	}
 	const batchSize = 500
 
 	sliceType := reflect.SliceOf(reflect.PointerTo(reflect.TypeOf(mdl).Elem()))

@@ -268,6 +268,9 @@ func (s *VpnInboundService) CreateInbound(in *model.VpnInbound) error {
 		return fmt.Errorf("an inbound named %q already exists for %s", in.Name, in.Kind)
 	}
 	if in.Kind == model.VpnInboundKindOpenVPN {
+		if err := requirePanelOpenVPNConfigOrAbsent(OvpnInboundConfPath(in)); err != nil {
+			return err
+		}
 		subnet, err := reserveOpenVPNSubnet(db, in.Subnet, 0, "")
 		if err != nil {
 			return err
@@ -325,11 +328,17 @@ func (s *VpnInboundService) UpdateInbound(in *model.VpnInbound) error {
 		return fmt.Errorf("invalid listen address: %w", err)
 	}
 	if current.Kind == model.VpnInboundKindOpenVPN {
+		if err := requirePanelOpenVPNConfigOrAbsent(OvpnInboundConfPath(&current)); err != nil {
+			return err
+		}
 		if strings.TrimSpace(in.Subnet) == "" || strings.TrimSpace(in.Subnet) == strings.TrimSpace(current.Subnet) {
 			// Existing installations may have overlapping ranges. Keep
 			// their saved subnet on unrelated edits or omitted fields.
 			in.Subnet = current.Subnet
 		} else {
+			if openVPNInboundUsesLegacyLayout(&current) {
+				return fmt.Errorf("the legacy OpenVPN server subnet is set in server.conf; move the other inbounds to separate subnets")
+			}
 			subnet, err := reserveOpenVPNSubnet(db, in.Subnet, current.Id, OvpnInboundConfPath(&current))
 			if err != nil {
 				return err

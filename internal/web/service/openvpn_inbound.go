@@ -284,6 +284,7 @@ func RenderOpenVPNServerConfig(ib *model.VpnInbound, settings OvpnInboundSetting
 	network, netmask := subnetNetworkMask(ib.Subnet)
 
 	var b strings.Builder
+	b.WriteString(openVPNManagedConfigMarker + "\n")
 	fmt.Fprintf(&b, "port %d\n", port)
 	fmt.Fprintf(&b, "proto %s\n", proto)
 	b.WriteString("dev tun\n")
@@ -866,6 +867,10 @@ func (s *OpenVPNService) SyncOpenVPNInbound(ib *model.VpnInbound) error {
 	if ib == nil {
 		return errors.New("inbound is nil")
 	}
+	rt := ovpnInboundRuntime(ib)
+	if err := requirePanelOpenVPNConfigOrAbsent(rt.ConfPath); err != nil {
+		return err
+	}
 	// A disabled inbound's daemon must be DOWN — per-port, exactly like
 	// an Xray inbound: stopping the unit drops its live connections and
 	// closes its port while sibling inbounds keep serving theirs. This
@@ -877,7 +882,6 @@ func (s *OpenVPNService) SyncOpenVPNInbound(ib *model.VpnInbound) error {
 	// `systemctl disable`, the unit also stays down across daemon and
 	// panel restarts until an enabled sync starts it again.
 	if !ib.Enable {
-		rt := ovpnInboundRuntime(ib)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if _, err := s.execPrivileged(ctx, "systemctl", "disable", "--now", rt.Unit+".service"); err != nil {
@@ -903,6 +907,10 @@ func (s *OpenVPNService) SyncOpenVPNInbound(ib *model.VpnInbound) error {
 			}
 		}()
 		for _, confPath := range []string{defaultServerConf, "/etc/openvpn/server.conf"} {
+			owned, err := isPanelOpenVPNConfig(confPath)
+			if err != nil || !owned {
+				continue
+			}
 			if err := ensureOpenVPNCRLDirective(confPath); err != nil {
 				logger.Errorf("openvpn: add crl-verify to %s: %v", confPath, err)
 			}
@@ -910,7 +918,6 @@ func (s *OpenVPNService) SyncOpenVPNInbound(ib *model.VpnInbound) error {
 		return s.SyncAllCCD()
 	}
 	settings := ParseOvpnInboundSettings(ib)
-	rt := ovpnInboundRuntime(ib)
 
 	if err := s.deployAuthHooks(); err != nil {
 		return err
@@ -1017,6 +1024,9 @@ func (s *OpenVPNService) RemoveOpenVPNInbound(ib *model.VpnInbound) error {
 		return errors.New("inbound is nil")
 	}
 	rt := ovpnInboundRuntime(ib)
+	if err := requirePanelOpenVPNConfigOrAbsent(rt.ConfPath); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_, _ = s.execPrivileged(ctx, "systemctl", "disable", "--now", rt.Unit+".service")
@@ -1194,11 +1204,18 @@ func (s *OpenVPNService) ReconcileOpenVPNDaemons() {
 		return // no server dir: OpenVPN is not installed on this box
 	}
 	var confRuntimeNames []string
+	standalone := make(map[string]bool)
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
 			continue
 		}
-		confRuntimeNames = append(confRuntimeNames, strings.TrimSuffix(e.Name(), ".conf"))
+		name := strings.TrimSuffix(e.Name(), ".conf")
+		owned, err := isPanelOpenVPNConfig(filepath.Join(defaultServerDir, e.Name()))
+		if err != nil || !owned {
+			standalone[name] = true
+			continue
+		}
+		confRuntimeNames = append(confRuntimeNames, name)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -1225,6 +1242,7 @@ func (s *OpenVPNService) ReconcileOpenVPNDaemons() {
 		}
 	}
 	enabledUnitNames = discoverOpenVPNServerUnits(listUnitsOut, wantsDirNames)
+	enabledUnitNames = panelOpenVPNUnitsForReconcile(inbounds, enabledUnitNames, standalone)
 	actions := planOpenVPNDaemonReconcile(inbounds, confRuntimeNames, enabledUnitNames, defaultServerDir)
 	if len(actions) == 0 {
 		// Still check the legacy instance below (it has no conf in
@@ -1265,6 +1283,17 @@ func (s *OpenVPNService) ReconcileOpenVPNDaemons() {
 // conf file the generator creates nothing. This function only stops a
 // live instance; it never deletes the conf.
 func reconcileLegacyOpenVPNServerUnit(ctx context.Context, s *OpenVPNService) {
+	legacy, err := isPanelOpenVPNConfig("/etc/openvpn/server.conf")
+	if err != nil || !legacy {
+		return
+	}
+	active, err := isPanelOpenVPNConfig(defaultServerConf)
+	if err != nil || !active {
+		return
+	}
+	if _, err := s.execPrivileged(ctx, "systemctl", "is-active", "--quiet", "openvpn-server@server.service"); err != nil {
+		return
+	}
 	if _, err := s.execPrivileged(ctx, "systemctl", "is-active", "--quiet", "openvpn@server.service"); err != nil {
 		return
 	}

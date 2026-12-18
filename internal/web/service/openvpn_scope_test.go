@@ -42,7 +42,7 @@ func TestOpenVPNScopeRegistryIsolation(t *testing.T) {
 	// default without disturbing the inbound default.
 	modIB := &model.VpnInbound{
 		Kind: model.VpnInboundKindOpenVPN, Name: "modone", Remark: "Module one",
-		Port: 1199, Proto: "tcp", Subnet: "10.13.0.0/24", Enable: true,
+		Port: 1199, Proto: "tcp", Subnet: "198.18.11.0/24", Enable: true,
 		Scope: model.VpnScopeModule, Settings: `{"authMode":"userpass"}`,
 	}
 	if err := svc.CreateInbound(modIB); err != nil {

@@ -412,6 +412,9 @@ func (s *VpnInboundActionService) CloneInbound(kind, scope, newName string, sour
 		Scope:      source.Scope,
 		IsDefault:  false,
 	}
+	if clone.Kind == model.VpnInboundKindOpenVPN {
+		clone.Subnet = ""
+	}
 	// A remote port that merely mirrored the source's listen port
 	// follows the clone's new port; an explicit distinct mapping (and
 	// the 0 = "same as port" convention) is preserved.

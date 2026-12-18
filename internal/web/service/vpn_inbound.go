@@ -249,6 +249,10 @@ func (s *VpnInboundService) CreateInbound(in *model.VpnInbound) error {
 		in.Scope = ""
 	}
 	db := database.GetDB()
+	if in.Kind == model.VpnInboundKindOpenVPN {
+		openVPNSubnetMu.Lock()
+		defer openVPNSubnetMu.Unlock()
+	}
 	var count int64
 	if err := db.Model(&model.VpnInbound{}).Where("kind = ?", in.Kind).Count(&count).Error; err != nil {
 		return err
@@ -264,6 +268,11 @@ func (s *VpnInboundService) CreateInbound(in *model.VpnInbound) error {
 		return fmt.Errorf("an inbound named %q already exists for %s", in.Name, in.Kind)
 	}
 	if in.Kind == model.VpnInboundKindOpenVPN {
+		subnet, err := reserveOpenVPNSubnet(db, in.Subnet, 0, "")
+		if err != nil {
+			return err
+		}
+		in.Subnet = subnet
 		// OpenVPN defaults are per scope: the first inbound OF A SCOPE
 		// becomes that scope's default.
 		var siblings []model.VpnInbound
@@ -297,6 +306,8 @@ func (s *VpnInboundService) CreateInbound(in *model.VpnInbound) error {
 // default flag only moves through SetDefaultInbound.
 func (s *VpnInboundService) UpdateInbound(in *model.VpnInbound) error {
 	db := database.GetDB()
+	openVPNSubnetMu.Lock()
+	defer openVPNSubnetMu.Unlock()
 	var current model.VpnInbound
 	if err := db.First(&current, in.Id).Error; err != nil {
 		return err
@@ -312,6 +323,22 @@ func (s *VpnInboundService) UpdateInbound(in *model.VpnInbound) error {
 	remoteHost, err := normalizeInboundShareHost(in.RemoteHost)
 	if err != nil {
 		return fmt.Errorf("invalid listen address: %w", err)
+	}
+	if current.Kind == model.VpnInboundKindOpenVPN {
+		if strings.TrimSpace(in.Subnet) == "" || strings.TrimSpace(in.Subnet) == strings.TrimSpace(current.Subnet) {
+			// Existing installations may have overlapping ranges. Keep
+			// their saved subnet on unrelated edits or omitted fields.
+			in.Subnet = current.Subnet
+		} else {
+			subnet, err := reserveOpenVPNSubnet(db, in.Subnet, current.Id, OvpnInboundConfPath(&current))
+			if err != nil {
+				return err
+			}
+			if err := validateOpenVPNSubnetChange(db, &current, subnet); err != nil {
+				return err
+			}
+			in.Subnet = subnet
+		}
 	}
 	updates := map[string]any{
 		"remark":      in.Remark,

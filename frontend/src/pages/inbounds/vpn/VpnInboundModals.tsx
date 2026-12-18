@@ -174,7 +174,7 @@ function createDefaults(kind: VpnInboundKind): VpnInboundFormValues {
     remark: '',
     port: kind === 'openvpn' ? 1194 : 0,
     proto: 'udp',
-    subnet: kind === 'openvpn' ? '10.8.0.0/24' : '',
+    subnet: '',
     remoteHost: '',
     listenMode: 'auto',
     remotePort: 0,
@@ -299,7 +299,7 @@ export function VpnInboundFormModal({
               />
             </Form.Item>
             <Form.Item name="subnet" label={t(`pages.inbounds.unified.subnet`)}>
-              <Input placeholder="10.9.0.0/24" />
+              <Input placeholder={t('pages.inbounds.unified.openvpnSubnetPlaceholder', { defaultValue: 'Leave blank to choose automatically for a new inbound' })} />
             </Form.Item>
             <ListenAddressFields />
             <Form.Item name="remotePort" label={t(`pages.inbounds.unified.remotePort`)}>

@@ -47,9 +47,8 @@ type ovpnRuntime struct {
 // module section and the unified Inbounds surface run fully separate
 // OpenVPN worlds: the module side's daemons, configs, CCD dirs, status
 // and log files all carry this prefix, so the two sides can never
-// collide or clobber each other — even with identical registry names,
-// ports or subnets — and a future removal of the module section can
-// find every file it owns by the prefix alone.
+// collide on disk even with identical registry names. A future removal
+// of the module section can find all of its files by prefix.
 const openVPNModuleRuntimePrefix = "mod-"
 
 // ovpnRuntimeName is the on-disk / systemd namespace of one inbound: the
@@ -571,7 +570,6 @@ func (s *OpenVPNService) ensureModuleDefaultInbound() (*model.VpnInbound, error)
 		Remark:     "Default",
 		Port:       port,
 		Proto:      proto,
-		Subnet:     "10.8.0.0/24",
 		RemoteHost: getOpenVPNSetting("openvpn_remote_host", ""),
 		RemotePort: remotePort,
 		Settings:   string(settingsJSON),

@@ -478,7 +478,7 @@ export default function OpenVPNPage() {
       remark: ib?.remark || '',
       port: ib?.port || 1194,
       proto: ib?.proto || 'udp',
-      subnet: ib?.subnet || '10.8.0.0/24',
+      subnet: ib?.subnet || '',
       remoteHost: ib?.remoteHost || '',
       remotePort: ib?.remotePort || 0,
       authMode: parsed.authMode || 'userpass',
@@ -2917,7 +2917,7 @@ export default function OpenVPNPage() {
                   />
                 </Form.Item>
                 <Form.Item name="subnet" label="ساب‌نت تونل">
-                  <Input placeholder="10.9.0.0/24" />
+                  <Input placeholder="برای انتخاب خودکار در ورودی جدید خالی بگذارید" />
                 </Form.Item>
                 <Form.Item name="remoteHost" label="آدرس اتصال کاربران (Remote Host)">
                   <Input placeholder="vpn.example.com" />

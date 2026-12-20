@@ -22,7 +22,7 @@ import { setMessageInstance } from '@/utils/messageBus';
 import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
 import { LoginFormSchema } from '@/schemas/login';
 import NovaLogo from './NovaLogo';
-import NeonLandscape from '@/components/NeonLandscape';
+import orbitalScene from '@/assets/orbital-scene.svg';
 import './LoginPage.css';
 
 const basePath = window.X_UI_BASE_PATH || '';
@@ -266,7 +266,7 @@ export default function LoginPage() {
           </div>
 
           <div className="nx-hero__art">
-            <NeonLandscape variant="panel" />
+            <img className="nx-orbit" src={orbitalScene} alt="" />
           </div>
         </section>
 

@@ -1,3 +1,4 @@
+import PanelHero from '@/components/PanelHero';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { InputNumber, message } from 'antd';
@@ -9,10 +10,8 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SettingOutlined,
-  TeamOutlined,
 } from '@ant-design/icons';
 
-import NeonLandscape from '@/components/NeonLandscape';
 import {
   type ClientDefaults,
   readClientDefaults,
@@ -39,43 +38,13 @@ interface ClientsHeroProps {
 export function ClientsHero({ total, online }: ClientsHeroProps) {
   const { t } = useTranslation();
   return (
-    <div className="nc-hero">
-      <NeonLandscape variant="panel" />
-      <span className="nc-hero-icon">
-        <TeamOutlined />
-      </span>
-      <div className="nc-hero-text">
-        <div
-          style={{
-            fontFamily: 'JetBrains Mono, monospace',
-            fontSize: 10,
-            color: '#38bdf8',
-            letterSpacing: 1,
-            textTransform: 'uppercase',
-          }}
-        >
-          // GATEWAY // CLIENT_REGISTRY // AUTH_TOKENS
-        </div>
-        <div className="nc-hero-title">{t('menu.clients')}</div>
-        {/*
-          A `.nc-hero-sub` used to sit here rendering `menu.clients` as well — the
-          same string as the title, so the banner printed "Clients" twice and spent
-          a line of height on it. Removed rather than re-worded: there is no second
-          line of information to show, and inventing one would mean a new
-          translation key in all thirteen locales.
-        */}
-      </div>
-      <div className="nc-hero-metrics">
-        <div className="nc-hero-metric">
-          <div className="nc-hero-metric-label">{t('clients')}</div>
-          <div className="nc-hero-metric-value">{total}</div>
-        </div>
-        <div className="nc-hero-metric">
-          <div className="nc-hero-metric-label">{t('online')}</div>
-          <div className="nc-hero-metric-value nc-hero-metric-value--on">{online}</div>
-        </div>
-      </div>
-    </div>
+    <PanelHero
+      section="clients"
+      metrics={[
+        { label: t('clients'), value: total },
+        { label: t('online'), value: online },
+      ]}
+    />
   );
 }
 
@@ -88,7 +57,13 @@ interface ClientsActionsProps {
 }
 
 /** Full-width action bar: the client actions, plus the default-limits editor. */
-export function ClientsActions({ onAdd, onImport, onExport, onResetTraffic, onAdjustAll }: ClientsActionsProps) {
+export function ClientsActions({
+  onAdd,
+  onImport,
+  onExport,
+  onResetTraffic,
+  onAdjustAll,
+}: ClientsActionsProps) {
   const { t } = useTranslation();
   const [messageApi, messageContextHolder] = message.useMessage();
   const [open, setOpen] = useState(false);

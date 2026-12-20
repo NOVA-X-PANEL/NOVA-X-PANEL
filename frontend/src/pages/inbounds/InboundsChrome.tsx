@@ -1,3 +1,4 @@
+import PanelHero from '@/components/PanelHero';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -6,7 +7,6 @@ import {
   PieChartOutlined,
   TeamOutlined,
   ThunderboltOutlined,
-  SafetyCertificateOutlined,
   ApartmentOutlined,
 } from '@ant-design/icons';
 
@@ -25,35 +25,10 @@ interface InboundsHeroProps {
 export function InboundsHero({ count }: InboundsHeroProps) {
   const { t } = useTranslation();
   return (
-    <div className="inb-hud-banner">
-      <div className="inb-hud-left">
-        <div className="inb-hud-icon-box">
-          <ThunderboltOutlined />
-        </div>
-        <div className="inb-hud-title-wrap">
-          <div className="inb-hud-path">// GATEWAY // INBOUND_ROUTER // TELEMETRY</div>
-          <div className="inb-hud-title">
-            {t('menu.inbounds')} PORT MATRIX
-            <span className="inb-version-chip">v2.4.0</span>
-          </div>
-        </div>
-      </div>
-      <div className="inb-hud-right">
-        <div className="inb-telemetry-chip">
-          <span className="inb-tele-label">Security Engine</span>
-          <span className="inb-tele-val" style={{ color: '#34d399' }}>
-            <SafetyCertificateOutlined style={{ marginRight: 4 }} />
-            XRAY 1.8.24 · ARMED
-          </span>
-        </div>
-        <div className="inb-telemetry-chip">
-          <span className="inb-tele-label">{t('pages.inbounds.inboundCount')}</span>
-          <span className="inb-tele-val" style={{ color: '#22d3ee' }}>
-            {count} Active Ports
-          </span>
-        </div>
-      </div>
-    </div>
+    <PanelHero
+      section="inbounds"
+      metrics={[{ label: t('pages.inbounds.inboundCount'), value: count }]}
+    />
   );
 }
 

@@ -1,3 +1,4 @@
+import PanelHero from '@/components/PanelHero';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Card, Col, ConfigProvider, Layout, Row, Tabs, Typography } from 'antd';
@@ -87,6 +88,7 @@ export default function ApiDocsPage() {
 
         <Layout className="content-shell">
           <Layout.Content className="content-area">
+            <PanelHero section="apiDocs" />
             <Tabs
               items={[
                 {

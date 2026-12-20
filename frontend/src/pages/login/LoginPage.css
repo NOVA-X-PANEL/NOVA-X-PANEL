@@ -316,7 +316,9 @@
   line-height: 0;
 }
 
-.nx-hero__art svg {
+.nx-hero__art .nx-orbit {
+  object-fit: cover;
+  mask-image: linear-gradient(transparent, black 24%);
   display: block;
   width: 100%;
   height: clamp(190px, 30vh, 320px);
@@ -845,7 +847,9 @@
     margin: 22px -20px 0;
   }
 
-  .nx-hero__art svg {
+  .nx-hero__art .nx-orbit {
+    object-fit: cover;
+    mask-image: linear-gradient(transparent, black 24%);
     height: 150px;
   }
 
@@ -1053,7 +1057,9 @@
 .nova-login.is-light .nx-card {
   border-color: rgba(30, 64, 120, 0.14);
   background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 24px 60px rgba(30, 50, 80, 0.14), 0 0 26px rgba(124, 58, 237, 0.1);
+  box-shadow:
+    0 24px 60px rgba(30, 50, 80, 0.14),
+    0 0 26px rgba(124, 58, 237, 0.1);
 }
 
 .nova-login.is-light .nx-toolbar__btn {
@@ -1114,7 +1120,9 @@
 .nova-login.is-light .nx-donate {
   background: linear-gradient(135deg, #fffaf0, #fff3d6);
   color: #713f12;
-  box-shadow: 0 4px 16px rgba(120, 75, 10, 0.12), 0 0 16px rgba(245, 158, 11, 0.12);
+  box-shadow:
+    0 4px 16px rgba(120, 75, 10, 0.12),
+    0 0 16px rgba(245, 158, 11, 0.12);
 }
 
 .nova-login.is-light .nx-donate:hover {

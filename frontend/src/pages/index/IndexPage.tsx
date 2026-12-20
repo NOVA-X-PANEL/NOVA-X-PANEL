@@ -197,6 +197,10 @@ export default function IndexPage() {
               ) : (
                 <div className="ov-page">
                   <OverviewChromeHero status={status} panelVersion={displayVersion} />
+                  <div className="ov-community">
+                    <TelegramBanner />
+                    <DonateBanner />
+                  </div>
                   <OverviewActionBar
                     status={status}
                     isMobile={isMobile}
@@ -313,8 +317,6 @@ export default function IndexPage() {
 
                     <OverviewRail status={status} panelVersion={displayVersion} />
                   </div>
-                  <TelegramBanner />
-                  <DonateBanner />
                 </div>
               )}
             </Spin>

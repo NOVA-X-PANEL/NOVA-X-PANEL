@@ -1,3 +1,4 @@
+import PanelHero from '@/components/PanelHero';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router';
@@ -318,6 +319,7 @@ export default function XrayPage() {
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">
+            <PanelHero section={pathSection === 'outbound' ? 'outbounds' : pathSection || 'xray'} />
             <Spin
               spinning={spinning || !fetched}
               delay={200}

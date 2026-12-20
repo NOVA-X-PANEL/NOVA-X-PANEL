@@ -1,3 +1,4 @@
+import PanelHero from '@/components/PanelHero';
 import { lazy, Suspense } from 'react';
 import { ConfigProvider, Layout, Spin } from 'antd';
 
@@ -21,6 +22,7 @@ export default function AdminsPageWrapper() {
       <Layout style={{ minHeight: '100vh' }}>
         <AppSidebar />
         <Layout className="pg-admin-page bg-background text-foreground" style={{ minWidth: 0 }}>
+          <PanelHero section="admins" />
           <Suspense
             fallback={
               <div

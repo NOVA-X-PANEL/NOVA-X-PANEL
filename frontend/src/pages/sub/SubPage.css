@@ -818,3 +818,19 @@ a.sub-row-title:hover {
   border-color: #c4b5fd;
   color: #5b21b6;
 }
+
+.subscription-page[data-layout='compact'] .sub-card {
+  max-width: 580px;
+}
+.subscription-page[data-layout='wide'] .sub-card {
+  max-width: 1152px;
+}
+.sub-stack {
+  margin-block: 22px;
+}
+.sub-stack h3 {
+  color: var(--sub-accent);
+}
+.subscription-page[data-layout] .sub-card > .ant-card-body > * + * {
+  margin-block-start: 18px;
+}

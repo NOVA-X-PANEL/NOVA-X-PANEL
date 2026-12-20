@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import PanelHero from '@/components/PanelHero';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -34,6 +35,7 @@ import SubscriptionFormatsTab from './SubscriptionFormatsTab';
 import SubscriptionBalancersTab from './SubscriptionBalancersTab';
 import './SettingsPage.css';
 
+const SubscriptionDesigner = lazy(() => import('./SubscriptionDesigner'));
 interface ApiMsg {
   success?: boolean;
 }
@@ -243,70 +245,76 @@ export default function SettingsPage() {
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">
             <PanelHero section="settings" />
-            <Spin
-              spinning={spinning || !fetched}
-              delay={200}
-              description={t('loading')}
-              size="large"
-            >
-              {!fetched ? (
-                <div className="loading-spacer" />
-              ) : (
-                <>
-                  {confAlerts.length > 0 && alertVisible && (
-                    <Alert
-                      type="error"
-                      showIcon
-                      closable={{ onClose: () => setAlertVisible(false) }}
-                      className="conf-alert"
-                      title={t('pages.settings.securityWarnings')}
-                      description={
-                        <>
-                          <b>{t('pages.settings.panelExposed')}</b>
-                          <ul>
-                            {confAlerts.map((msg, i) => (
-                              <li key={i}>{msg}</li>
-                            ))}
-                          </ul>
-                        </>
-                      }
-                    />
-                  )}
+            {slug === 'subscription-design' ? (
+              <Suspense fallback={<Spin />}>
+                <SubscriptionDesigner />
+              </Suspense>
+            ) : (
+              <Spin
+                spinning={spinning || !fetched}
+                delay={200}
+                description={t('loading')}
+                size="large"
+              >
+                {!fetched ? (
+                  <div className="loading-spacer" />
+                ) : (
+                  <>
+                    {confAlerts.length > 0 && alertVisible && (
+                      <Alert
+                        type="error"
+                        showIcon
+                        closable={{ onClose: () => setAlertVisible(false) }}
+                        className="conf-alert"
+                        title={t('pages.settings.securityWarnings')}
+                        description={
+                          <>
+                            <b>{t('pages.settings.panelExposed')}</b>
+                            <ul>
+                              {confAlerts.map((msg, i) => (
+                                <li key={i}>{msg}</li>
+                              ))}
+                            </ul>
+                          </>
+                        }
+                      />
+                    )}
 
-                  <Row gutter={[isMobile ? 8 : 16, isMobile ? 0 : 12]}>
-                    <Col span={24}>
-                      <Card hoverable>
-                        <Row className="header-row">
-                          <Col xs={24} sm={10} className="header-actions">
-                            <Space>
-                              <Button type="primary" disabled={saveDisabled} onClick={onSave}>
-                                {t('pages.settings.save')}
-                              </Button>
-                              <Button
-                                type="primary"
-                                danger
-                                disabled={!saveDisabled}
-                                onClick={restartPanel}
-                              >
-                                {t('pages.settings.restartPanel')}
-                              </Button>
-                            </Space>
-                          </Col>
-                          <Col xs={24} sm={14} className="header-info">
-                            <FloatButton.BackTop target={scrollTarget} visibilityHeight={200} />
-                            <Alert type="warning" showIcon title={t('pages.settings.infoDesc')} />
-                          </Col>
-                        </Row>
-                      </Card>
-                    </Col>
+                    <Row gutter={[isMobile ? 8 : 16, isMobile ? 0 : 12]}>
+                      <Col span={24}>
+                        <Card hoverable>
+                          <Row className="header-row">
+                            <Col xs={24} sm={10} className="header-actions">
+                              <Space>
+                                <Button type="primary" disabled={saveDisabled} onClick={onSave}>
+                                  {t('pages.settings.save')}
+                                </Button>
+                                <Button
+                                  type="primary"
+                                  danger
+                                  disabled={!saveDisabled}
+                                  onClick={restartPanel}
+                                >
+                                  {t('pages.settings.restartPanel')}
+                                </Button>
+                              </Space>
+                            </Col>
+                            <Col xs={24} sm={14} className="header-info">
+                              <FloatButton.BackTop target={scrollTarget} visibilityHeight={200} />
+                              <Alert type="warning" showIcon title={t('pages.settings.infoDesc')} />
+                            </Col>
+                          </Row>
+                        </Card>
+                      </Col>
 
-                    <Col span={24}>
-                      <Card hoverable>{categoryBody}</Card>
-                    </Col>
-                  </Row>
-                </>
-              )}
-            </Spin>
+                      <Col span={24}>
+                        <Card hoverable>{categoryBody}</Card>
+                      </Col>
+                    </Row>
+                  </>
+                )}
+              </Spin>
+            )}
           </Layout.Content>
         </Layout>
       </Layout>

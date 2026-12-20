@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Drawer, Layout, Menu } from 'antd';
 import type { MenuProps } from 'antd';
 import {
+  AppstoreOutlined,
   ApiOutlined,
   ApartmentOutlined,
   CloseOutlined,
@@ -198,7 +199,7 @@ function saveSidebarPinned(pinned: boolean) {
 }
 
 export default function AppSidebar() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { status } = useStatusQuery();
   const { isDark, isUltra, toggleTheme, toggleUltra } = useTheme();
   const navigate = useNavigate();
@@ -341,6 +342,14 @@ export default function AppSidebar() {
         onMouseEnter: () => preloadRoute('/settings'),
       },
       {
+        key: '/settings#subscription-design',
+        icon: <AppstoreOutlined />,
+        label: i18n.language?.startsWith('fa')
+          ? '\u0633\u0627\u0628\u0633\u06a9\u0631\u06cc\u067e\u0634\u0646'
+          : 'Subscription',
+        onMouseEnter: () => preloadRoute('/settings'),
+      },
+      {
         key: '/settings#subscription',
         icon: <CloudServerOutlined />,
         label: t('pages.settings.subSettings'),
@@ -364,7 +373,7 @@ export default function AppSidebar() {
       });
     }
     return children;
-  }, [t, showSubFormats, showSubBalancers]);
+  }, [t, i18n.language, showSubFormats, showSubBalancers]);
 
   const xrayChildren = useMemo<NonNullable<MenuProps['items']>>(
     () => [

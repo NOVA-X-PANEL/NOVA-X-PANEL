@@ -237,3 +237,45 @@ func TestTestDiscordEndpoint(t *testing.T) {
 		t.Fatalf("expected success, got %s", resp.Body.String())
 	}
 }
+
+func TestSubscriptionDesignAPI(t *testing.T) {
+	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	role := &model.AdminRole{Name: "design-owner", Slug: "design-owner", OwnerRole: true, PermissionsJSON: "{}", AccessJSON: "{}"}
+	if err := database.GetDB().Create(role).Error; err != nil {
+		t.Fatal(err)
+	}
+	owner := &model.User{Username: "designer", RoleId: role.Id, Status: model.AdminStatusActive}
+	if err := database.GetDB().Create(owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	router := newScopedClientRouter(t, owner, &fakeHappLinkGenerator{})
+	NewSettingController(router.Group("/panel/api"))
+	anonymous := httptest.NewRecorder()
+	router.ServeHTTP(anonymous, httptest.NewRequest(http.MethodPost, "/panel/api/setting/subscriptionDesign/reset", nil))
+	if anonymous.Code != http.StatusUnauthorized {
+		t.Fatal("expected unauthorized")
+	}
+	login := httptest.NewRecorder()
+	router.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/test-login", nil))
+	cookies := login.Result().Cookies()
+	post := func(path, body, expected string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/panel/api/setting/subscriptionDesign"+path, strings.NewReader(body))
+		for _, ck := range cookies {
+			req.AddCookie(ck)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), expected) {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	post("", "", `"design":null`)
+	post("/save", `{"version":1,"order":["usage","header","announcement","access","footer"],"hidden":[],"primary":"#098abc","secondary":"#445566","layout":"wide","display":"stack"}`, `"success":true`)
+	post("/save", strings.Repeat(" ", 4097)+"{}", `"success":false`)
+	post("", "", `"primary":"#098abc"`)
+	post("/reset", "{}", `"success":true`)
+	post("", "", `"design":null`)
+}

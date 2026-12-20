@@ -72,6 +72,17 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/all", requirePanelAccount(), a.getAllSetting)
 	g.POST("/defaultSettings", requirePanelAccount(), a.getDefaultSettings)
 	g.POST("/factoryDefaults", requirePanelAccount(), a.getFactoryDefaults)
+	g.POST("/subscriptionDesign", requirePanelPermission("settings", "view"), func(c *gin.Context) {
+		d, err := a.settingService.GetSubscriptionDesign()
+		dir, _ := a.settingService.GetSubThemeDir()
+		jsonObj(c, gin.H{"design": d, "custom": dir != ""}, err)
+	})
+	g.POST("/subscriptionDesign/save", requirePanelPermission("settings", "update"), func(c *gin.Context) {
+		jsonObj(c, nil, a.settingService.SaveSubscriptionDesign(http.MaxBytesReader(c.Writer, c.Request.Body, 4096)))
+	})
+	g.POST("/subscriptionDesign/reset", requirePanelPermission("settings", "update"), func(c *gin.Context) {
+		jsonObj(c, nil, a.settingService.ResetSubscriptionDesign())
+	})
 	g.POST("/update", requirePanelPermission("settings", "update"), a.updateSetting)
 	g.POST("/validateRegex", requirePanelPermission("settings", "view"), a.validateRegex)
 	g.POST("/updateUser", requirePanelAccount(), a.updateUser)

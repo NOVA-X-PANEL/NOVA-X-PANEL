@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 interface SubPageData {
+  design?: unknown;
   sId?: string;
   enabled?: boolean;
   download?: string;

@@ -845,6 +845,9 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 		}
 	}
 
+	if design, err := a.settingService.GetSubscriptionDesign(); err == nil && design != nil {
+		subData["design"] = design
+	}
 	subDataJSON, err := json.Marshal(subData)
 	if err != nil {
 		subDataJSON = []byte("{}")

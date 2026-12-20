@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import NeonLandscape from '@/components/NeonLandscape';
+import orbitalScene from './orbital-scene.svg';
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -10,7 +10,9 @@ import {
   DatabaseOutlined,
   HddOutlined,
   RocketOutlined,
-  SmileOutlined,
+  GlobalOutlined,
+  EyeOutlined,
+  EyeInvisibleOutlined,
   SwapOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -27,10 +29,11 @@ import type { Status } from '@/models/status';
  */
 
 interface OverviewHeroProps {
+  status: Status;
   panelVersion: string;
 }
 
-export function OverviewHero({ panelVersion }: OverviewHeroProps) {
+export function OverviewHero({ panelVersion, status }: OverviewHeroProps) {
   const { t, i18n } = useTranslation();
   const [now, setNow] = useState(() => new Date());
 
@@ -58,24 +61,25 @@ export function OverviewHero({ panelVersion }: OverviewHeroProps) {
 
   return (
     <div className="nc-hero">
-      <NeonLandscape variant="panel" />
-      <span className="nc-hero-badge" aria-hidden="true">
-        <SmileOutlined />
-      </span>
+      <img className="ov-orbit" alt="" src={orbitalScene} />
       <div className="nc-hero-text">
-        <div
-          style={{
-            fontFamily: 'JetBrains Mono, monospace',
-            fontSize: 10,
-            color: '#38bdf8',
-            letterSpacing: 1,
-            textTransform: 'uppercase',
-          }}
-        >
-          // CORE // SYSTEM_OVERVIEW // TELEMETRY
+        <div className="ov-eyebrow" dir="ltr">
+          NOVA X &nbsp; / &nbsp; CORE
         </div>
         <div className="nc-hero-title">{t('menu.dashboard')}</div>
-        <div className="nc-hero-sub">{t('pages.index.systemHistoryTitle')}</div>
+        <div className="nc-hero-sub" data-state={status.xray.state}>
+          Xray ·{' '}
+          {t(
+            status.xray.state === 'running'
+              ? 'pages.index.xrayStatusRunning'
+              : status.xray.state === 'stop'
+                ? 'pages.index.xrayStatusStop'
+                : status.xray.state === 'error'
+                  ? 'pages.index.xrayStatusError'
+                  : 'pages.index.xrayStatusUnknown',
+          )}{' '}
+          <bdi>{status.xray.version}</bdi>
+        </div>
       </div>
       <div className="nc-hero-metrics">
         <div className="nc-hero-clock">
@@ -88,7 +92,7 @@ export function OverviewHero({ panelVersion }: OverviewHeroProps) {
           <div className="nc-hero-metric-label">{t('pages.index.currentPanelVersion')}</div>
           <div className="nc-hero-metric-value">
             {formatPanelVersion(panelVersion) ||
-              (panelVersion && panelVersion !== '?' ? `v${panelVersion}` : 'v2.6.25')}
+              (panelVersion && panelVersion !== '?' ? `v${panelVersion}` : '—')}
           </div>
         </div>
       </div>
@@ -97,11 +101,13 @@ export function OverviewHero({ panelVersion }: OverviewHeroProps) {
 }
 
 interface OverviewStatsProps {
+  showIp: boolean;
+  onToggleIp: () => void;
   status: Status;
 }
 
 /** Four icon-tile metric cards built from the status payload. */
-export function OverviewStats({ status }: OverviewStatsProps) {
+export function OverviewStats({ status, showIp, onToggleIp }: OverviewStatsProps) {
   const { t } = useTranslation();
   const totalTraffic = status.netTraffic.sent + status.netTraffic.recv;
   const sockets = status.tcpCount + status.udpCount;
@@ -111,7 +117,7 @@ export function OverviewStats({ status }: OverviewStatsProps) {
       key: 'traffic',
       icon: <SwapOutlined />,
       tint: 'nc-tint-violet',
-      label: t('pages.index.overallSpeed'),
+      label: t('pages.groups.totalTraffic'),
       value: SizeFormatter.sizeFormat(totalTraffic),
       foot: `${t('pages.index.sent')} ${SizeFormatter.sizeFormat(status.netTraffic.sent)}`,
       border: '#4c25c8',
@@ -126,12 +132,24 @@ export function OverviewStats({ status }: OverviewStatsProps) {
       border: '#096a85',
     },
     {
-      key: 'cpu',
-      icon: <DashboardOutlined />,
+      key: 'ip',
+      icon: <GlobalOutlined />,
       tint: 'nc-tint-blue',
-      label: t('pages.index.cpu'),
-      value: `${status.cpu.percent.toFixed(0)}%`,
-      foot: `${CPUFormatter.cpuCoreFormat(status.cpuCores)} / ${status.logicalPro}T`,
+      label: 'IPv4',
+      value: (
+        <button
+          type="button"
+          className="ov-ip-control"
+          onClick={onToggleIp}
+          aria-pressed={showIp}
+          aria-label={t('pages.index.toggleIpVisibility')}
+          dir="ltr"
+        >
+          {showIp ? status.publicIP.ipv4 || '—' : '•••.•••.•••.•••'}{' '}
+          {showIp ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+        </button>
+      ),
+      foot: t('pages.index.ipAddresses'),
       border: '#1266d8',
     },
     {
@@ -151,7 +169,6 @@ export function OverviewStats({ status }: OverviewStatsProps) {
         <div key={c.key} className="nc-stat" style={{ borderColor: c.border }}>
           <div className="nc-stat-top">
             <span className={`nc-stat-icon ${c.tint}`}>{c.icon}</span>
-            <ThunderboltOutlined className="nc-stat-mini" />
           </div>
           <div className="nc-stat-label">{c.label}</div>
           <div className="nc-stat-value">{c.value}</div>
@@ -173,9 +190,9 @@ export function OverviewRail({ status, panelVersion }: OverviewRailProps) {
 
   const info = [
     {
-      icon: <ApiOutlined />,
-      label: t('pages.index.ipAddresses'),
-      value: String(status.publicIP.ipv4),
+      icon: <ArrowUpOutlined />,
+      label: t('pages.index.sent'),
+      value: SizeFormatter.sizeFormat(status.netTraffic.sent),
     },
     {
       icon: <ClockCircleOutlined />,
@@ -187,11 +204,11 @@ export function OverviewRail({ status, panelVersion }: OverviewRailProps) {
       label: t('menu.dashboard'),
       value:
         formatPanelVersion(panelVersion) ||
-        (panelVersion && panelVersion !== '?' ? `v${panelVersion}` : 'v2.6.25'),
+        (panelVersion && panelVersion !== '?' ? `v${panelVersion}` : '—'),
     },
     {
       icon: <ThunderboltOutlined />,
-      label: t('pages.index.systemHistoryTitle'),
+      label: t('pages.index.historyTabLoad'),
       value: status.loads.map((l) => Number(l).toFixed(2)).join(' · '),
     },
   ];

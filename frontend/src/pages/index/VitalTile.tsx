@@ -47,7 +47,12 @@ export default function VitalTile({
   const to = stressed ? statusColor : (gradientTo ?? NOVA_BLUE);
 
   return (
-    <Card hoverable className="ov-tile" styles={{ body: { padding: 0 } }}>
+    <Card
+      hoverable
+      className="ov-tile"
+      style={{ '--dial': to } as React.CSSProperties}
+      styles={{ body: { padding: 0 } }}
+    >
       <div className="ov-tile-head">
         <span className="ov-tile-icon">{icon}</span>
         <span className="ov-kicker">{label}</span>
@@ -55,6 +60,7 @@ export default function VitalTile({
 
       <div className="ov-tile-gauge">
         <ArcTachometer
+          denseTicks
           value={percent}
           width={isMobile ? 152 : 180}
           height={isMobile ? 96 : 110}

@@ -7,7 +7,6 @@ import { SizeFormatter } from '@/utils';
 import { Sparkline } from '@/components/viz';
 import type { Status } from '@/models/status';
 import { mean, peak } from './useOverviewHistory';
-import { NOVA_TEAL, NOVA_VIOLET } from './novaTheme';
 
 interface ThroughputCardProps {
   status: Status;
@@ -25,9 +24,8 @@ export default function ThroughputCard({
   isMobile,
 }: ThroughputCardProps) {
   const { t } = useTranslation();
-  // download is the violet series, upload the teal one (matches the reference)
-  const accent = NOVA_TEAL;
-  const downColor = NOVA_VIOLET;
+  const accent = '#a375ff';
+  const downColor = '#18c6ec';
 
   const referenceLines = useMemo(
     () => [
@@ -65,7 +63,7 @@ export default function ThroughputCard({
           data={up}
           data2={down}
           labels={labels}
-          height={isMobile ? 140 : 186}
+          height={isMobile ? 160 : 224}
           strokeWidth={1.75}
           fillOpacity={0.24}
           showTooltip

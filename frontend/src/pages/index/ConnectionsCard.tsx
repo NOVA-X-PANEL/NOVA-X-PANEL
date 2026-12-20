@@ -4,7 +4,6 @@ import { Card } from 'antd';
 
 import { Sparkline } from '@/components/viz';
 import type { Status } from '@/models/status';
-import { NOVA_TEAL, NOVA_VIOLET } from './novaTheme';
 
 interface ConnectionsCardProps {
   status: Status;
@@ -22,8 +21,10 @@ export default function ConnectionsCard({
   isMobile,
 }: ConnectionsCardProps) {
   const { t } = useTranslation();
-  const accent = NOVA_VIOLET;
-  const udpColor = NOVA_TEAL;
+  const accent = '#28b9ff';
+  const udpColor = '#ac76ff';
+  const total = status.tcpCount + status.udpCount;
+  const share = total ? (100 * status.tcpCount) / total : 0;
 
   const referenceLines = useMemo(
     () => [
@@ -37,12 +38,20 @@ export default function ConnectionsCard({
     <Card hoverable styles={{ body: { padding: 0 } }}>
       <div className="ov-wide-head ov-wide-head-stack">
         <div className="ov-kicker">{t('pages.index.connectionCount')}</div>
-        <div className="ov-conn-total">
-          <span className="ov-tile-number">{status.tcpCount + status.udpCount}</span>
-          <span className="ov-tile-unit">{t('pages.index.openSockets')}</span>
+        <div
+          className="ov-socket-ring"
+          style={{
+            background: total
+              ? `conic-gradient(${accent} ${share}%, ${udpColor} ${share}%)`
+              : 'var(--ov-line)',
+          }}
+        >
+          <div className="ov-conn-total">
+            <span className="ov-tile-number">{total.toLocaleString()}</span>
+            <span className="ov-tile-unit">{t('pages.index.openSockets')}</span>
+          </div>
         </div>
       </div>
-
       <div className="ov-conn-legend">
         <div className="ov-legend-label">
           <span className="ov-swatch" style={{ background: accent }} />
@@ -61,7 +70,7 @@ export default function ConnectionsCard({
           data={tcp}
           data2={udp}
           labels={labels}
-          height={isMobile ? 120 : 170}
+          height={isMobile ? 58 : 64}
           strokeWidth={1.5}
           fillOpacity={0.24}
           showTooltip

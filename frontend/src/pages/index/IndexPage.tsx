@@ -196,7 +196,7 @@ export default function IndexPage() {
                 />
               ) : (
                 <div className="ov-page">
-                  <OverviewChromeHero panelVersion={displayVersion} />
+                  <OverviewChromeHero status={status} panelVersion={displayVersion} />
                   <OverviewActionBar
                     status={status}
                     isMobile={isMobile}
@@ -224,12 +224,11 @@ export default function IndexPage() {
                     </div>
                   )}
 
-                  <hr className="ov-rule" />
-
-                  <OverviewStats status={status} />
-
-                  <TelegramBanner />
-                  <DonateBanner />
+                  <OverviewStats
+                    status={status}
+                    showIp={showIp}
+                    onToggleIp={() => setShowIp((v) => !v)}
+                  />
 
                   <div className="nc-split">
                     <div className="nc-main">
@@ -239,8 +238,8 @@ export default function IndexPage() {
                           label={t('pages.index.cpu')}
                           percent={status.cpu.percent}
                           statusColor={status.cpu.color}
-                          gradientFrom="#38bdf8"
-                          gradientTo="#c084fc"
+                          gradientFrom="#315aff"
+                          gradientTo="#20e4ff"
                           detail={`${CPUFormatter.cpuCoreFormat(status.cpuCores)} / ${status.logicalPro}T · ${CPUFormatter.cpuSpeedFormat(status.cpuSpeedMhz)}`}
                           footLeft={`${t('pages.index.avg')} ${mean(history.series.cpu).toFixed(0)}%`}
                           footRight={`${t('pages.index.peak')} ${peak(history.series.cpu).toFixed(0)}%`}
@@ -252,8 +251,8 @@ export default function IndexPage() {
                           label={t('pages.index.memory')}
                           percent={status.mem.percent}
                           statusColor={status.mem.color}
-                          gradientFrom="#3b82f6"
-                          gradientTo="#22d3ee"
+                          gradientFrom="#6740ff"
+                          gradientTo="#a375ff"
                           detail={`${SizeFormatter.sizeFormat(status.mem.current)} / ${SizeFormatter.sizeFormat(status.mem.total)}`}
                           footLeft={`${t('pages.index.avg')} ${mean(history.series.mem).toFixed(0)}%`}
                           footRight={`${t('pages.index.peak')} ${peak(history.series.mem).toFixed(0)}%`}
@@ -278,8 +277,8 @@ export default function IndexPage() {
                           label={t('pages.index.storage')}
                           percent={status.disk.percent}
                           statusColor={status.disk.color}
-                          gradientFrom="#818cf8"
-                          gradientTo="#60a5fa"
+                          gradientFrom="#00a1aa"
+                          gradientTo="#23f0ba"
                           detail={`${SizeFormatter.sizeFormat(status.disk.current)} / ${SizeFormatter.sizeFormat(totalDisk)}`}
                           footLeft={`${t('pages.index.free')} ${SizeFormatter.sizeFormat(freeDisk)}`}
                           footRight={`${t('pages.index.avg')} ${mean(history.series.diskUsage).toFixed(1)}%`}
@@ -314,6 +313,8 @@ export default function IndexPage() {
 
                     <OverviewRail status={status} panelVersion={displayVersion} />
                   </div>
+                  <TelegramBanner />
+                  <DonateBanner />
                 </div>
               )}
             </Spin>

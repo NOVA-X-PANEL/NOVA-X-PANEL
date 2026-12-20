@@ -5,6 +5,7 @@ import './ArcTachometer.css';
 
 export interface ArcTachometerProps {
   /** Progress value, clamped to 0–100. */
+  denseTicks?: boolean;
   value: number;
   /** Width in px (default 180). */
   width?: number;
@@ -30,6 +31,7 @@ export interface ArcTachometerProps {
 
 export default function ArcTachometer({
   value,
+  denseTicks = false,
   width = 180,
   height = 108,
   thickness = 11,
@@ -56,11 +58,13 @@ export default function ArcTachometer({
   // Arc path from 180° (left) to 0° (right)
   const pathD = `M ${cx - radius} ${cy} A ${radius} ${radius} 0 0 1 ${cx + radius} ${cy}`;
 
-  // Ticks at 0%, 25%, 50%, 75%, 100%
+  // The detailed scale is opt-in for the Overview.
   const ticks = useMemo(() => {
     const r1 = radius + thickness / 2 + 3;
     const r2 = radius + thickness / 2 + 7;
-    const angles = [180, 135, 90, 45, 0];
+    const angles = denseTicks
+      ? Array.from({ length: 41 }, (_, i) => 180 - i * 4.5)
+      : [180, 135, 90, 45, 0];
     return angles.map((deg) => {
       const rad = (deg * Math.PI) / 180;
       return {
@@ -68,10 +72,10 @@ export default function ArcTachometer({
         y1: cy - r1 * Math.sin(rad),
         x2: cx + r2 * Math.cos(rad),
         y2: cy - r2 * Math.sin(rad),
-        major: deg === 90 || deg === 180 || deg === 0,
+        major: denseTicks ? deg % 22.5 === 0 : deg % 90 === 0,
       };
     });
-  }, [cx, cy, radius, thickness]);
+  }, [cx, cy, radius, thickness, denseTicks]);
 
   return (
     <div className="arc-tacho-wrap" style={{ width, height }}>
@@ -99,7 +103,13 @@ export default function ArcTachometer({
               y1={t.y1}
               x2={t.x2}
               y2={t.y2}
-              stroke="rgba(255, 255, 255, 0.18)"
+              stroke={
+                denseTicks
+                  ? idx * 2.5 <= clamped
+                    ? to
+                    : 'var(--ov-faint)'
+                  : 'rgba(255, 255, 255, 0.18)'
+              }
               strokeWidth={t.major ? 1.5 : 1}
               strokeLinecap="round"
             />

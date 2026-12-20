@@ -1,3 +1,4 @@
+import type { Design } from './design';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Menu, Popover, Space, Tag } from 'antd';
@@ -13,6 +14,7 @@ import { LanguageManager } from '@/utils';
 import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
 
 interface SubHeaderProps {
+  design?: Design;
   title: string;
   sId: string;
   email: string;
@@ -20,7 +22,14 @@ interface SubHeaderProps {
   onLangChange: (lang: string) => void;
 }
 
-export default function SubHeader({ title, sId, email, lang, onLangChange }: SubHeaderProps) {
+export default function SubHeader({
+  design,
+  title,
+  sId,
+  email,
+  lang,
+  onLangChange,
+}: SubHeaderProps) {
   const { t } = useTranslation();
   const { isDark, isUltra, toggleTheme, toggleUltra } = useTheme();
 
@@ -60,7 +69,7 @@ export default function SubHeader({ title, sId, email, lang, onLangChange }: Sub
     <header className="sub-header">
       <div className="sub-brand">
         <span className="sub-brand-mark" aria-hidden="true">
-          {initial ?? <WifiOutlined />}
+          {design?.labels?.mark?.slice(0, 3) || initial || <WifiOutlined />}
         </span>
         <div className="sub-brand-text">
           <div
@@ -69,13 +78,17 @@ export default function SubHeader({ title, sId, email, lang, onLangChange }: Sub
             style={{ display: 'flex', alignItems: 'center', gap: 8 }}
           >
             <span>{title || t('subscription.title')}</span>
-            <Tag color="purple" className="sub-pro-tunnel-tag">
-              PRO TUNNEL
-            </Tag>
+            {!design?.hideBadge && (
+              <Tag color="purple" className="sub-pro-tunnel-tag">
+                {design?.labels?.badge || 'PRO TUNNEL'}
+              </Tag>
+            )}
           </div>
-          <div className="sub-brand-id">
-            <bdi>{email ? `${sId} - ${email}` : sId}</bdi>
-          </div>
+          {!design?.hideId && (
+            <div className="sub-brand-id">
+              <bdi>{email ? `${sId} - ${email}` : sId}</bdi>
+            </div>
+          )}
         </div>
       </div>
       <div className="sub-toolbar">

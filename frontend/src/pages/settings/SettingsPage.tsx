@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { Navigate } from 'react-router';
 import PanelHero from '@/components/PanelHero';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -35,7 +35,6 @@ import SubscriptionFormatsTab from './SubscriptionFormatsTab';
 import SubscriptionBalancersTab from './SubscriptionBalancersTab';
 import './SettingsPage.css';
 
-const SubscriptionDesigner = lazy(() => import('./SubscriptionDesigner'));
 interface ApiMsg {
   success?: boolean;
 }
@@ -246,9 +245,7 @@ export default function SettingsPage() {
           <Layout.Content id="content-layout" className="content-area">
             <PanelHero section="settings" />
             {slug === 'subscription-design' ? (
-              <Suspense fallback={<Spin />}>
-                <SubscriptionDesigner />
-              </Suspense>
+              <Navigate to="/subscription-designer" replace />
             ) : (
               <Spin
                 spinning={spinning || !fetched}

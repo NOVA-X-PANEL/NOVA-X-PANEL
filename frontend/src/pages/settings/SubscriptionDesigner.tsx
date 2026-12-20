@@ -1,3 +1,4 @@
+import DesignOptions from './DesignOptions';
 import { useEffect, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -43,11 +44,13 @@ function Preview({
   phone,
   title,
   notice,
+  unlimited,
 }: {
   design: Design | null;
   phone: boolean;
   title: string;
   notice: string;
+  unlimited: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [body, setBody] = useState<HTMLElement>();
@@ -93,7 +96,12 @@ function Preview({
         createPortal(
           <SubPage
             preview
-            subData={{ ...sample, announce: notice, design: design ?? undefined }}
+            subData={{
+              ...sample,
+              ...(unlimited ? { totalByte: 0, total: '∞', remained: '' } : {}),
+              announce: notice,
+              design: design ?? undefined,
+            }}
           />,
           body,
         )}
@@ -113,8 +121,11 @@ export default function SubscriptionDesigner() {
   const [status, setStatus] = useState<'load' | 'ready' | 'busy' | 'error'>('load');
   const [device, setDevice] = useState('phone');
   const [drag, setDrag] = useState<Block>();
+  const [unlimited, setUnlimited] = useState(false);
   const d = draft ?? initial;
   const labels = {
+    note: tr('Text note', 'یادداشت'),
+    guide: tr('Steps (one per line)', 'راهنما (هر خط یک مرحله)'),
     header: tr('Header', 'سربرگ'),
     announcement: tr('Announcement', 'اطلاعیه'),
     usage: tr('Usage & plan', 'مصرف و طرح'),
@@ -202,7 +213,7 @@ export default function SubscriptionDesigner() {
     <div className="sd-editor">
       {holder}
       <div className="sd-toolbar">
-        <h2>{tr('Subscription', 'سابسکریپشن')}</h2>
+        <h2>{tr('Subscription Designer', 'طراحی سابسکریپشن')}</h2>
         <Popconfirm
           title={tr('Restore and save the original appearance?', 'ظاهر پیش‌فرض برگردد و ذخیره شود؟')}
           onConfirm={() => save(null)}
@@ -294,6 +305,7 @@ export default function SubscriptionDesigner() {
               </label>
             ))}
           </div>
+          <DesignOptions d={d} locked={locked} names={labels} change={setDraft} />
           <h3>{tr('Drag to arrange', 'برای جابه‌جایی بکشید')}</h3>
           {d.order.map((key, i) => (
             <div
@@ -338,6 +350,10 @@ export default function SubscriptionDesigner() {
         <div className="sd-preview">
           <div className="sd-toolbar">
             <strong>{tr('Live preview · sample data', 'پیش‌نمایش با داده نمونه')}</strong>
+            <label>
+              <Switch size="small" checked={unlimited} onChange={setUnlimited} />{' '}
+              {tr('Unlimited', 'نامحدود')}
+            </label>
             <Segmented
               value={device}
               onChange={setDevice}
@@ -349,6 +365,7 @@ export default function SubscriptionDesigner() {
           </div>
           <Preview
             design={draft}
+            unlimited={unlimited}
             phone={device === 'phone'}
             title={tr('Preview', 'پیش‌نمایش')}
             notice={tr('Welcome to Nova Plus', 'به نوا پلاس خوش آمدید')}

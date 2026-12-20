@@ -242,6 +242,7 @@ export function canReadResourcePage(admin: unknown, resource: string): boolean {
 function routeKey(pathname: string) {
   const path = pathname.split('?')[0].split('#')[0].replace(/\/+$/, '') || '/'
   if (path === '/api-docs') return '/api-docs'
+  if (path === '/subscription-designer') return '/settings'
   if (path.startsWith('/settings')) return '/settings'
   if (path.startsWith('/xray')) return '/xray'
   if (path.startsWith('/outbound')) return '/outbound'

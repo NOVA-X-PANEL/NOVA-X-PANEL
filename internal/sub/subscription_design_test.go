@@ -57,6 +57,23 @@ func TestSubscriptionDesign(t *testing.T) {
 			t.Errorf("%s changed", p)
 		}
 	}
+	extended := strings.TrimSuffix(strings.Replace(valid, `"footer"]`, `"footer","note","guide"]`, 1), "}") + `,"meter":"bars","metrics":"left-first","phone":"single","styles":{"left":{"background":"#ff0022","size":18}},"labels":{"note":"Welcome"}}`
+	if err := s.SaveSubscriptionDesign(strings.NewReader(extended)); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{strings.Replace(extended, "#ff0022", "url(foo)", 1), strings.Replace(extended, "Welcome", "<script>", 1), strings.Replace(extended, "18", "500", 1), strings.Replace(extended, "bars", "unknown", 1)} {
+		if s.SaveSubscriptionDesign(strings.NewReader(bad)) == nil {
+			t.Fatal("invalid extension")
+		}
+	}
+	if !strings.Contains(get(page, true), `"meter":"bars"`) {
+		t.Fatal("meter missing")
+	}
+	for p, want := range before {
+		if get(p, false) != want {
+			t.Errorf("%s changed by extended design", p)
+		}
+	}
 	if err := s.ResetSubscriptionDesign(); err != nil {
 		t.Fatal(err)
 	}

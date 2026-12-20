@@ -17,6 +17,7 @@ const AdminsPage = lazy(() => import('@/pages/admins/AdminsPage'));
 const AdminRolesPage = lazy(() => import('@/pages/admin-roles/AdminRolesPage'));
 const HostsPage = lazy(() => import('@/pages/hosts/HostsPage'));
 const MyApiPage = lazy(() => import('@/pages/my-api/MyApiPage'));
+const DesignerPage = lazy(() => import('@/pages/settings/DesignerPage'));
 const SettingsPage = lazy(() => import('@/pages/settings/SettingsPage'));
 const XrayPage = lazy(() => import('@/pages/xray/XrayPage'));
 const ApiDocsPage = lazy(() => import('@/pages/api-docs/ApiDocsPage'));
@@ -66,6 +67,7 @@ const routes: RouteObject[] = [
       { path: 'my-api', element: withSuspense(<MyApiPage />) },
       { path: 'admin-roles', element: withSuspense(<AdminRolesPage />) },
       { path: 'hosts', element: withSuspense(<HostsPage />) },
+      { path: 'subscription-designer', element: withSuspense(<DesignerPage />) },
       { path: 'settings', element: withSuspense(<SettingsPage />) },
       { path: 'xray', element: withSuspense(<XrayPage />) },
       { path: 'outbound', element: withSuspense(<XrayPage />) },

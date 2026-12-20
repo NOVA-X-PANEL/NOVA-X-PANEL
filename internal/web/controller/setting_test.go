@@ -274,7 +274,7 @@ func TestSubscriptionDesignAPI(t *testing.T) {
 	}
 	post("", "", `"design":null`)
 	post("/save", `{"version":1,"order":["usage","header","announcement","access","footer"],"hidden":[],"primary":"#098abc","secondary":"#445566","layout":"wide","display":"stack"}`, `"success":true`)
-	post("/save", strings.Repeat(" ", 4097)+"{}", `"success":false`)
+	post("/save", strings.Repeat(" ", 16385)+"{}", `"success":false`)
 	post("", "", `"primary":"#098abc"`)
 	post("/reset", "{}", `"success":true`)
 	post("", "", `"design":null`)

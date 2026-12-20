@@ -1,3 +1,4 @@
+import { designStyle } from './designStyle';
 import { blocks, designSchema, type Block } from './design';
 import {
   Fragment,
@@ -55,9 +56,12 @@ export default function SubPage({
   preview = false,
 }: { subData?: SubPageData; preview?: boolean } = {}) {
   const design = useMemo(() => designSchema.safeParse(subData.design).data, [subData.design]);
+  const labels = design?.labels;
   const colors =
     design &&
     ({
+      '--bg-page': design.canvas,
+      '--sd-gap': design.gap !== undefined ? design.gap + 'px' : undefined,
       '--sub-grad-from': design.primary,
       '--sub-grad-to': design.secondary,
       '--sub-ink-from': design.primary,
@@ -141,7 +145,7 @@ export default function SubPage({
       items.push({
         key: 'subscription',
         icon: <LinkOutlined />,
-        label: t('subscription.tabLinks'),
+        label: labels?.links || t('subscription.tabLinks'),
         children: (
           <SubLinksTab
             subUrl={subUrl}
@@ -157,7 +161,7 @@ export default function SubPage({
       items.push({
         key: 'apps',
         icon: <AppstoreOutlined />,
-        label: t('subscription.tabApps'),
+        label: labels?.apps || t('subscription.tabApps'),
         children: <SubAppsTab apps={apps} initialPlatform={initialPlatform} onOpen={open} />,
       });
     }
@@ -167,7 +171,7 @@ export default function SubPage({
         icon: <UnorderedListOutlined />,
         label: (
           <>
-            {t('subscription.tabConfigs')}
+            {labels?.configs || t('subscription.tabConfigs')}
             <span className="sub-tab-count">{links.length}</span>
           </>
         ),
@@ -222,17 +226,23 @@ export default function SubPage({
   const sections: Record<Block, ReactNode> = {
     header: (
       <SubHeader
-        title={subTitle}
+        title={labels?.title || subTitle}
+        design={design}
         sId={sId}
         email={clientEmail}
         lang={lang}
         onLangChange={onLangChange}
       />
     ),
-    announcement: announce && (
-      <Alert type="info" showIcon title={announce} className="sub-announce" />
+    announcement: (labels?.announcement || announce) && (
+      <Alert
+        type="info"
+        showIcon
+        title={labels?.announcement || announce}
+        className="sub-announce"
+      />
     ),
-    usage: <SubHero {...heroData} lang={lang} />,
+    usage: <SubHero design={design} {...heroData} lang={lang} />,
     access:
       tabs.length > 0 &&
       (design?.display === 'stack' ? (
@@ -247,8 +257,20 @@ export default function SubPage({
       ) : (
         <Tabs className="sub-tabs" tabBarGutter={24} items={tabs} />
       )),
+    note: labels?.note && <aside className="sd-note">{labels.note}</aside>,
+    guide: labels?.guide && (
+      <ol className="sd-guide">
+        {labels.guide
+          .split('\n')
+          .filter(Boolean)
+          .map((line, i) => (
+            <li key={i}>{line}</li>
+          ))}
+      </ol>
+    ),
     footer: (
       <footer className="sub-footer">
+        {labels?.footer && <span>{labels.footer}</span>}
         {updateHours > 0 && (
           <span>
             <ClockCircleOutlined />
@@ -258,7 +280,7 @@ export default function SubPage({
         {subSupportUrl && (
           <a href={subSupportUrl} target="_blank" rel="noopener noreferrer">
             <CustomerServiceOutlined />
-            {t('support')}
+            {labels?.support || t('support')}
           </a>
         )}
       </footer>
@@ -272,9 +294,25 @@ export default function SubPage({
           <span className="sub-aurora-grid" />
         </div>
         <Layout.Content className="sub-content">
-          <Card className="sub-card">
+          <Card
+            className="sub-card"
+            data-phone={design?.phone}
+            data-columns={design?.columns}
+            data-style={Object.keys(design?.styles?.page ?? {}).join(' ')}
+            style={designStyle(design?.styles?.page)}
+          >
             {(design?.order ?? blocks).map((key) =>
-              design?.hidden.some((k) => k === key) ? null : (
+              design?.hidden.some((k) => k === key) ? null : design?.styles?.[key] &&
+                sections[key] ? (
+                <div
+                  key={key}
+                  className="sd-section"
+                  data-style={Object.keys(design.styles[key] ?? {}).join(' ')}
+                  style={designStyle(design.styles[key])}
+                >
+                  {sections[key]}
+                </div>
+              ) : (
                 <Fragment key={key}>{sections[key]}</Fragment>
               ),
             )}

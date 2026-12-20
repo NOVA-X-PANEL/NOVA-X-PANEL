@@ -13,6 +13,7 @@ const routeLoaders: Record<string, () => Promise<unknown>> = {
   '/my-api': () => import('@/pages/my-api/MyApiPage'),
   '/admin-roles': () => import('@/pages/admin-roles/AdminRolesPage'),
   '/hosts': () => import('@/pages/hosts/HostsPage'),
+  '/subscription-designer': () => import('@/pages/settings/DesignerPage'),
   '/settings': () => import('@/pages/settings/SettingsPage'),
   '/xray': () => import('@/pages/xray/XrayPage'),
   '/outbound': () => import('@/pages/xray/XrayPage'),

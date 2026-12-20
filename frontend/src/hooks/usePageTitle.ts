@@ -21,12 +21,19 @@ const TITLE_KEYS: Record<string, string> = {
 
 export function usePageTitle() {
   const { pathname } = useLocation();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   useEffect(() => {
     const key = TITLE_KEYS[pathname];
-    const title = key ? t(key) : 'NOVA X PANEL';
+    const title =
+      pathname === '/subscription-designer'
+        ? i18n.language?.startsWith('fa')
+          ? 'طراحی سابسکریپشن'
+          : 'Subscription Designer'
+        : key
+          ? t(key)
+          : 'NOVA X PANEL';
     const host = window.location.hostname;
     document.title = host ? `${host} - ${title}` : title;
-  }, [pathname, t]);
+  }, [pathname, t, i18n.language]);
 }

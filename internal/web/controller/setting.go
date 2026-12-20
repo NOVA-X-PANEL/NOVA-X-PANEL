@@ -78,7 +78,7 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 		jsonObj(c, gin.H{"design": d, "custom": dir != ""}, err)
 	})
 	g.POST("/subscriptionDesign/save", requirePanelPermission("settings", "update"), func(c *gin.Context) {
-		jsonObj(c, nil, a.settingService.SaveSubscriptionDesign(http.MaxBytesReader(c.Writer, c.Request.Body, 4096)))
+		jsonObj(c, nil, a.settingService.SaveSubscriptionDesign(http.MaxBytesReader(c.Writer, c.Request.Body, 16384)))
 	})
 	g.POST("/subscriptionDesign/reset", requirePanelPermission("settings", "update"), func(c *gin.Context) {
 		jsonObj(c, nil, a.settingService.ResetSubscriptionDesign())

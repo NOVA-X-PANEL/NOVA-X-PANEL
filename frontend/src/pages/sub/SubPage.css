@@ -832,5 +832,105 @@ a.sub-row-title:hover {
   color: var(--sub-accent);
 }
 .subscription-page[data-layout] .sub-card > .ant-card-body > * + * {
-  margin-block-start: 18px;
+  margin-block-start: var(--sd-gap, 18px);
+}
+
+.sd-section,
+.sd-note,
+.sd-guide,
+.sd-values > div,
+.sub-card[data-style] {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.sd-note,
+.sd-guide {
+  padding: 16px 24px;
+  border-radius: var(--sd-radius, 14px);
+  background: var(--sub-tile-bg);
+  white-space: pre-wrap;
+}
+.sd-guide {
+  padding-inline-start: 36px;
+}
+.sd-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 12px;
+}
+.sd-values > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 12px;
+}
+.sd-values strong {
+  font-size: 1.55em;
+}
+.sd-quota[data-meter='cards'] .sd-values > div {
+  background: var(--sub-tile-bg);
+  border-radius: var(--sd-radius, 16px);
+  border: 1px solid var(--sub-tile-border);
+  box-shadow: 0 6px 20px #0001;
+}
+.sd-quota .sub-stats {
+  margin-top: 18px;
+}
+.subscription-page [data-style~='radius'] :is(.sub-stat, .sub-row, .ant-btn, .sub-brand-mark) {
+  border-radius: var(--sd-radius) !important;
+}
+.subscription-page [data-style~='button'] .ant-btn {
+  background: var(--sd-action);
+}
+.subscription-page [data-style~='buttonText'] .ant-btn {
+  color: var(--sd-ink);
+}
+:is(
+  .sub-label,
+  .sub-muted,
+  .sub-stat-value,
+  .sub-brand-id,
+  .sub-brand-title,
+  .sub-row-title,
+  .sub-row-url,
+  .sub-big,
+  .sub-footer,
+  .ant-alert-message,
+  .ant-alert-title,
+  .ant-tabs-tab,
+  .sd-note,
+  .sd-guide,
+  .sd-values > div,
+  .sd-values strong,
+  .sub-ring-label
+) {
+  .subscription-page [data-style~='text'] & {
+    color: var(--sd-fg);
+  }
+  .subscription-page [data-style~='font'] & {
+    font-family: var(--sd-font);
+  }
+  .subscription-page [data-style~='size'] & {
+    font-size: var(--sd-size);
+  }
+  .subscription-page [data-style~='weight'] & {
+    font-weight: var(--sd-weight);
+  }
+}
+@media (max-width: 640px) {
+  .sub-card[data-phone='single'] :is(.sd-values, .sub-stats) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sub-card[data-phone='double'] :is(.sd-values, .sub-stats) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 641px) {
+  .sub-card[data-columns='single'] :is(.sd-values, .sub-stats) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sub-card[data-columns='double'] :is(.sd-values, .sub-stats) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

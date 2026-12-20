@@ -1,3 +1,5 @@
+import type { Design } from './design';
+import { designStyle } from './designStyle';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Progress, Tag, theme } from 'antd';
@@ -8,6 +10,7 @@ import { daysUntil, remainingTimeLabel, resolveSubStatus, usagePercent } from '.
 import type { SubStatus } from './subPageModel';
 
 interface SubHeroProps {
+  design?: Design;
   enabled: boolean;
   usedByte: number;
   totalByte: number;
@@ -37,6 +40,7 @@ function splitSize(label: string): [string, string] {
 }
 
 export default function SubHero({
+  design,
   enabled,
   usedByte,
   totalByte,
@@ -93,6 +97,70 @@ export default function SubHero({
     },
   ];
 
+  const details = !design?.hideStats && (
+    <dl className="sub-stats">
+      {stats.map((stat) => (
+        <div key={stat.key} className="sub-stat">
+          <dt className="sub-label">{stat.label}</dt>
+          <dd className="sub-stat-value">{stat.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+  if (design?.meter && design.meter !== 'classic') {
+    const metrics =
+      design.metrics === 'left-first'
+        ? ['left', 'used']
+        : design.metrics === 'used' || design.metrics === 'left'
+          ? [design.metrics]
+          : ['used', 'left'];
+    return (
+      <section className="sd-quota" data-meter={design.meter}>
+        <div className="sd-values">
+          {metrics.map((metric) => {
+            const key = metric === 'left' ? 'left' : 'used';
+            const style = design.styles?.[key];
+            const label = design.labels?.[key] || t(key === 'left' ? 'remained' : 'usage');
+            const percent = key === 'left' ? 100 - pct : pct;
+            const amountText = key === 'left' ? (hasQuota ? remained : '∞') : used;
+            const ring = design.meter === 'rings';
+            return (
+              <div
+                key={key}
+                data-metric={key}
+                data-style={Object.keys(style ?? {}).join(' ')}
+                style={designStyle(style)}
+              >
+                <span>{label}</span>
+                {hasQuota && (ring || design.meter === 'bars') && (
+                  <Progress
+                    status="normal"
+                    type={ring ? 'circle' : 'line'}
+                    percent={percent}
+                    size={ring ? 92 : 'default'}
+                    strokeColor={
+                      style?.button || (key === 'used' ? design.primary : design.secondary)
+                    }
+                    showInfo={ring}
+                    format={() => percent.toFixed(1) + '%'}
+                  />
+                )}
+                <strong>
+                  <bdi>{amountText}</bdi>
+                </strong>
+                {hasQuota ? (
+                  !ring && <bdi>{percent.toFixed(1)}%</bdi>
+                ) : (
+                  <span>{t('subscription.unlimited')}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {details}
+      </section>
+    );
+  }
   return (
     <section className={healthy ? 'sub-hero' : 'sub-hero is-alert'}>
       <div className="sub-rings">
@@ -107,7 +175,7 @@ export default function SubHero({
             <span className="sub-ring-center">
               <span className="sub-ring-value">{hasQuota ? `${pct.toFixed(1)}%` : '∞'}</span>
               <span className="sub-ring-label">
-                {hasQuota ? t('usage') : t('subscription.unlimited')}
+                {hasQuota ? design?.labels?.used || t('usage') : t('subscription.unlimited')}
               </span>
             </span>
           )}
@@ -130,7 +198,9 @@ export default function SubHero({
         />
       </div>
       <div className="sub-hero-summary">
-        <div className="sub-label">{hasQuota ? t('remained') : t('usage')}</div>
+        <div className="sub-label">
+          {hasQuota ? design?.labels?.left || t('remained') : design?.labels?.used || t('usage')}
+        </div>
         <bdi className="sub-big">
           <span className="sub-big-num">{amount}</span>
           {unit && <span className="sub-big-unit">{unit}</span>}
@@ -138,14 +208,7 @@ export default function SubHero({
         <div className="sub-muted">
           {hasQuota ? t('subscription.ofTotal', { total }) : t('subscription.unlimited')}
         </div>
-        <dl className="sub-stats">
-          {stats.map((stat) => (
-            <div key={stat.key} className="sub-stat">
-              <dt className="sub-label">{stat.label}</dt>
-              <dd className="sub-stat-value">{stat.value}</dd>
-            </div>
-          ))}
-        </dl>
+        {details}
       </div>
     </section>
   );

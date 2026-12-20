@@ -106,3 +106,91 @@
     padding: 12px;
   }
 }
+
+.sd-toolbar h2 {
+  font-size: clamp(19px, 2vw, 28px);
+  font-weight: 750;
+}
+.sd-options {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 16px 0;
+}
+.sd-options details {
+  border-top: 1px solid var(--line);
+  padding-block: 10px;
+}
+.sd-options summary {
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 14px;
+}
+.sd-options summary::marker {
+  color: #638cff;
+}
+.sd-options label,
+.sd-options details > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 1;
+  font-size: 13px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.sd-options select {
+  border: 1px solid var(--line);
+  background: var(--wash);
+  border-radius: 8px;
+  color: inherit;
+  padding: 5px;
+  max-width: 65%;
+}
+.sd-options option {
+  background: Canvas;
+  color: CanvasText;
+}
+.sd-options section {
+  margin-top: 10px;
+}
+.sd-options input[type='color'] {
+  height: 28px;
+  width: 54px;
+  padding: 0;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+.sd-options input[type='range'] {
+  width: 38%;
+  accent-color: #628aff;
+}
+.sd-options div > button:not(.ant-btn) {
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 16px;
+}
+.sd-options div > button:disabled {
+  opacity: 0.35;
+}
+.sd-options p {
+  font-size: 12px;
+  opacity: 0.75;
+}
+.sd-options .ant-input {
+  width: 63%;
+}
+.sd-preview {
+  position: sticky;
+  top: 10px;
+  align-self: start;
+}
+@media (max-width: 980px) {
+  .sd-preview {
+    position: static;
+  }
+}

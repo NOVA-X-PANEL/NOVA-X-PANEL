@@ -73,6 +73,7 @@ type IconName =
   | 'tool'
   | 'cluster'
   | 'hashem'
+  | 'designer'
   | 'openvpn'
   | 'telegramShop'
   | 'admins'
@@ -93,6 +94,7 @@ const iconByName: Record<IconName, ComponentType> = {
   tool: ToolOutlined,
   cluster: ClusterOutlined,
   hashem: ThunderboltOutlined,
+  designer: AppstoreOutlined,
   openvpn: SafetyOutlined,
   telegramShop: ShoppingCartOutlined,
   admins: UserSwitchOutlined,
@@ -250,6 +252,11 @@ export default function AppSidebar() {
       { key: '/nodes', icon: 'cluster', title: t('menu.nodes') },
       { key: '/nova-tunnel', icon: 'hashem', title: t('menu.hashem') },
       { key: '/openvpn', icon: 'openvpn', title: t('menu.openvpn') },
+      {
+        key: '/subscription-designer',
+        icon: 'designer',
+        title: i18n.language?.startsWith('fa') ? 'طراحی سابسکریپشن' : 'Subscription Designer',
+      },
       { key: '/telegram-shop', icon: 'telegramShop', title: t('menu.telegramShop') },
       { key: '/admins', icon: 'admins', title: t('menu.admins') },
       { key: '/admin-roles', icon: 'roles', title: t('menu.adminRoles') },
@@ -263,7 +270,7 @@ export default function AppSidebar() {
       { key: '/api-docs', icon: 'apidocs', title: t('menu.apiDocs') },
       { key: LOGOUT_KEY, icon: 'logout', title: t('logout') },
     ],
-    [t],
+    [t, i18n.language],
   );
 
   // Hide the entries this role cannot open so the sidebar matches what the
@@ -342,14 +349,6 @@ export default function AppSidebar() {
         onMouseEnter: () => preloadRoute('/settings'),
       },
       {
-        key: '/settings#subscription-design',
-        icon: <AppstoreOutlined />,
-        label: i18n.language?.startsWith('fa')
-          ? '\u0633\u0627\u0628\u0633\u06a9\u0631\u06cc\u067e\u0634\u0646'
-          : 'Subscription',
-        onMouseEnter: () => preloadRoute('/settings'),
-      },
-      {
         key: '/settings#subscription',
         icon: <CloudServerOutlined />,
         label: t('pages.settings.subSettings'),
@@ -373,7 +372,7 @@ export default function AppSidebar() {
       });
     }
     return children;
-  }, [t, i18n.language, showSubFormats, showSubBalancers]);
+  }, [t, showSubFormats, showSubBalancers]);
 
   const xrayChildren = useMemo<NonNullable<MenuProps['items']>>(
     () => [
@@ -448,7 +447,16 @@ export default function AppSidebar() {
         return {
           key: tab.key,
           icon: <Icon />,
-          label: tab.title,
+          label:
+            tab.icon === 'designer' ? (
+              <span
+                style={{ display: 'block', whiteSpace: 'normal', lineHeight: '16px', fontSize: 12 }}
+              >
+                {tab.title}
+              </span>
+            ) : (
+              tab.title
+            ),
           title: '',
           onMouseEnter: () => preloadRoute(tab.key),
         };

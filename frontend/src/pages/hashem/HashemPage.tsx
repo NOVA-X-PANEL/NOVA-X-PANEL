@@ -165,6 +165,11 @@ export default function HashemPage() {
   const [oneLinerForm] = Form.useForm();
   const [form] = Form.useForm<HashemSetupPayload>();
 
+  const tunnelCarrierOptions = [
+    { value: 'fou:55555', label: 'GRE / UDP 55555 (FoU)' },
+    { value: 'fou:443', label: 'GRE / UDP 443 (FoU)' },
+    { value: 'direct', label: 'Direct GRE (IP 47)' },
+  ];
   const oneLinerEngine = Form.useWatch('engine', oneLinerForm) || 'tunnel-panel';
   const advancedEngine = Form.useWatch('engine', form) || 'tunnel-panel';
 
@@ -337,7 +342,7 @@ export default function HashemPage() {
         snappy: values.snappy ?? true,
         iranIp: values.iranIp,
         ports: values.ports || status.ports?.join(', ') || '8080',
-        carrier: values.carrier || 'direct',
+        carrier: oneLinerEngine === 'tunnel-panel' ? (values.carrier || 'fou:55555') : 'direct',
         autoCreateInbound: values.autoCreateInbound ?? true,
         inboundHost: values.inboundHost || values.iranIp,
       });
@@ -355,8 +360,10 @@ export default function HashemPage() {
   };
 
   const handleSetupSubmit = async (values: HashemSetupPayload) => {
+    const { tunnelCarrier, ...payload } = values as HashemSetupPayload & { tunnelCarrier?: string };
     await setup({
-      ...values,
+      ...payload,
+      carrier: advancedEngine === 'tunnel-panel' ? tunnelCarrier : payload.carrier,
       autoCreateInbound: values.autoCreateInbound ?? true,
       inboundHost: values.inboundHost || values.remotePub,
     });
@@ -1163,6 +1170,11 @@ export default function HashemPage() {
                       </Radio.Group>
                     </Form.Item>
 
+                    {oneLinerEngine === 'tunnel-panel' && (
+                      <Form.Item name="carrier" initialValue="fou:55555" label={t('pages.hashem.carrierModeLabel')}>
+                        <Select options={tunnelCarrierOptions} />
+                      </Form.Item>
+                    )}
                     {oneLinerEngine !== 'frp' && oneLinerEngine !== 'tunnel-panel' && (
                       <Row gutter={16}>
                         <Col span={14}>
@@ -1306,6 +1318,7 @@ export default function HashemPage() {
                     initialValues={{
                       role: 'foreign',
                       carrier: 'direct',
+                      tunnelCarrier: 'fou:55555',
                       frpPort: 36067,
                       ports: status.ports?.join(', ') || '8080',
                       inboundHost: '',
@@ -1386,20 +1399,26 @@ export default function HashemPage() {
                       <InputNumber style={{ width: '100%' }} min={1000} max={65535} />
                     </Form.Item>
 
-                    <Form.Item name="carrier" label={t('pages.hashem.carrierModeLabel')}>
-                      <Select
-                        options={[
-                          {
-                            label: t('pages.hashem.directGreLabel', {
-                              defaultValue: 'Direct GRE (Raw IP proto 47 - Default & Stable)',
-                            }),
-                            value: 'direct',
-                          },
-                          { label: 'FoU:443 (Foo-over-UDP Port 443)', value: 'fou:443' },
-                          { label: 'WSS:8443 (WebSocket TLS)', value: 'wss:8443' },
-                        ]}
-                      />
-                    </Form.Item>
+                    {advancedEngine === 'tunnel-panel' ? (
+                      <Form.Item name="tunnelCarrier" label={t('pages.hashem.carrierModeLabel')}>
+                        <Select options={tunnelCarrierOptions} />
+                      </Form.Item>
+                    ) : (
+                      <Form.Item name="carrier" label={t('pages.hashem.carrierModeLabel')}>
+                        <Select
+                          options={[
+                            {
+                              label: t('pages.hashem.directGreLabel', {
+                                defaultValue: 'Direct GRE (Raw IP proto 47 - Default & Stable)',
+                              }),
+                              value: 'direct',
+                            },
+                            { label: 'FoU:443 (Foo-over-UDP Port 443)', value: 'fou:443' },
+                            { label: 'WSS:8443 (WebSocket TLS)', value: 'wss:8443' },
+                          ]}
+                        />
+                      </Form.Item>
+                    )}
 
                     <Form.Item
                       name="ports"

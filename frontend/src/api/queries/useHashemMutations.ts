@@ -176,7 +176,7 @@ export function useHashemMutations(customMessageApi?: MessageInstance) {
 
   const setupMutation = useMutation({
     mutationFn: async (payload: HashemSetupPayload) => {
-      const res = await HttpUtil.post<string>('/panel/api/hashem/setup', payload, { headers: { 'Content-Type': 'application/json' } });
+      const res = await HttpUtil.post<string>('/panel/api/hashem/setup', payload);
       if (!res?.success) throw new Error(res?.msg || 'Setup failed');
       return res.obj;
     },

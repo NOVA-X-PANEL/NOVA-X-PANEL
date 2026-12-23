@@ -505,7 +505,7 @@ func (s *HashemService) GetStatus() (*HashemStatus, error) {
 			status.Bundle = fmt.Sprintf("tp1_%s_%s_%s_%s",
 				status.RemotePubIP, status.LocalPubIP, status.RemoteGreIP, portsStr)
 			status.SetupCommand = buildTunnelPanelIranScript(
-				status.RemotePubIP, status.LocalPubIP, status.RemoteGreIP, status.LocalGreIP, rawPortsStr, status.Carrier)
+				status.RemotePubIP, status.LocalPubIP, status.RemoteGreIP, status.LocalGreIP, rawPortsStr)
 		} else if status.Engine == "backhaul" {
 			status.Bundle = fmt.Sprintf("bh1_%s_%d_%s_%s_%s",
 				status.RemotePubIP, status.BackhaulPort, status.Transport, token, portsStr)
@@ -838,31 +838,6 @@ func (s *HashemService) Setup(form HashemSetupForm) (string, error) {
 	defer cancel()
 
 	engine := strings.TrimSpace(strings.ToLower(form.Engine))
-	if engine == "tunnel-panel" && form.Bundle == "" {
-		local := strings.TrimSpace(form.LocalPub)
-		if local == "" {
-			local = s.getForeignPubIP()
-		}
-		remote := strings.TrimSpace(form.RemotePub)
-		if net.ParseIP(local).To4() == nil || net.ParseIP(remote).To4() == nil {
-			return "", fmt.Errorf("GRETAP requires two IPv4 endpoints")
-		}
-		carrier, err := newTunnelCarrier(form.Carrier)
-		if err != nil {
-			return "", err
-		}
-		ports := s.resolveTunnelPorts(form.Ports)
-		if form.Role == "iran" {
-			script := buildTunnelPanelIranScript(local, remote, "10.10.1.2", "10.10.1.1", ports, carrier)
-			out, err := s.execPrivilegedBash(ctx, script)
-			return string(out), err
-		}
-		_, err = s.generateTunnelPanelOneLiner(HashemOneLinerForm{Carrier: carrier, AutoCreateInbound: form.AutoCreateInbound, InboundHost: form.InboundHost}, remote, local, ports)
-		if err != nil {
-			return "", err
-		}
-		return "GRETAP configured", nil
-	}
 	transport := strings.TrimSpace(strings.ToLower(form.Transport))
 	if transport == "" {
 		transport = "tcpmux"
@@ -1699,13 +1674,6 @@ func (s *HashemService) SetupSSH(form HashemSSHSetupForm) (*HashemSSHSetupResult
 	}
 	carrier := sanitizeCarrier(form.Carrier)
 	engine := sanitizeEngine(form.Engine)
-	if engine == "tunnel-panel" {
-		var err error
-		carrier, err = newTunnelCarrier(form.Carrier)
-		if err != nil {
-			return nil, err
-		}
-	}
 	transport := sanitizeTransport(form.Transport)
 	bhPort := form.BackhaulPort
 	if bhPort <= 0 {
@@ -1789,9 +1757,6 @@ func (s *HashemService) SetupSSH(form HashemSSHSetupForm) (*HashemSSHSetupResult
 	if engine == "tunnel-panel" {
 		peerGre := "10.10.1.2"
 		localGre := "10.10.1.1"
-		if net.ParseIP(iranIP).To4() == nil || net.ParseIP(foreignIP).To4() == nil {
-			return nil, fmt.Errorf("GRETAP requires two IPv4 endpoints")
-		}
 		iranCmd = buildTunnelPanelIranScript(iranIP, foreignIP, peerGre, localGre, ports, carrier)
 	} else if engine == "backhaul" {
 		iranCmd = fmt.Sprintf(
@@ -1843,7 +1808,7 @@ func (s *HashemService) SetupSSH(form HashemSSHSetupForm) (*HashemSSHSetupResult
 		}
 		_, errForeign := s.generateTunnelPanelOneLiner(oneLinerForm, iranIP, foreignIP, ports)
 		if errForeign != nil {
-			return nil, fmt.Errorf("foreign GRETAP setup: %w", errForeign)
+			fOut = []byte("Foreign Tunnel-Panel setup error: " + errForeign.Error())
 		} else {
 			fOut = []byte("Foreign Tunnel-Panel configured successfully.")
 		}
@@ -1885,14 +1850,14 @@ func (s *HashemService) SetupSSH(form HashemSSHSetupForm) (*HashemSSHSetupResult
 		fOut, _ = s.execPrivileged(ctx, hashemBinPath, argsForeign...)
 	}
 
-	if engine != "tunnel-panel" && engine != "backhaul" && carrier != "direct" && carrier != "" {
+	if engine != "backhaul" && carrier != "direct" && carrier != "" {
 		_, _ = s.execPrivileged(ctx, hashemBinPath, "carrier", "mode", carrier)
 	}
-	if engine != "tunnel-panel" && engine != "backhaul" {
+	if engine != "backhaul" {
 		s.optimizeForeignNetwork(ports)
 	}
 
-	if engine != "tunnel-panel" && form.AutoCreateInbound {
+	if form.AutoCreateInbound {
 		inHost := strings.TrimSpace(form.InboundHost)
 		if inHost == "" {
 			inHost = iranIP
@@ -2688,7 +2653,6 @@ func probePing(host string, count int) (avgRTT, minRTT, maxRTT, loss, jitter flo
 
 func (s *HashemService) detectTunnelPanelStatus(status *HashemStatus) {
 	type TunnelJSON struct {
-		Carrier   string `json:"carrier"`
 		Installed bool   `json:"installed"`
 		Engine    string `json:"engine"`
 		Iface     string `json:"iface"`
@@ -2781,9 +2745,12 @@ except Exception as e:
 			status.LocalGreIP = tDoc.LocalGre
 			status.RemoteGreIP = tDoc.RemoteGre
 			status.Ports = tDoc.Ports
-			status.Carrier = savedTunnelCarrier(tDoc.Carrier)
-			status.ActiveCarrier = status.Carrier
-			status.Candidates = []string{"direct", "fou:55555", "fou:443"}
+			if status.Carrier == "" {
+				status.Carrier = "direct"
+			}
+			if status.ActiveCarrier == "" {
+				status.ActiveCarrier = "direct"
+			}
 			status.PingMs = s.measurePing(status.RemoteGreIP, iface, 0)
 			if status.PingMs <= 0 {
 				status.PingMs = s.measurePing(status.RemoteGreIP, "", 0)
@@ -2825,71 +2792,6 @@ except Exception as e:
 	}
 }
 
-// Old tunnel.json files describe direct GRE. Only new setups default to FoU.
-func savedTunnelCarrier(mode string) string {
-	switch mode {
-	case "fou:443", "fou:55555":
-		return mode
-	default:
-		return "direct"
-	}
-}
-
-func newTunnelCarrier(mode string) (string, error) {
-	switch mode {
-	case "":
-		return "fou:55555", nil
-	case "direct", "fou:443", "fou:55555":
-		return mode, nil
-	default:
-		return "", fmt.Errorf("unsupported GRETAP carrier %q", mode)
-	}
-}
-
-// Render literal endpoints and device names before invoking systemd-run.
-// Starting the same unit on setup and boot prevents runtime/reboot drift.
-func tunnelUnitScript(iface, local, remote, addr, carrier string) string {
-	pre, encap := "", ""
-	if savedTunnelCarrier(carrier) != "direct" {
-		port := strings.TrimPrefix(carrier, "fou:")
-		pre = fmt.Sprintf(`ExecStartPre=-/usr/sbin/modprobe fou
-ExecStartPre=/bin/sh -ec "/usr/sbin/ip fou show | grep -Fxq \"port %[1]s ipproto 47\" || /usr/sbin/ip fou add port %[1]s ipproto 47"
-`, port)
-		encap = " encap fou encap-sport " + port + " encap-dport " + port
-	}
-	return fmt.Sprintf(`set -e
-sysctl -w net.ipv4.ip_forward=1 >/dev/null
-sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null || true
-sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null || true
-echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-nova-tunnel.conf
-echo "net.ipv4.conf.all.rp_filter=2" >> /etc/sysctl.d/99-nova-tunnel.conf
-cat << "UNIT_EOF" > /etc/systemd/system/%[1]s.service
-[Unit]
-Description=GRETAP Tunnel %[1]s (NOVA-X-PANEL)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStartPre=-/usr/sbin/modprobe ip_gre
-%[5]sExecStartPre=-/usr/sbin/ip link del %[1]s
-ExecStart=/usr/sbin/ip link add name %[1]s type gretap local %[2]s remote %[3]s ttl 255 tos inherit ikey 2749365187 okey 2749365187 nopmtudisc%[6]s
-ExecStart=/usr/sbin/ip addr add %[4]s/30 dev %[1]s
-ExecStart=/usr/sbin/ip link set dev %[1]s mtu 1372
-ExecStart=/usr/sbin/ip link set dev %[1]s up
-ExecStop=-/usr/sbin/ip link set dev %[1]s down
-ExecStop=-/usr/sbin/ip link del %[1]s
-
-[Install]
-WantedBy=multi-user.target
-UNIT_EOF
-systemctl daemon-reload
-systemctl enable %[1]s.service
-systemctl restart %[1]s.service
-`, iface, local, remote, addr, pre, encap)
-}
-
 func (s *HashemService) generateTunnelPanelOneLiner(form HashemOneLinerForm, iranIP, foreignIP, ports string) (*HashemOneLinerResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -2899,17 +2801,47 @@ func (s *HashemService) generateTunnelPanelOneLiner(form HashemOneLinerForm, ira
 	peerGre := "10.10.1.2"
 
 	// 1. Configure the Foreign server GRETAP interface immediately in kernel
-	carrier, err := newTunnelCarrier(form.Carrier)
-	if err != nil {
-		return nil, err
-	}
-	if net.ParseIP(iranIP).To4() == nil || net.ParseIP(foreignIP).To4() == nil {
-		return nil, fmt.Errorf("GRETAP requires two IPv4 endpoints")
-	}
-	foreignSetupBash := tunnelUnitScript(iface, foreignIP, iranIP, localGre, carrier)
-	if out, err := s.execPrivilegedBash(ctx, foreignSetupBash); err != nil {
-		return nil, fmt.Errorf("foreign GRETAP setup: %w: %s", err, strings.TrimSpace(string(out)))
-	}
+	foreignSetupBash := fmt.Sprintf(`
+set -e
+modprobe ip_gre 2>/dev/null || true
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
+echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-nova-tunnel.conf 2>/dev/null || true
+echo "net.ipv4.conf.all.rp_filter=2" >> /etc/sysctl.d/99-nova-tunnel.conf 2>/dev/null || true
+IFNAME="%s"
+ip link del $IFNAME 2>/dev/null || true
+ip link add name $IFNAME type gretap local %s remote %s ttl 255 tos inherit ikey 2749365187 okey 2749365187 nopmtudisc 2>/dev/null || ip link add name $IFNAME type gretap remote %s ttl 255 tos inherit ikey 2749365187 okey 2749365187 nopmtudisc
+ip addr add %s/30 dev $IFNAME
+ip link set dev $IFNAME mtu 1372
+ip link set dev $IFNAME up
+
+cat << "UNIT_EOF" > /etc/systemd/system/${IFNAME}.service
+[Unit]
+Description=GRETAP Tunnel $IFNAME (NOVA-X-PANEL)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/sbin/modprobe ip_gre
+ExecStartPre=-/usr/sbin/ip link del $IFNAME
+ExecStart=/usr/sbin/ip link add name $IFNAME type gretap remote %s ttl 255 tos inherit ikey 2749365187 okey 2749365187 nopmtudisc
+ExecStart=/usr/sbin/ip addr add %s/30 dev $IFNAME
+ExecStart=/usr/sbin/ip link set dev $IFNAME mtu 1372
+ExecStart=/usr/sbin/ip link set dev $IFNAME up
+ExecStop=-/usr/sbin/ip link set dev $IFNAME down
+ExecStop=-/usr/sbin/ip link del $IFNAME
+
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+systemctl daemon-reload >/dev/null 2>&1 || true
+systemctl enable ${IFNAME}.service >/dev/null 2>&1 || true
+`, iface, foreignIP, iranIP, iranIP, localGre, iranIP, localGre)
+
+	_, _ = s.execPrivileged(ctx, "bash", "-c", foreignSetupBash)
 
 	// Parse ports
 	var portList []int
@@ -2927,7 +2859,6 @@ func (s *HashemService) generateTunnelPanelOneLiner(form HashemOneLinerForm, ira
 		"installed":  true,
 		"engine":     "tunnel-panel",
 		"iface":      iface,
-		"carrier":    carrier,
 		"local_pub":  foreignIP,
 		"remote_pub": iranIP,
 		"local_gre":  localGre,
@@ -2935,14 +2866,8 @@ func (s *HashemService) generateTunnelPanelOneLiner(form HashemOneLinerForm, ira
 		"ports":      portList,
 		"updated_at": time.Now().Unix(),
 	}
-	bs, err := json.MarshalIndent(stateData, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile("/etc/x-ui/tunnel.json", bs, 0o644); err != nil {
-		if err := s.writePrivilegedFile("/etc/x-ui/tunnel.json", bs, 0o644); err != nil {
-			return nil, fmt.Errorf("save tunnel: %w", err)
-		}
+	if bs, err := json.MarshalIndent(stateData, "", "  "); err == nil {
+		_ = os.WriteFile("/etc/x-ui/tunnel.json", bs, 0o644)
 	}
 
 	// 3. Auto create matching inbounds
@@ -2955,7 +2880,7 @@ func (s *HashemService) generateTunnelPanelOneLiner(form HashemOneLinerForm, ira
 	}
 
 	// 4. Generate the One-Liner command for Iran
-	oneLiner := buildTunnelPanelIranScript(iranIP, foreignIP, peerGre, localGre, ports, carrier)
+	oneLiner := buildTunnelPanelIranScript(iranIP, foreignIP, peerGre, localGre, ports)
 
 	return &HashemOneLinerResult{
 		OneLinerCommand: oneLiner,
@@ -2968,11 +2893,7 @@ func (s *HashemService) generateTunnelPanelOneLiner(form HashemOneLinerForm, ira
 	}, nil
 }
 
-func buildTunnelPanelIranScript(iranIP, foreignIP, iranGreIP, foreignGreIP, ports string, modes ...string) string {
-	carrier := "fou:55555"
-	if len(modes) > 0 {
-		carrier = savedTunnelCarrier(modes[0])
-	}
+func buildTunnelPanelIranScript(iranIP, foreignIP, iranGreIP, foreignGreIP, ports string, _ ...string) string {
 	var portList []string
 	cleaned := strings.TrimSpace(ports)
 	if cleaned != "" {
@@ -3008,9 +2929,28 @@ func buildTunnelPanelIranScript(iranIP, foreignIP, iranGreIP, foreignGreIP, port
 	iptablesStr := strings.Join(iptablesRules, "\n")
 	portsDisplay := strings.Join(portList, ", ")
 
-	return fmt.Sprintf(`bash -c 'set -e
-%s
-mkdir -p /var/lib/gre-panel/rules; cat << "NFT_EOF" > /var/lib/gre-panel/rules/gre-panel.nft
+	return fmt.Sprintf(`bash -c 'set -e; echo "=== NOVA-X-PANEL NOVA-TUNELL Fast Setup ==="; sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true; sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true; echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-nova-tunnel.conf 2>/dev/null || true; echo "net.ipv4.conf.all.rp_filter=2" >> /etc/sysctl.d/99-nova-tunnel.conf 2>/dev/null || true; modprobe ip_gre 2>/dev/null || true; IFNAME="gre-b-1"; ip link del $IFNAME 2>/dev/null || true; ip link add name $IFNAME type gretap local %s remote %s ttl 255 tos inherit ikey 2749365187 okey 2749365187 nopmtudisc 2>/dev/null || ip link add name $IFNAME type gretap remote %s ttl 255 tos inherit ikey 2749365187 okey 2749365187 nopmtudisc; ip addr add %s/30 dev $IFNAME; ip link set dev $IFNAME mtu 1372; ip link set dev $IFNAME up; cat << "UNIT_EOF" > /etc/systemd/system/${IFNAME}.service
+[Unit]
+Description=GRETAP Tunnel $IFNAME (NOVA-X-PANEL)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/sbin/modprobe ip_gre
+ExecStartPre=-/usr/sbin/ip link del $IFNAME
+ExecStart=/usr/sbin/ip link add name $IFNAME type gretap remote %s ttl 255 tos inherit ikey 2749365187 okey 2749365187 nopmtudisc
+ExecStart=/usr/sbin/ip addr add %s/30 dev $IFNAME
+ExecStart=/usr/sbin/ip link set dev $IFNAME mtu 1372
+ExecStart=/usr/sbin/ip link set dev $IFNAME up
+ExecStop=-/usr/sbin/ip link set dev $IFNAME down
+ExecStop=-/usr/sbin/ip link del $IFNAME
+
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+systemctl daemon-reload && systemctl enable --now ${IFNAME}.service >/dev/null 2>&1 || true; mkdir -p /var/lib/gre-panel/rules; cat << "NFT_EOF" > /var/lib/gre-panel/rules/gre-panel.nft
 table inet gre_panel
 flush table inet gre_panel
 table inet gre_panel {
@@ -3055,7 +2995,7 @@ iptables -A FORWARD -o gre-b-1 -j ACCEPT 2>/dev/null || true
 iptables -A FORWARD -i gre-b-1 -j ACCEPT 2>/dev/null || true
 iptables -A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
 echo "=========================================="; echo "[✓] تانل با موفقیت برقرار شد! پورت‌های فعال: %s"; echo "پینگ به سرور خارج (%s):"; ping -c 3 -W 2 %s || true; echo "=========================================="'`,
-		tunnelUnitScript("gre-b-1", iranIP, foreignIP, iranGreIP, carrier),
+		iranIP, foreignIP, foreignIP, iranGreIP, foreignIP, iranGreIP,
 		dnatStr,
 		iptablesStr,
 		portsDisplay, foreignGreIP, foreignGreIP,

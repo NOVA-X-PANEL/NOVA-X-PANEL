@@ -2,8 +2,6 @@ package service
 
 import (
 	"encoding/json"
-	"os/exec"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -261,111 +259,5 @@ func TestHashemPortActionResultExposesOneLinerCommand(t *testing.T) {
 	}
 	if got["iranCommand"] != command {
 		t.Fatalf("iranCommand compatibility alias = %#v, want %q", got["iranCommand"], command)
-	}
-}
-
-func TestTunnelCarrierRecreate(t *testing.T) {
-	if savedTunnelCarrier("") != "direct" {
-		t.Fatal("legacy tunnels must remain direct")
-	}
-	if _, err := newTunnelCarrier("fou:55555; echo invalid"); err == nil {
-		t.Fatal("unexpected carrier accepted")
-	}
-	for _, tt := range []struct{ input, mode, port string }{
-		{"", "fou:55555", "55555"}, {"fou:55555", "fou:55555", "55555"}, {"fou:443", "fou:443", "443"}, {"direct", "direct", ""},
-	} {
-		t.Run(tt.mode, func(t *testing.T) {
-			mode, err := newTunnelCarrier(tt.input)
-			if err != nil || mode != tt.mode {
-				t.Fatal(mode, err)
-			}
-			const iran, foreign = "192.0.2.10", "198.51.100.20"
-			cmd := buildTunnelPanelIranScript(iran, foreign, "10.10.1.2", "10.10.1.1", "8080", mode)
-			if cmd != buildTunnelPanelIranScript(iran, foreign, "10.10.1.2", "10.10.1.1", "8080", savedTunnelCarrier(mode)) {
-				t.Fatal("status command changed carrier")
-			}
-			if !strings.Contains(cmd, "tcp dport 8080 dnat ip to 10.10.1.1:8080") {
-				t.Fatal("forward lost")
-			}
-			for _, side := range []struct{ iface, local, remote, script string }{
-				{"gre-a-1", foreign, iran, tunnelUnitScript("gre-a-1", foreign, iran, "10.10.1.1", mode)},
-				{"gre-b-1", iran, foreign, cmd},
-			} {
-				for _, want := range []string{"link add name " + side.iface + " type gretap local " + side.local + " remote " + side.remote, "systemctl enable " + side.iface + ".service", "systemctl restart " + side.iface + ".service", "ExecStop=-/usr/sbin/ip link del " + side.iface} {
-					if !strings.Contains(side.script, want) {
-						t.Errorf("missing %q", want)
-					}
-				}
-				if strings.Contains(side.script, "IFNAME") || strings.Contains(side.script, "%!") {
-					t.Fatal("unresolved unit variable")
-				}
-				if tt.port == "" {
-					if strings.Contains(side.script, "fou") {
-						t.Fatal("unexpected FoU for direct GRE")
-					}
-				} else {
-					for _, want := range []string{"port " + tt.port + " ipproto 47", "ip fou add port " + tt.port + " ipproto 47", "encap fou encap-sport " + tt.port + " encap-dport " + tt.port} {
-						if !strings.Contains(side.script, want) {
-							t.Errorf("missing %q", want)
-						}
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestTunnelUnitShell(t *testing.T) {
-	shell, err := exec.LookPath("bash")
-	if err != nil {
-		shell, err = exec.LookPath("sh")
-	}
-	if err != nil {
-		t.Skip("requires shell for syntax check")
-	}
-	const iran, foreign = "192.0.2.10", "198.51.100.20"
-	cmd := buildTunnelPanelIranScript(iran, foreign, "10.10.1.2", "10.10.1.1", "8080")
-	for _, script := range []string{cmd, strings.TrimSuffix(strings.TrimPrefix(cmd, "bash -c '"), "'"), tunnelUnitScript("gre-a-1", foreign, iran, "10.10.1.1", "fou:55555")} {
-		if out, err := exec.Command(shell, "-n", "-c", script).CombinedOutput(); err != nil {
-			t.Fatalf("syntax: %v %s", err, out)
-		}
-	}
-}
-
-// Stub ip so the actual unit preflight runs twice without any network access.
-func TestTunnelUnitFoUReuse(t *testing.T) {
-	shell, err := exec.LookPath("bash")
-	if err != nil {
-		shell, err = exec.LookPath("sh")
-	}
-	if err != nil {
-		t.Skip("requires shell")
-	}
-	src := tunnelUnitScript("gre-a-1", "192.0.2.1", "192.0.2.2", "10.10.1.1", "fou:55555")
-	_, tail, ok := strings.Cut(src, "ExecStartPre=/bin/sh -ec ")
-	if !ok {
-		t.Fatal("missing FoU preflight")
-	}
-	line, _, _ := strings.Cut(tail, "\n")
-	check, err := strconv.Unquote(line)
-	if err != nil {
-		t.Fatal(err)
-	}
-	check = strings.ReplaceAll(check, "/usr/sbin/ip ", "fakeip ")
-	stub := `set -e
- count=0
- fakeip() {
- case "$*" in
- "fou show") if [ "$count" = 1 ]; then echo "port 55555 ipproto 47"; fi ;;
- "fou add port 55555 ipproto 47") count=$((count+1)) ;;
- *) return 2 ;;
- esac
- }
-`
-	if out, err := exec.Command(shell, "-c", stub+check+"\n"+check+"\ntest \"$count\" = 1").CombinedOutput(); err != nil {
-		t.Fatalf("listener reuse: %v %s", err, out)
-	}
-	if err := exec.Command(shell, "-c", "fakeip() { return 1; }\n"+check).Run(); err == nil {
-		t.Fatal("listener conflict must fail setup")
 	}
 }

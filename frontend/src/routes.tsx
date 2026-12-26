@@ -44,7 +44,7 @@ function withSuspense(node: React.ReactNode) {
   );
 }
 
-const routes: RouteObject[] = [
+export const routes: RouteObject[] = [
   {
     path: '/',
     element: (

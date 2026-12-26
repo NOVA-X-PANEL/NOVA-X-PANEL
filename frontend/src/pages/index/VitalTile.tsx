@@ -9,12 +9,12 @@ import { NOVA_BLUE, NOVA_VIOLET } from './novaTheme';
 
 interface VitalTileProps {
   icon: ReactNode;
-  label: string;
+  label: ReactNode; available?:boolean;
   percent: number;
   statusColor: string;
   detail: string;
-  footLeft: string;
-  footRight: string;
+  footLeft: ReactNode;
+  footRight: ReactNode;
   data: number[];
   isMobile: boolean;
   gradientFrom?: string;
@@ -94,7 +94,7 @@ export default function VitalTile({
           stroke={to}
           referenceLines={referenceLines}
           yFormatter={(v) => `${v.toFixed(0)}%`}
-          name1={label}
+          name1={typeof label==='string'?label:undefined}
         />
       </div>
     </Card>

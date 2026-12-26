@@ -3,8 +3,10 @@ package controller
 import (
 	"strconv"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 
 	"github.com/gin-gonic/gin"
@@ -34,10 +36,28 @@ func (a *HostController) initRouter(g *gin.RouterGroup) {
 	g.POST("/bulk/add", requirePanelPermission("hosts", "create"), a.add)
 	g.POST("/bulk/setEnable", requirePanelPermission("hosts", "update"), a.bulkSetEnable)
 	g.POST("/bulk/del", requirePanelPermission("hosts", "delete"), a.bulkDel)
+	g.GET("/raw", requirePanelPermission("settings", "update"), a.raw)
 }
 
 func (a *HostController) list(c *gin.Context) {
 	hosts, err := a.hostService.GetHosts()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.list"), err)
+		return
+	}
+	writeNodeObj(c, hosts, nil, func() *nodepb.Envelope {
+		return &nodepb.Envelope{
+			Obj: &nodepb.Envelope_HostGroups{
+				HostGroups: runtime.HostGroupListToProto(hosts),
+			},
+		}
+	})
+}
+
+// raw lists every host row with its numeric id for id-based pickers such as
+// the per-client host rule override.
+func (a *HostController) raw(c *gin.Context) {
+	hosts, err := a.hostService.GetRawHosts()
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.list"), err)
 		return

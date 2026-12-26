@@ -47,13 +47,11 @@ func (a *IndexController) initRouter(g *gin.RouterGroup) {
 	g.GET("/sponsors", a.sponsors)
 	g.GET("/sponsors/logo/:name", a.sponsorLogo)
 
-	g.POST("/login", middleware.CSRFMiddleware(), a.login)
-	g.POST("/logout", middleware.CSRFMiddleware(), a.logout)
-	g.POST("/getTwoFactorEnable", middleware.CSRFMiddleware(), a.getTwoFactorEnable)
-	// /getLoginOptions is the login screen's single pre-auth probe: it reports
-	// which secondary login methods are wired up so the UI can show or disable
-	// them without guessing.
-	g.POST("/getLoginOptions", middleware.CSRFMiddleware(), a.getLoginOptions)
+	// The route carries three short fields; anything longer is refused unread.
+	g.POST("/login", middleware.MaxBodyBytes(16<<10), middleware.CSRFMiddleware(getRemoteIp), a.login)
+	g.POST("/logout", middleware.CSRFMiddleware(getRemoteIp), a.logout)
+	g.POST("/getTwoFactorEnable", middleware.CSRFMiddleware(getRemoteIp), a.getTwoFactorEnable)
+	g.POST("/getLoginOptions", middleware.CSRFMiddleware(getRemoteIp), a.getLoginOptions)
 }
 
 // sponsors is public so the login page can render its slot; failures stay silent.
@@ -85,7 +83,7 @@ func (a *IndexController) index(c *gin.Context) {
 		c.Redirect(http.StatusTemporaryRedirect, c.GetString("base_path")+"panel/")
 		return
 	}
-	serveDistPage(c, "login.html")
+	serveDistPage(c, http.StatusOK, "login.html")
 }
 
 // login handles user authentication and session creation.
@@ -106,6 +104,12 @@ func (a *IndexController) login(c *gin.Context) {
 	}
 
 	remoteIP := getRemoteIp(c)
+	// No stored name is longer; the log buffer, the limiter and the notifiers keep what follows.
+	if len(form.Username) > panel.MaxUsernameLength {
+		logger.Warningf("failed login: IP=%q, reason=%q", remoteIP, "username too long")
+		pureJsonMsg(c, http.StatusOK, false, I18nWeb(c, "pages.login.toasts.wrongUsernameOrPassword"))
+		return
+	}
 	safeUser := template.HTMLEscapeString(form.Username)
 	timeStr := time.Now().Format("2006-01-02 15:04:05")
 	if blockedUntil, ok := defaultLoginLimiter.allow(remoteIP, form.Username); !ok {

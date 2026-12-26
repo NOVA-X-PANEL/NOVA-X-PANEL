@@ -23,6 +23,7 @@ interface RowActionsMenuProps {
   hasClients: boolean;
   onClick: (key: RowAction) => void;
   isMobile?: boolean;
+  canMove?: boolean;
   canEdit?: boolean;
   canDelete?: boolean;
   canClone?: boolean;
@@ -35,6 +36,7 @@ export function buildRowActionsMenu({
   t,
   isMobile,
   hasClients,
+  canMove = false,
   canEdit = true,
   canDelete = true,
   canClone = true,
@@ -45,6 +47,7 @@ export function buildRowActionsMenu({
   t: (k: string) => string;
   isMobile?: boolean;
   hasClients?: boolean;
+  canMove?: boolean;
   canEdit?: boolean;
   canDelete?: boolean;
   canClone?: boolean;
@@ -86,6 +89,9 @@ export function buildRowActionsMenu({
   }
   if (canClone) {
     items.push({ key: 'clone', icon: <BlockOutlined />, label: t('pages.inbounds.clone') });
+  }
+  if (canMove) {
+    items.push({key: 'move', icon: <RetweetOutlined aria-hidden />, label: t('pages.inbounds.move.title')});
   }
   if (isInboundMultiUser(record) && canEdit) {
     items.push({
@@ -135,6 +141,7 @@ export function RowActionsCell({
   subEnable,
   hasClients,
   onClick,
+  canMove = false,
   canEdit = true,
   canDelete = true,
   canClone = true,
@@ -166,6 +173,7 @@ export function RowActionsCell({
             subEnable,
             t,
             hasClients,
+            canMove,
             canEdit,
             canDelete,
             canClone,

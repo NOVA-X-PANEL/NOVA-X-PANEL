@@ -200,7 +200,7 @@ function saveSidebarPinned(pinned: boolean) {
   } catch {}
 }
 
-export default function AppSidebar() {
+export default function AppSidebar({confirmLeave}:{confirmLeave?:(action:()=>Promise<void>)=>void}={}) {
   const { t, i18n } = useTranslation();
   const { status } = useStatusQuery();
   const { isDark, isUltra, toggleTheme, toggleUltra } = useTheme();
@@ -467,14 +467,14 @@ export default function AppSidebar() {
   const openLink = useCallback(
     async (key: string) => {
       if (key === LOGOUT_KEY) {
-        clearAdminCache();
+        const logout=async()=>{clearAdminCache();
         await HttpUtil.post('/logout');
-        window.location.href = window.X_UI_BASE_PATH || '/';
+        window.location.href = window.X_UI_BASE_PATH || '/';};if(confirmLeave) confirmLeave(logout); else await logout();
         return;
       }
       navigate(key);
     },
-    [navigate],
+    [navigate,confirmLeave],
   );
 
   const onMenuClick = useCallback<NonNullable<MenuProps['onClick']>>(

@@ -78,7 +78,8 @@ export default function IndexPage() {
   const [loading, setLoading] = useState(false);
   const [loadingTip, setLoadingTip] = useState(t('loading'));
 
-  const history = useOverviewHistory(status, fetched && !fetchError);
+  const [historyRange,setHistoryRange]=useState<import('./OverviewRangeSelect').OverviewRange>(2);
+  const history = useOverviewHistory(status, fetched && !fetchError,historyRange);
 
   useEffect(() => {
     HttpUtil.post<{ accessLogEnable?: boolean; devChannelEnable?: boolean }>(
@@ -201,7 +202,7 @@ export default function IndexPage() {
                     <TelegramBanner />
                     <DonateBanner />
                   </div>
-                  <OverviewActionBar
+                  <OverviewActionBar historyRange={historyRange} onHistoryRangeChange={setHistoryRange}
                     status={status}
                     isMobile={isMobile}
                     accessLogEnable={accessLogEnable}

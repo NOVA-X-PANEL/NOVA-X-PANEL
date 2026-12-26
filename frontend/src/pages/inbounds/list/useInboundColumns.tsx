@@ -1,15 +1,21 @@
-import { useMemo, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
+import { onlineStatusLabel } from './onlineStatusLabel';
+import { Pagination, Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { SizeFormatter, IntlUtil, ColorUtils } from '@/utils';
+import { keys } from '@/api/queryKeys';
+import { InboundBadgePageSchema } from '@/generated/zod';
+import { SizeFormatter, IntlUtil, ColorUtils, HttpUtil } from '@/utils';
+import { SUMMARY_REFRESH_INTERVAL_MS } from '../summaryQuery';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
+import type { InboundSortState } from './sortState';
 import {
   SPEED_COLUMN_WIDTH,
   SPEED_TAG_CLASS_NAME,
@@ -25,42 +31,173 @@ import {
   mixedNetworkLabel,
   formatHostRemarksLabel,
 } from './helpers';
-import type { ClientCountEntry, DBInboundRecord, InboundSpeedEntry, RowAction } from './types';
+import type {
+  ClientBadgeCategory,
+  ClientCountEntry,
+  DBInboundRecord,
+  InboundSpeedEntry,
+  RowAction,
+} from './types';
+
+function ClientBadgeEmails({ emails }: { emails: string[] }) {
+  return (
+    <div className="client-badge-emails">
+      {emails.map((email, index) => (
+        <div key={`${email}:${index}`}>{email}</div>
+      ))}
+    </div>
+  );
+}
+
+function ClientBadgeDetails({ id, category }: { id: number; category: ClientBadgeCategory }) {
+  const { t } = useTranslation();
+  const [{ page, revision }, setPage] = useState({ page: 1, revision: '' });
+  const details = useQuery({
+    queryKey: keys.inbounds.badge(id, category, page, revision),
+    queryFn: async ({ signal }) => {
+      const msg = await HttpUtil.get(
+        `/panel/api/inbounds/${id}/clients`,
+        { category, page, ...(revision && { revision }) },
+        { signal, silent: true },
+      );
+      if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch inbound badge');
+      return InboundBadgePageSchema.parse(msg.obj);
+    },
+    gcTime: 0,
+    refetchInterval: SUMMARY_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: false,
+  });
+  if (details.isPending) return <div role="status">{t('loading')}</div>;
+  if (details.isError) return <div role="alert">{t('somethingWentWrong')}</div>;
+  if (details.data.stale && page > 1) {
+    setPage({ page: 1, revision: '' });
+    return <div role="status">{t('loading')}</div>;
+  }
+  if (!details.data.available) return <div>{t('pages.nodes.statusValues.unknown')}</div>;
+  const currentRevision = details.data.revision;
+  return (
+    <>
+      <div className="client-badge-emails">
+        {details.data.items.map((item, index) => (
+          <div key={`${item.email}:${index}`} title={item.comment}>
+            {item.email}
+          </div>
+        ))}
+      </div>
+      {(page > 1 || details.data.hasMore) && (
+        <Pagination
+          size="small"
+          current={page}
+          total={details.data.total}
+          pageSize={details.data.pageSize}
+          showSizeChanger={false}
+          onChange={(next) => setPage({ page: next, revision: next === 1 ? '' : currentRevision })}
+        />
+      )}
+    </>
+  );
+}
+
+function ClientEmailBadge({
+  emails,
+  title,
+  color,
+  suffix,
+  count = emails.length,
+  id,
+  category,
+  paged,
+}: {
+  emails: string[];
+  title: string;
+  color?: string;
+  suffix?: string;
+  count?: number;
+  id: number;
+  category: ClientBadgeCategory;
+  paged: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    if (!next && paged) {
+      void queryClient.cancelQueries({ queryKey: keys.inbounds.badgeCategory(id, category) });
+    }
+  };
+  const badge = (
+    <Tag
+      color={color}
+      className="client-count-tag"
+      style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
+      role={paged && count ? 'button' : undefined}
+      tabIndex={paged && count ? 0 : undefined}
+      aria-expanded={paged && count ? open : undefined}
+      onKeyDown={(event) => {
+        if (!paged || !count || !['Enter', ' ', 'Escape'].includes(event.key)) return;
+        event.preventDefault();
+        changeOpen(event.key !== 'Escape' && !open);
+      }}
+    >
+      {count}
+      {suffix && ` ${suffix}`}
+    </Tag>
+  );
+  if (paged ? count === 0 : emails.length === 0) return badge;
+  return (
+    <Popover
+      title={title}
+      trigger={paged ? 'click' : 'hover'}
+      open={open}
+      onOpenChange={changeOpen}
+      fresh={paged}
+      destroyOnHidden
+      content={
+        open &&
+        (paged ? (
+          <ClientBadgeDetails key={`${id}:${category}`} id={id} category={category} />
+        ) : (
+          <ClientBadgeEmails emails={emails} />
+        ))
+      }
+    >
+      {badge}
+    </Popover>
+  );
+}
 
 interface UseInboundColumnsParams {
+  canMove?: boolean; canEdit?: boolean; canDelete?: boolean; canClone?: boolean; canResetUsage?: boolean;
   hasAnyRemark: boolean;
   hasAnySubSortIndex: boolean;
   hasActiveNode: boolean;
   nodesById: Map<number, NodeRecord>;
   hostRemarksByInboundId: Map<number, string[]>;
   clientCount: Record<number, ClientCountEntry>;
+  clientCountsPending: boolean;
   inboundSpeed: Record<number, InboundSpeedEntry>;
   subEnable: boolean;
   expireDiff: number;
   trafficDiff: number;
-  canEdit?: boolean;
-  canDelete?: boolean;
-  canClone?: boolean;
-  canResetUsage?: boolean;
+  sortState: InboundSortState | null;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
   onSwitchEnable: (dbInbound: DBInboundRecord, next: boolean) => void;
 }
 
 export function useInboundColumns({
+  canMove = false, canEdit = true, canDelete = true, canClone = true, canResetUsage = true,
   hasAnyRemark,
   hasAnySubSortIndex,
   hasActiveNode,
   nodesById,
   hostRemarksByInboundId,
   clientCount,
+  clientCountsPending,
   inboundSpeed,
   subEnable,
   expireDiff,
   trafficDiff,
-  canEdit = true,
-  canDelete = true,
-  canClone = true,
-  canResetUsage = true,
+  sortState,
   onRowAction,
   onSwitchEnable,
 }: UseInboundColumnsParams): TableColumnType<DBInboundRecord>[] {
@@ -77,7 +214,9 @@ export function useInboundColumns({
     };
 
     const clientTotal = (record: DBInboundRecord) =>
-      (clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0;
+      clientCountsPending
+        ? 0
+        : ((clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0);
 
     const speedTotal = (record: DBInboundRecord) => {
       const speed = inboundSpeed[record.id];
@@ -115,48 +254,36 @@ export function useInboundColumns({
         dataIndex: 'id',
         key: 'id',
         align: 'right',
-        width: 48,
+        width: 60,
         sorter: (a, b) => a.id - b.id,
       },
-      ...(canEdit
-        ? [
-            {
-              title: t('pages.inbounds.operate'),
-              key: 'action',
-              align: 'center' as const,
-              width: 60,
-              render: (_: unknown, record: DBInboundRecord) => (
-                <RowActionsCell
-                  record={record}
-                  subEnable={subEnable}
-                  hasClients={(clientCount[record.id]?.clients || 0) > 0}
-                  onClick={(key: RowAction) => onRowAction({ key, dbInbound: record })}
-                  canEdit={canEdit}
-                  canDelete={canDelete}
-                  canClone={canClone}
-                  canResetUsage={canResetUsage}
-                />
-              ),
-            },
-          ]
-        : []),
+      {
+        title: t('pages.inbounds.operate'),
+        key: 'action',
+        align: 'center',
+        width: 70,
+        render: (_, record) => (
+          <RowActionsCell
+            record={record}
+            subEnable={subEnable}
+            canEdit={canEdit} canDelete={canDelete} canClone={canClone} canResetUsage={canResetUsage}
+            canMove={canMove && nodesById.size > 0}
+            hasClients={(clientCount[record.id]?.clients || 0) > 0}
+            onClick={(key) => onRowAction({ key, dbInbound: record })}
+          />
+        ),
+      },
       {
         title: t('pages.inbounds.enable'),
         key: 'enable',
         align: 'center',
-        width: 75,
+        width: 80,
         render: (_, record) => (
-          <div className="inb-switch-cell">
-            <Switch
-              size="small"
-              checked={record.enable}
-              disabled={!canEdit}
-              onChange={(next) => onSwitchEnable(record, next)}
-            />
-            <span className={`inb-switch-label ${record.enable ? 'is-armed' : 'is-off'}`}>
-              {record.enable ? 'ARMED' : 'OFF'}
-            </span>
-          </div>
+          <Switch disabled={!canEdit}
+            aria-label={t('pages.inbounds.enable')}
+            checked={record.enable}
+            onChange={(next) => onSwitchEnable(record, next)}
+          />
         ),
       },
     ];
@@ -167,7 +294,7 @@ export function useInboundColumns({
         dataIndex: 'remark',
         key: 'remark',
         align: 'center',
-        width: 120,
+        width: 140,
         sorter: (a, b) => compareText(a.remark, b.remark),
         render: (_, record) => {
           const hostRemarks = hostRemarksByInboundId.get(record.id) ?? [];
@@ -228,183 +355,153 @@ export function useInboundColumns({
         dataIndex: 'port',
         key: 'port',
         align: 'center',
-        width: 70,
+        width: 80,
         sorter: (a, b) => a.port - b.port,
-        render: (port: number) => <span className="inb-port-cyber">:{port}</span>,
       },
       {
         title: t('pages.inbounds.protocol'),
         key: 'protocol',
         align: 'left',
-        width: 145,
+        width: 190,
         sorter: (a, b) => compareText(a.protocol, b.protocol),
         render: (_, record) => {
           const tags: ReactElement[] = [
-            <span key="p" className="inb-proto-cyber inb-proto-main">
-              {record.protocol.toUpperCase()}
-            </span>,
+            <Tag key="p" color="purple">
+              {record.protocol}
+            </Tag>,
           ];
           if (record.isWireguard || record.isAmneziawg || record.isHysteria || record.isTuic) {
             tags.push(
-              <span key="n" className="inb-proto-cyber inb-proto-transport">
+              <Tag key="n" color="green">
                 UDP
-              </span>,
+              </Tag>,
             );
           } else if (record.isSS) {
             const stream = readStreamHints(record.streamSettings);
             tags.push(
-              <span key="n" className="inb-proto-cyber inb-proto-transport">
+              <Tag key="n" color="green">
                 {shadowsocksNetworkLabel(record.settings)}
-              </span>,
+              </Tag>,
             );
             if (stream.isTls)
               tags.push(
-                <span key="tls" className="inb-proto-cyber inb-proto-sec">
+                <Tag key="tls" color="blue">
                   TLS
-                </span>,
+                </Tag>,
               );
           } else if (record.isTunnel) {
             tags.push(
-              <span key="n" className="inb-proto-cyber inb-proto-transport">
+              <Tag key="n" color="green">
                 {tunnelNetworkLabel(record.settings)}
-              </span>,
+              </Tag>,
             );
           } else if (record.isMixed) {
             tags.push(
-              <span key="n" className="inb-proto-cyber inb-proto-transport">
+              <Tag key="n" color="green">
                 {mixedNetworkLabel(record.settings)}
-              </span>,
+              </Tag>,
             );
           } else if (record.isVMess || record.isVLess || record.isTrojan) {
             const stream = readStreamHints(record.streamSettings);
             tags.push(
-              <span key="n" className="inb-proto-cyber inb-proto-transport">
-                {networkLabel(stream.network).toUpperCase()}
-              </span>,
+              <Tag key="n" color="green">
+                {networkLabel(stream.network)}
+              </Tag>,
             );
             const l4 = networkL4(stream.network);
             if (l4)
               tags.push(
-                <span key="l4" className="inb-proto-cyber inb-proto-transport">
-                  {l4.toUpperCase()}
-                </span>,
+                <Tag key="l4" color="green">
+                  {l4}
+                </Tag>,
               );
             if (stream.isTls)
               tags.push(
-                <span key="tls" className="inb-proto-cyber inb-proto-sec">
+                <Tag key="tls" color="blue">
                   TLS
-                </span>,
+                </Tag>,
               );
             if (stream.isReality)
               tags.push(
-                <span key="reality" className="inb-proto-cyber inb-proto-sec">
-                  REALITY
-                </span>,
+                <Tag key="reality" color="blue">
+                  Reality
+                </Tag>,
               );
           }
-          return <div className="inb-protocol-group">{tags}</div>;
+          return <div className="protocol-tags">{tags}</div>;
         },
       },
       {
         title: t('clients'),
         key: 'clients',
-        align: 'center',
-        width: 140,
+        align: 'left',
+        width: 200,
         sorter: (a, b) => clientTotal(a) - clientTotal(b),
         render: (_, record) => {
+          if (clientCountsPending) return t('loading');
           const cc = clientCount[record.id] || fallbackClientCount(record);
           if (!cc) return null;
-
-          const hasActive = cc.active.length > 0;
-          const hasOnline = cc.online.length > 0;
-          const hasDeactive = cc.deactive.length > 0;
-          const hasDepleted = cc.depleted.length > 0;
-          const hasAnySub = hasActive || hasOnline || hasDeactive || hasDepleted;
-
+          const onlineScope =
+            cc.onlineAttribution === 'node' ? `(${t('pages.inbounds.node')})` : undefined;
+          const disabled = cc.summary?.disabled ?? cc.deactive.length;
+          const depleted = cc.summary?.depleted ?? cc.depleted.length;
+          const online = (cc.summary ? cc.onlineTotal : cc.online.length) ?? 0;
           return (
-            <div className="inb-clients-cell">
-              <div className="inb-clients-total-row">
-                <Tag className="client-count-tag is-total">
-                  <TeamOutlined /> <span>{cc.clients}</span>
+            <>
+              <Tag
+                className="client-count-tag"
+                style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
+              >
+                <TeamOutlined aria-hidden /> {cc.clients}
+              </Tag>
+              <ClientEmailBadge
+                id={record.id}
+                category="active"
+                paged={!!cc.summary}
+                count={cc.summary?.active}
+                emails={cc.active}
+                color="green"
+                title={t('subscription.active')}
+              />
+              {disabled > 0 && (
+                <ClientEmailBadge
+                  id={record.id}
+                  category="disabled"
+                  paged={!!cc.summary}
+                  count={disabled}
+                  emails={cc.deactive}
+                  title={t('disabled')}
+                />
+              )}
+              {depleted > 0 && (
+                <ClientEmailBadge
+                  id={record.id}
+                  category="depleted"
+                  paged={!!cc.summary}
+                  count={depleted}
+                  emails={cc.depleted}
+                  color="red"
+                  title={t('depleted')}
+                />
+              )}
+              {cc.onlineAttribution && online === 0 && (
+                <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
+                  {t('online')}: {onlineStatusLabel(cc, t)}
                 </Tag>
-              </div>
-              <div className="inb-clients-sub-row">
-                {hasAnySub ? (
-                  <>
-                    {hasActive && (
-                      <Popover
-                        title={t('subscription.active')}
-                        content={
-                          <div className="client-email-list">
-                            {cc.active.map((e) => (
-                              <div key={e}>{e}</div>
-                            ))}
-                          </div>
-                        }
-                      >
-                        <Tag className="client-count-tag is-sub is-active">
-                          <span className="inb-status-dot is-active" />
-                          <span>{cc.active.length}</span>
-                        </Tag>
-                      </Popover>
-                    )}
-                    {hasOnline && (
-                      <Popover
-                        title={t('online')}
-                        content={
-                          <div className="client-email-list">
-                            {cc.online.map((e) => (
-                              <div key={e}>{e}</div>
-                            ))}
-                          </div>
-                        }
-                      >
-                        <Tag className="client-count-tag is-sub is-online">
-                          <span className="inb-status-dot is-online" />
-                          <span>{cc.online.length}</span>
-                        </Tag>
-                      </Popover>
-                    )}
-                    {hasDeactive && (
-                      <Popover
-                        title={t('disabled')}
-                        content={
-                          <div className="client-email-list">
-                            {cc.deactive.map((e) => (
-                              <div key={e}>{e}</div>
-                            ))}
-                          </div>
-                        }
-                      >
-                        <Tag className="client-count-tag is-sub is-deactive">
-                          <span className="inb-status-dot is-deactive" />
-                          <span>{cc.deactive.length}</span>
-                        </Tag>
-                      </Popover>
-                    )}
-                    {hasDepleted && (
-                      <Popover
-                        title={t('depleted')}
-                        content={
-                          <div className="client-email-list">
-                            {cc.depleted.map((e) => (
-                              <div key={e}>{e}</div>
-                            ))}
-                          </div>
-                        }
-                      >
-                        <Tag className="client-count-tag is-sub is-depleted">
-                          <span className="inb-status-dot is-depleted" />
-                          <span>{cc.depleted.length}</span>
-                        </Tag>
-                      </Popover>
-                    )}
-                  </>
-                ) : (
-                  <span className="inb-clients-placeholder">—</span>
-                )}
-              </div>
-            </div>
+              )}
+              {online > 0 && (
+                <ClientEmailBadge
+                  id={record.id}
+                  category="online"
+                  paged={!!cc.summary}
+                  count={online}
+                  emails={cc.online}
+                  color="blue"
+                  title={`${t('online')}${onlineScope ? ` ${onlineScope}` : ''}`}
+                  suffix={onlineScope}
+                />
+              )}
+            </>
           );
         },
       },
@@ -412,7 +509,7 @@ export function useInboundColumns({
         title: t('pages.inbounds.traffic'),
         key: 'traffic',
         align: 'center',
-        width: 120,
+        width: 140,
         sorter: (a, b) => a.up + a.down - (b.up + b.down),
         render: (_, record) => (
           <Popover
@@ -462,7 +559,7 @@ export function useInboundColumns({
         title: t('pages.inbounds.expireDate'),
         key: 'expiryTime',
         align: 'center',
-        width: 85,
+        width: 100,
         sorter: (a, b) => expirySortValue(a) - expirySortValue(b),
         render: (_, record) => {
           if (record.expiryTime > 0) {
@@ -486,25 +583,33 @@ export function useInboundColumns({
       },
     );
 
-    return cols;
+    // Controlled sortOrder lets the page restore a saved sort. A saved key whose
+    // column is not shown (e.g. node with no nodes) simply matches nothing.
+    return cols.map((col) =>
+      col.sorter
+        ? {
+            ...col,
+            sortOrder: sortState && sortState.columnKey === col.key ? sortState.order : null,
+          }
+        : col,
+    );
   }, [
     t,
     hasAnyRemark,
     hasAnySubSortIndex,
     hasActiveNode,
+    canMove, canEdit, canDelete, canClone, canResetUsage,
     nodesById,
     hostRemarksByInboundId,
     clientCount,
+    clientCountsPending,
     inboundSpeed,
     subEnable,
     expireDiff,
     trafficDiff,
     datepicker,
+    sortState,
     onRowAction,
     onSwitchEnable,
-    canEdit,
-    canDelete,
-    canClone,
-    canResetUsage,
   ]);
 }

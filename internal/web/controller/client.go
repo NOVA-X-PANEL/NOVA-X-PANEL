@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func notifyClientsChanged() {
@@ -79,6 +81,25 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.GET("/get/:email", clientsRead, a.get)
 	g.GET("/get/tgId/:tgId", clientsRead, a.getByTgId)
 	g.GET("/traffic/:email", clientsRead, a.getTrafficByEmail)
+	g.GET("/userSuggestions", clientsRead, a.userSuggestions)
+	g.GET("/attachCandidates", requireOwnerRole(), a.attachCandidates)
+	g.GET("/detachCandidates", requireOwnerRole(), a.detachCandidates)
+	g.POST("/detachCandidates/freeze", requireOwnerRole(), a.freezeDetachCandidates)
+	g.GET("/get", clientsRead, a.get)
+	g.GET("/get/subId/:subId", requireOwnerRole(), a.getBySubId)
+	g.GET("/usageHistory/:email", clientsRead, a.getUsageHistory)
+	g.POST("/update", clientsUpdate, a.update)
+	g.POST("/del", clientsDelete, a.delete)
+	g.DELETE("/del", clientsDelete, a.delete)
+	g.GET("/wireguardDevices", clientsRead, a.wireguardDevices)
+	g.POST("/wireguardDevices", clientsUpdate, a.addWireguardDevice)
+	g.PUT("/wireguardDevices/limit", clientsUpdate, a.setWireguardDeviceLimit)
+	g.PATCH("/wireguardDevices/:deviceId", clientsUpdate, a.updateWireguardDevice)
+	g.DELETE("/wireguardDevices/:deviceId", clientsUpdate, a.deleteWireguardDevice)
+	g.GET("/bulkAttach/:id", requireOwnerRole(), a.attachStatus)
+	g.GET("/bulkDetach/:id", requireOwnerRole(), a.detachStatus)
+	g.POST("/hwids/:email/:id/block", clientsUpdate, a.setHwidBlocked)
+	g.POST("/subLinks/lookup", clientsRead, a.lookupSubLinkIdentities)
 	g.GET("/subLinks/:subId", clientsRead, a.getSubLinks)
 	g.GET("/subUrl/:subId", clientsRead, a.getSubUrl)
 	g.GET("/links/:email", clientsRead, a.getClientLinks)
@@ -326,7 +347,10 @@ func (a *ClientController) buildClientPayload(host string, rec *model.ClientReco
 }
 
 func (a *ClientController) get(c *gin.Context) {
-	email := c.Param("email")
+	email, foundEmail := clientEmailParam(c)
+	if !foundEmail {
+		return
+	}
 	if _, ok := a.requireClientInScope(c, email, "view"); !ok {
 		return
 	}
@@ -510,7 +534,10 @@ func (a *ClientController) create(c *gin.Context) {
 }
 
 func (a *ClientController) update(c *gin.Context) {
-	email := c.Param("email")
+	email, foundEmail := clientEmailParam(c)
+	if !foundEmail {
+		return
+	}
 	existing, ok := a.requireClientInScope(c, email, "update")
 	if !ok {
 		return
@@ -655,7 +682,10 @@ func (a *ClientController) transferToAdmin(c *gin.Context) {
 }
 
 func (a *ClientController) delete(c *gin.Context) {
-	email := c.Param("email")
+	email, foundEmail := clientEmailParam(c)
+	if !foundEmail {
+		return
+	}
 	if _, ok := a.requireClientInScope(c, email, "delete"); !ok {
 		return
 	}
@@ -809,14 +839,26 @@ type bulkDeleteRequest struct {
 }
 
 type bulkAttachRequest struct {
-	Emails     []string `json:"emails"`
-	InboundIds []int    `json:"inboundIds"`
+	Emails     []string                 `json:"emails"`
+	InboundIds []int                    `json:"inboundIds"`
+	Selection  *service.AttachSelection `json:"selection,omitempty"`
 }
 
 func (a *ClientController) bulkAttach(c *gin.Context) {
 	var req bulkAttachRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if req.Selection != nil {
+		if !a.requireGlobalClientScope(c, "update") || !a.requireInboundsInScope(c, "update", req.InboundIds) {
+			return
+		}
+		if len(req.Emails) > 0 {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("use either emails or an attachment selection"))
+			return
+		}
+		a.beginBulkAttach(c, req.InboundIds, *req.Selection)
 		return
 	}
 	req.Emails = a.scopeEmails(c, req.Emails, "update")
@@ -836,14 +878,23 @@ func (a *ClientController) bulkAttach(c *gin.Context) {
 }
 
 type bulkDetachRequest struct {
-	Emails     []string `json:"emails"`
-	InboundIds []int    `json:"inboundIds"`
+	Emails     []string                 `json:"emails"`
+	InboundIds []int                    `json:"inboundIds"`
+	Selection  *service.DetachSelection `json:"selection,omitempty"`
+	RequestID  string                   `json:"requestId,omitempty"`
 }
 
 func (a *ClientController) bulkDetach(c *gin.Context) {
 	var req bulkDetachRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if req.Selection != nil {
+		if !a.requireGlobalClientScope(c, "update") || !a.requireInboundsInScope(c, "update", req.InboundIds) {
+			return
+		}
+		a.beginBulkDetach(c, req)
 		return
 	}
 	req.Emails = a.scopeEmails(c, req.Emails, "update")
@@ -1508,4 +1559,116 @@ func (a *ClientController) bulkResetTraffic(c *gin.Context) {
 	jsonObj(c, gin.H{"affected": affected}, nil)
 	a.xrayService.SetToNeedRestart()
 	notifyClientsChanged()
+}
+
+const maxSubLinkLookupEmails = 1000
+
+func (a *ClientController) lookupSubLinkIdentities(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	var req struct {
+		Emails []string `json:"emails"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if len(req.Emails) == 0 || len(req.Emails) > maxSubLinkLookupEmails {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("provide between 1 and %d client emails", maxSubLinkLookupEmails))
+		return
+	}
+	req.Emails = a.scopeEmails(c, req.Emails, "view")
+	rows, err := a.clientService.LookupSubLinkIdentities(c.Request.Context(), req.Emails)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	jsonObj(c, rows, nil)
+}
+
+func (a *ClientController) attachCandidates(c *gin.Context) {
+
+	var params service.AttachCandidateParams
+	if err := c.ShouldBindQuery(&params); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	result, err := a.clientService.ListAttachCandidates(c.Request.Context(), params)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, result, nil)
+}
+
+func (a *ClientController) userSuggestions(c *gin.Context) {
+	if !a.requireGlobalClientScope(c, "view") {
+		return
+	}
+	result, err := a.clientService.ListUserSuggestions(c.Request.Context(), c.Query("search"))
+	jsonObj(c, result, err)
+}
+
+func (a *ClientController) getBySubId(c *gin.Context) {
+
+	records, err := a.clientService.GetRecordsBySubID(c.Param("subId"))
+	if err == nil && len(records) == 0 {
+		err = gorm.ErrRecordNotFound
+	}
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	results, err := a.clientService.BuildClientPayloads(&a.inboundService, records)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, results, nil)
+}
+
+func (a *ClientController) getUsageHistory(c *gin.Context) {
+	if _, ok := a.requireClientInScope(c, c.Param("email"), "view"); !ok {
+		return
+	}
+	email := c.Param("email")
+	history, err := a.clientService.GetUsageHistory(email)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
+		return
+	}
+	jsonObj(c, history, nil)
+}
+
+func (a *ClientController) setHwidBlocked(c *gin.Context) {
+	if _, ok := a.requireClientInScope(c, c.Param("email"), "update"); !ok {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("invalid device id"))
+		return
+	}
+	var body struct {
+		Blocked *bool `json:"blocked" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	err = a.clientService.SetClientHwidBlocked(c.Param("email"), id, *body.Blocked)
+	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.updateSuccess"), err)
+}
+
+// Query aliases keep legacy dot-segment names addressable without changing path clients.
+func clientEmailParam(c *gin.Context) (string, bool) {
+	email := c.Param("email")
+	if email == "" {
+		email = c.Query("email")
+	}
+	if email == "" {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("client email is required"))
+		return "", false
+	}
+	return email, true
 }

@@ -24,6 +24,7 @@
     "build-storybook": "storybook build",
     "gen": "npm run gen:zod && npm run gen:api",
     "gen:api": "node scripts/build-openapi.mjs",
+    "audit": "npm audit --omit=dev --audit-level=high",
     "gen:zod": "cd .. && go run ./tools/openapigen",
     "prepare": "cd .. && husky frontend/.husky || true"
   },
@@ -40,9 +41,9 @@
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
-    "@hookform/resolvers": "^5.9.1",
+    "@hookform/resolvers": "^7.0.21",
     "@monaco-editor/react": "^4.7.0",
-    "@noble/hashes": "^2.4.0",
+    "@noble/hashes": "^2.5.0",
     "@radix-ui/react-accordion": "^1.2.14",
     "@radix-ui/react-alert-dialog": "^1.1.17",
     "@radix-ui/react-avatar": "^1.2.0",
@@ -66,11 +67,12 @@
     "@radix-ui/react-toggle-group": "^1.1.13",
     "@radix-ui/react-tooltip": "^1.2.10",
     "@tailwindcss/vite": "^4.3.1",
-    "@tanstack/react-query": "^5.104.2",
-    "@tanstack/react-query-devtools": "^5.104.2",
+    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-query-devtools": "^5.108.7",
     "@tanstack/react-table": "^8.21.3",
+    "@zip.js/zip.js": "2.27.0",
     "ace-builds": "^1.44.0",
-    "antd": "^6.6.5",
+    "antd": "^6.7.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -79,76 +81,83 @@
     "dayjs": "^1.11.23",
     "embla-carousel-react": "^8.6.0",
     "es-toolkit": "^1.49.0",
-    "i18next": "^26.4.3",
+    "i18next": "^27.2.13",
     "lucide-react": "^0.577.0",
-    "otpauth": "^9.5.2",
+    "otpauth": "^9.6.0",
     "persian-calendar-suite": "^1.5.6",
     "qs": "^6.15.3",
-    "react": "^19.3.0",
+    "react": "^19.3.1",
     "react-ace": "^14.0.1",
     "react-day-picker": "^9.7.0",
-    "react-dom": "^19.3.0",
+    "react-dom": "^19.3.1",
     "react-github-btn": "^1.4.0",
-    "react-hook-form": "^7.90.0",
-    "react-i18next": "^17.0.16",
-    "react-router": "^8.4.0",
+    "react-hook-form": "^7.93.0",
+    "react-i18next": "^18.0.3",
+    "react-router": "^8.5.5",
     "react-top-loading-bar": "^3.0.2",
     "recharts": "^3.9.0",
     "sonner": "^2.0.7",
-    "swagger-ui-react": "^5.33.1",
+    "swagger-ui-react": "^5.36.0",
     "tailwind-merge": "^3.6.0",
     "tailwindcss": "^4.3.1",
     "tailwindcss-animate": "^1.0.7",
     "uplot": "^1.6.32",
     "vaul": "^1.1.2",
-    "zod": "^4.6.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@storybook/addon-a11y": "^10.6.0",
-    "@storybook/addon-docs": "^10.6.0",
-    "@storybook/addon-vitest": "^10.6.0",
-    "@storybook/react-vite": "^10.6.0",
+    "@storybook/addon-a11y": "^11.0.7",
+    "@storybook/addon-docs": "^11.0.7",
+    "@storybook/addon-vitest": "^11.0.7",
+    "@storybook/react-vite": "^11.0.7",
     "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
-    "@types/react": "^19.3.0",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/swagger-ui-react": "^5.18.0",
-    "@vitejs/plugin-react": "^6.1.2",
-    "@vitest/browser-playwright": "5.0.3",
-    "@vitest/coverage-v8": "^5.0.3",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@vitest/browser-playwright": "5.1.2",
+    "@vitest/coverage-v8": "^5.1.2",
     "husky": "^9.1.7",
-    "jsdom": "^30.1.2",
-    "lint-staged": "^17.6.0",
-    "msw": "^3.0.3",
-    "oxfmt": "0.72.0",
-    "oxlint": "1.87.0",
-    "oxlint-tsgolint": "^7.0.2004",
-    "playwright": "^1.64.0",
-    "storybook": "^10.6.1",
+    "jsdom": "^31.3.0",
+    "lint-staged": "^17.7.0",
+    "msw": "^3.0.11",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "playwright": "^1.66.0",
+    "react-docgen": "^8.0.5",
+    "storybook": "^11.0.7",
     "typescript": "7.0.2",
-    "vite": "8.3.4",
-    "vitest": "^5.0.3"
+    "vite": "8.4.4",
+    "vitest": "^5.1.2"
   },
   "overrides": {
-    "dompurify": "^3.4.11",
+    "dompurify": "^3.5.1",
     "react-copy-to-clipboard": "^5.1.1",
     "react-inspector": "^9.0.0",
-    "seroval": "^1.6.8",
-    "seroval-plugins": "^1.6.8",
+    "seroval": "^1.9.1",
+    "seroval-plugins": "^1.9.0",
     "react-debounce-input": {
       "react": "^19.0.0"
     },
     "swagger-ui-react": {
-      "js-yaml": "^4.3.2",
-      "brace-expansion": "^5.0.9"
+      "js-yaml": "^4.3.3",
+      "brace-expansion": "^5.1.4",
+      "minimatch": "^11.0.12"
+    },
+    "@joshwooding/vite-plugin-react-docgen-typescript": {
+      "glob": "^14.0.3"
     },
     "@typeschema/valibot": {
       "valibot": "^1.1.0"
     },
     "@storybook/addon-vitest": {
-      "vitest": "^5.0.0",
-      "@vitest/browser-playwright": "^5.0.0",
-      "@vitest/browser": "^5.0.0"
+      "vitest": "5.1.2",
+      "@vitest/browser-playwright": "5.1.2",
+      "@vitest/browser": "5.1.2"
     },
     "remarkable": {
       "argparse": "^2.0.1"
@@ -161,11 +170,7 @@
     "core-js-pure": false,
     "tree-sitter-json": false,
     "msw": false,
-    "esbuild": false
-  },
-  "msw": {
-    "workerDirectory": [
-      "public"
-    ]
+    "esbuild": false,
+    "fsevents": false
   }
 }

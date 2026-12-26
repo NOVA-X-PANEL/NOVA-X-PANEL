@@ -29,13 +29,14 @@ export default function SelectAllClearButtons<T extends string | number = number
     <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
       <Button
         size="small"
+        aria-label={selectAllLabel ?? t('pages.clients.selectAllInbounds')}
         disabled={allSelected}
         // Union with the current value so selections outside `options` are kept.
         onClick={() => onChange(Array.from(new Set([...value, ...optionValues])))}
       >
         {selectAllLabel ?? t('pages.clients.selectAllInbounds')}
       </Button>
-      <Button size="small" disabled={value.length === 0} onClick={() => onChange([])}>
+      <Button aria-label={clearLabel ?? t('pages.clients.clearAllInbounds')} size="small" disabled={value.length === 0} onClick={() => onChange([])}>
         {clearLabel ?? t('pages.clients.clearAllInbounds')}
       </Button>
     </div>

@@ -3,24 +3,34 @@
 }
 
 .client-actions-cell-inner {
-  display: inline-flex;
+  display: flex;
+  justify-content: center;
   align-items: center;
   gap: 8px;
 }
 
 .client-actions-grid {
   display: grid;
-  grid-template-columns: repeat(3, 22px);
-  gap: 1px 2px;
+  flex: 1 1 auto;
+  max-width: 70px;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, 22px);
+  justify-content: center;
+  gap: 2px;
   align-items: center;
   justify-items: center;
 }
 
-.client-actions-grid .ant-btn.ant-btn-sm {
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  min-width: 22px;
+.client-actions-grid.has-transfer {
+  max-width: 94px;
+}
+
+/* The global glass theme forces 32px icons, wider than these grid tracks. */
+.clients-page .ant-table-tbody .client-actions-grid .ant-btn.ant-btn-sm {
+  width: 22px !important;
+  height: 22px !important;
+  padding: 0 !important;
+  min-width: 22px !important;
 }
 
 .clients-page .ant-pagination-options-size-changer,
@@ -90,52 +100,6 @@
 
 .filter-chips .ant-tag {
   margin: 0;
-}
-
-.summary-stat {
-  margin: -4px -8px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background-color 120ms ease;
-}
-
-.clients-page .summary-card .ant-statistic-title {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ant-color-text-secondary);
-  margin-bottom: 6px;
-}
-
-.clients-page .summary-card .ant-statistic-content {
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.2;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.clients-page .summary-card .ant-statistic-content-prefix {
-  margin-inline-end: 0;
-  display: inline-flex;
-  align-items: center;
-  font-size: 18px;
-}
-
-.clients-page .summary-card .dot {
-  width: 10px;
-  height: 10px;
-  margin-right: 0;
-}
-
-.summary-stat:hover,
-.summary-stat:focus-visible {
-  background: var(--ant-color-fill-tertiary);
-}
-
-.summary-stat.selected {
-  background: var(--ant-color-primary-bg);
 }
 
 .dot {
@@ -252,27 +216,11 @@
 
 /* The Client column takes the width the other columns leave: its lines claim none
    of their own (width 0, min-width 100%) and truncate at whatever the cell gets. */
-.email-cell {
-  display: flex;
-  flex-direction: column;
-  min-width: 140px;
-}
-
-.email-cell .email {
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  width: 0;
-  min-width: 100%;
-}
-
 .email-cell .email-line {
   display: flex;
   align-items: center;
   gap: 2px;
-  width: 0;
-  min-width: 100%;
+  min-width: 0;
 }
 
 /* Inside the line the email shrinks beside the info button instead of claiming the cell. */
@@ -295,8 +243,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  width: 0;
-  min-width: 100%;
+  max-width: 220px;
 }
 
 /* Keep status and relative-expiry badges on one line without bleeding across cells. */
@@ -398,7 +345,7 @@
 
 /* Resizable table column headers. */
 .clients-page .ant-table-thead > tr > th.resizable-th {
-  position: relative;
+  position: sticky;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -501,17 +448,25 @@ body.is-col-resizing * {
   color: var(--ant-color-text-secondary);
 }
 
-.client-card .card-head {
+.clients-page .client-card .card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   user-select: none;
 }
 
-.client-card .tag-name {
+.clients-page .client-card .tag-name {
   font-weight: 600;
-  flex: 1;
+  flex: 1 1 100px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.client-card .card-actions {
+.clients-page .client-card .card-actions {
+  display: flex;
+  align-items: center;
+  margin-inline-start: auto;
   gap: 10px;
 }
 
@@ -580,4 +535,209 @@ body.is-col-resizing * {
 /* The menu item owns the click, so the box only shows the state. */
 .column-picker-check {
   pointer-events: none;
+}
+
+/* ---- 1. Chrome: hero, stat strip and action bar ------------------------- */
+
+.clients-page .nc-hero {
+  padding: 9px 14px;
+  gap: 10px;
+}
+
+.clients-page .nc-hero-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  font-size: 15px;
+}
+
+.clients-page .nc-hero-title {
+  font-size: 17px;
+  line-height: 1.25;
+}
+
+/* Guard, not a fix: the banner's subtitle used to render `menu.clients` — the
+   same string as its title — so it printed "Clients" twice. The element is gone
+   (ClientsChrome.tsx), and this keeps a future re-introduction from costing a
+   line of height until it carries real text. */
+.clients-page .nc-hero-sub {
+  display: none;
+}
+
+.clients-page .nc-hero-metric-label {
+  font-size: 10px;
+}
+
+.clients-page .nc-hero-metric-value {
+  font-size: 17px;
+  line-height: 1.2;
+}
+
+.clients-page .nc-stats {
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.clients-page .nc-stat {
+  padding: 6px 9px;
+  gap: 1px;
+  flex: 1;
+}
+
+.clients-page .nc-stat-icon {
+  width: 20px;
+  height: 20px;
+  font-size: 12px;
+}
+
+.clients-page .nc-stat-label {
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+.clients-page .nc-stat-value {
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.clients-page .nc-actionbar {
+  margin-bottom: 10px;
+}
+
+.clients-page .nc-actionbar-card {
+  padding: 7px 9px;
+}
+
+.clients-page .nc-action-flat {
+  padding: 6px 12px;
+}
+
+/* ---- 2. The table: bound the height, keep the header in view ------------ */
+
+.clients-page .ant-table-content,
+.clients-page .ant-table-body {
+  max-height: clamp(220px, calc(100vh - 32rem), 78vh);
+  overflow: auto !important;
+  overscroll-behavior: contain;
+}
+
+.clients-page .ant-table-thead > tr > th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  /* Opaque, or the rows show through the pinned header as they scroll under it. */
+  background: var(--nc-card-2, var(--nc-card, #14141f)) !important;
+  background-clip: padding-box;
+}
+
+.clients-page .ant-table-thead > tr > th::before {
+  display: none !important;
+}
+
+/* ---- 3. Tighter cells, so more of the ten columns fit ------------------- */
+
+/* antd's small table pads cells 8px inline; at 8px x 10 columns the padding alone
+   is 160px of the width budget. 6px returns 40px without crowding the text. */
+.clients-page .ant-table-tbody > tr > td,
+.clients-page .ant-table-thead > tr > th {
+  padding-inline: 6px;
+}
+
+@media (max-width: 900px) {
+  .clients-page .ant-table-content,
+  .clients-page .ant-table-body {
+    max-height: none;
+  }
+}
+.clients-page .email-cell {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.clients-page .email-cell .email-lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+  flex: 1;
+}
+
+.clients-page .email-cell .email {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clients-page .email-cell .email-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.clients-page .email-cell .sub {
+  margin: 0;
+  max-width: none;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clients-page .nc-full .ant-table-tbody > tr > td.ant-table-cell {
+  padding-top: 5px !important;
+  padding-bottom: 5px !important;
+}
+
+/* Keep the row's own controls on one line so they do not set the row height. */
+.clients-page .ant-table-tbody .ant-space {
+  flex-wrap: nowrap;
+}
+
+/* Ensure completely uniform row background on hover without cell gradient banding */
+.clients-page .ant-table-tbody > tr:hover > td,
+.clients-page .ant-table-tbody > tr.ant-table-row:hover > td,
+.clients-page .ant-table-tbody > tr.ant-table-row-hover > td,
+:is(.clients-page, .nc-page) .ant-table-tbody tr.nc-row-accent:hover > td {
+  background-image: none !important;
+  background-color: rgba(37, 99, 255, 0.09) !important;
+}
+
+body:not(.dark) .clients-page .ant-table-thead > tr > th {
+  background: #f1f5f9 !important;
+  color: #334155 !important;
+  border-bottom: 1px solid #cbd5e1 !important;
+}
+
+body:not(.dark) .clients-page .email-cell .email {
+  color: #0f172a !important;
+  font-weight: 600 !important;
+}
+
+body:not(.dark) .clients-page .email-cell .sub {
+  color: #475569 !important;
+  opacity: 0.9 !important;
+}
+
+@media (max-width: 768px) {
+  .clients-page .nc-page .nc-stat {
+    min-height: 0 !important;
+    padding: 8px 10px !important;
+    display: grid !important;
+    grid-template-columns: 22px minmax(0, 1fr);
+    gap: 2px 6px;
+    align-items: center;
+  }
+
+  .clients-page .nc-stat .nc-stat-icon {
+    grid-row: span 2;
+  }
+  .clients-page .nc-page .nc-stat .nc-stat-value {
+    font-size: 16px !important;
+  }
+  .clients-page .nc-page .nc-stats {
+    margin: 0 !important;
+  }
 }

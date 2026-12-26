@@ -4,30 +4,30 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
-
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 func TestBulkAdjustAppendsExternalLinksHTTP(t *testing.T) {
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	owner, _, _ := ownerGuidRegressionDB(t)
 	clients := []model.ClientRecord{{Email: "alice"}, {Email: "bob"}, {Email: "unselected"}}
 	if err := database.GetDB().Create(&clients).Error; err != nil {
 		t.Fatal(err)
 	}
-	router := gin.New()
-	NewClientController(router.Group("/panel/api/clients"))
+	router, cookies := ownerGuidRegressionLogin(t, owner)
 	body := `{"emails":["alice","bob"],"externalLinks":[{"kind":"link","value":"vless://uuid@example.com:443"},{"kind":"subscription","value":"https://provider.example/sub"}]}`
 	for attempt := range 2 {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/panel/api/clients/bulkAdjust", strings.NewReader(body))
+		r := httptest.NewRequest(http.MethodPost, "/clients/bulkAdjust", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
+		for _, cookie := range cookies {
+			r.AddCookie(cookie)
+		}
 		router.ServeHTTP(w, r)
 		var response struct {
 			Success bool `json:"success"`
@@ -61,16 +61,18 @@ func TestBulkAdjustAppendsExternalLinksHTTP(t *testing.T) {
 }
 
 func TestBulkAdjustRejectsMixedAppendBeforeAnyChanges(t *testing.T) {
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	owner, _, _ := ownerGuidRegressionDB(t)
 	client := model.ClientRecord{Email: "alice", LimitHwid: 2}
 	if err := database.GetDB().Create(&client).Error; err != nil {
 		t.Fatal(err)
 	}
-	router := gin.New()
-	NewClientController(router.Group("/panel/api/clients"))
+	router, cookies := ownerGuidRegressionLogin(t, owner)
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/panel/api/clients/bulkAdjust", strings.NewReader(`{"emails":["alice"],"limitHwid":9,"externalLinks":[{"kind":"link","value":"trojan://pw@example.com:443"}]}`))
+	r := httptest.NewRequest(http.MethodPost, "/clients/bulkAdjust", strings.NewReader(`{"emails":["alice"],"limitHwid":9,"externalLinks":[{"kind":"link","value":"trojan://pw@example.com:443"}]}`))
 	r.Header.Set("Content-Type", "application/json")
+	for _, cookie := range cookies {
+		r.AddCookie(cookie)
+	}
 	router.ServeHTTP(w, r)
 	var response struct {
 		Success bool   `json:"success"`

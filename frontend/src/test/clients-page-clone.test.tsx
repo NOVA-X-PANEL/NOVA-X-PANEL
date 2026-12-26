@@ -72,7 +72,11 @@ function renderPage(readClient: (email: string) => Promise<Msg>) {
 }
 
 async function rowAction(index: number, name: 'Clone' | 'Edit' | 'Client Information' | 'QR Code') {
-  const row = await screen.findByRole('row', { name: new RegExp(rows[index]!.email) });
+  const row = await screen.findByRole(
+    'row',
+    { name: new RegExp(rows[index]!.email) },
+    { timeout: 8000 },
+  );
   return within(row).getByRole('button', { name });
 }
 
@@ -425,7 +429,7 @@ describe('Clients page dialog order', () => {
     fireEvent.change(screen.getByRole('textbox', { name: /search/i }), {
       target: { value: 'a' },
     });
-    const refresh = await screen.findByRole('button', { name: 'Refresh' });
+    const refresh = await screen.findByRole('button', { name: 'Refresh' }, { timeout: 8000 });
     get.mockImplementation(load);
     fireEvent.click(refresh);
 

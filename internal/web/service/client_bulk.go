@@ -908,11 +908,13 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		mappings = append(mappings, rows...)
 	}
 	emailsByInbound := map[int][]string{}
+	attached := make(map[int]bool, len(mappings))
 	for _, m := range mappings {
 		email, ok := recordIdToEmail[m.ClientId]
 		if !ok {
 			continue
 		}
+		attached[m.ClientId] = true
 		emailsByInbound[m.InboundId] = append(emailsByInbound[m.InboundId], email)
 	}
 
@@ -1000,7 +1002,40 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 			updates["total"] = entry.newTotal
 		}
 		if len(updates) > 0 && (scope == nil || !scope.committedAdjustments[email]) {
-			if err := tx.Model(xray.ClientTraffic{}).Where("email = ?", email).Updates(updates).Error; err != nil {
+			// Attached clients have their records updated by ApplyInboundClientDelta.
+			// Without a mapping there may be no traffic row at all. Persist both
+			// limits atomically and reject a stale selection instead of reporting
+			// success for an update that only touched the traffic cache.
+			writeTraffic := func(db *gorm.DB) error {
+				return db.Model(xray.ClientTraffic{}).Where("email = ?", email).Updates(updates).Error
+			}
+			if scope == nil && !attached[entry.record.Id] {
+				err := tx.Transaction(func(db *gorm.DB) error {
+					rec := entry.record
+					limits := map[string]any{}
+					if entry.applyExpiry {
+						limits["expiry_time"] = entry.newExpiry
+					}
+					if entry.applyTotal {
+						limits["total_gb"] = entry.newTotal
+					}
+					res := db.Model(&model.ClientRecord{}).
+						Where("id = ? AND email = ? AND owner_admin_id = ?", rec.Id, email, rec.OwnerAdminId).
+						Where("total_gb = ? AND expiry_time = ?", rec.TotalGB, rec.ExpiryTime).
+						Where("NOT EXISTS (?)", db.Model(&model.ClientInbound{}).Select("1").Where("client_id = ?", rec.Id)).
+						UpdateColumns(limits)
+					if res.Error != nil {
+						return res.Error
+					}
+					if res.RowsAffected != 1 {
+						return errors.New("client changed before bulk adjustment")
+					}
+					return writeTraffic(db)
+				})
+				if err != nil {
+					return false, err
+				}
+			} else if err := writeTraffic(tx); err != nil {
 				return false, err
 			}
 		}

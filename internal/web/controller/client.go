@@ -783,14 +783,15 @@ func (a *ClientController) resetAllTraffics(c *gin.Context) {
 }
 
 type bulkAdjustRequest struct {
-	Emails        []string `json:"emails"`
-	All           bool     `json:"all"`
-	SkipUnlimited bool     `json:"skipUnlimited"`
-	AddDays       int      `json:"addDays"`
-	AddBytes      int64    `json:"addBytes"`
-	Flow          string   `json:"flow"`
-	LimitHwid     *int     `json:"limitHwid"`
-	AdTag         string   `json:"adTag"`
+	ExternalLinks []service.ExternalLinkInput `json:"externalLinks"`
+	Emails        []string                    `json:"emails"`
+	All           bool                        `json:"all"`
+	SkipUnlimited bool                        `json:"skipUnlimited"`
+	AddDays       int                         `json:"addDays"`
+	AddBytes      int64                       `json:"addBytes"`
+	Flow          string                      `json:"flow"`
+	LimitHwid     *int                        `json:"limitHwid"`
+	AdTag         string                      `json:"adTag"`
 }
 
 func (a *ClientController) bulkAdjust(c *gin.Context) {
@@ -821,7 +822,18 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 	} else {
 		req.Emails = a.scopeEmails(c, req.Emails, "update")
 	}
-	result, needRestart, err := a.clientService.BulkAdjust(&a.inboundService, req.Emails, req.AddDays, req.AddBytes, req.Flow, req.LimitHwid, req.AdTag, req.SkipUnlimited)
+	var result service.BulkAdjustResult
+	var needRestart bool
+	var err error
+	if req.ExternalLinks != nil {
+		if req.All || req.AddDays != 0 || req.AddBytes != 0 || req.Flow != "" || req.LimitHwid != nil || req.AdTag != "" {
+			jsonMsg(c, "append external links separately to selected clients", errors.New("externalLinks cannot be combined with other adjustments or all clients"))
+			return
+		}
+		result, err = a.clientService.BulkAppendExternalLinks(req.Emails, req.ExternalLinks)
+	} else {
+		result, needRestart, err = a.clientService.BulkAdjust(&a.inboundService, req.Emails, req.AddDays, req.AddBytes, req.Flow, req.LimitHwid, req.AdTag, req.SkipUnlimited)
+	}
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return

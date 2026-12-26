@@ -10,7 +10,6 @@ import {
   Button,
   Card,
   Checkbox,
-  Col,
   ConfigProvider,
   Dropdown,
   Input,
@@ -19,10 +18,8 @@ import {
   Pagination,
   Popover,
   Result,
-  Row,
   Select,
   Spin,
-  Statistic,
   Switch,
   Table,
   Tag,
@@ -36,14 +33,12 @@ import {
   ClockCircleOutlined,
   DeleteOutlined,
   DisconnectOutlined,
-  DownloadOutlined,
   CopyOutlined,
   EditOutlined,
   FilterOutlined,
   InfoCircleOutlined,
   LinkOutlined,
   MoreOutlined,
-  PlusOutlined,
   QrcodeOutlined,
   RestOutlined,
   RetweetOutlined,
@@ -52,9 +47,11 @@ import {
   StopOutlined,
   TagsOutlined,
   TeamOutlined,
-  UploadOutlined,
   UsergroupAddOutlined,
   UsergroupDeleteOutlined,
+  UserSwitchOutlined,
+  WifiOutlined,
+  ExclamationCircleOutlined,
 } from '@ant-design/icons';
 import { activateOnKey } from '@/utils/a11y';
 
@@ -79,6 +76,46 @@ import AppSidebar from '@/layouts/AppSidebar';
 import { IntlUtil, SizeFormatter } from '@/utils';
 import { setMessageInstance } from '@/utils/messageBus';
 import { LazyMount } from '@/components/utility';
+import { ClientsHero, ClientsActions } from './ClientsChrome';
+
+/**
+ * Neon Console table accents.
+ *
+ * A client's badge colour is derived from its address, so the same client keeps
+ * the same colour across reloads instead of shifting with the row order. The
+ * protocol hue drives the row stripe, which is what makes a long list scannable.
+ */
+const CLIENT_ACCENTS = [
+  'linear-gradient(140deg,#3b82f6,#1d4ed8)',
+  'linear-gradient(140deg,#8b5cf6,#5b21b6)',
+  'linear-gradient(140deg,#ec4899,#9d174d)',
+  'linear-gradient(140deg,#22d3ee,#0369a1)',
+  'linear-gradient(140deg,#14b8a6,#0f766e)',
+  'linear-gradient(140deg,#f59e0b,#b45309)',
+  'linear-gradient(140deg,#a3e635,#4d7c0f)',
+];
+
+function clientAccent(email: string): string {
+  let h = 0;
+  for (let i = 0; i < email.length; i++) h = (h * 31 + email.charCodeAt(i)) >>> 0;
+  return CLIENT_ACCENTS[h % CLIENT_ACCENTS.length];
+}
+
+const PROTOCOL_HUES: Array<[RegExp, string]> = [
+  [/vless/i, '#4a8cff'],
+  [/vmess/i, '#a06bff'],
+  [/trojan/i, '#00c2ff'],
+  [/shadow/i, '#00cfa8'],
+  [/wireguard/i, '#f0a020'],
+];
+
+/** The accent hue for a row, taken from the client's first attached inbound. */
+function protocolHue(record: Record<string, unknown>): string {
+  const attached = (record.attachedInbounds as Array<{ remark?: string }> | undefined) ?? [];
+  const name = String(attached[0]?.remark ?? record.protocol ?? '');
+  return PROTOCOL_HUES.find(([re]) => re.test(name))?.[1] ?? '#4a8cff';
+}
+
 const ClientFormModal = lazy(() => import('./ClientFormModal'));
 const ClientInfoModal = lazy(() => import('./ClientInfoModal'));
 const ClientQrModal = lazy(() => import('./ClientQrModal'));
@@ -160,27 +197,31 @@ function ClientEmailList({ emails, total }: { emails: string[]; total: number })
     </div>
   );
 }
-
 interface SummaryStatProps {
   title: string;
   value: number;
-  prefix: ReactNode;
+  icon: ReactNode;
+  tint: string;
   emails?: string[];
   selected?: boolean;
   onSelect: () => void;
 }
 
-function SummaryStat({ title, value, prefix, emails, selected, onSelect }: SummaryStatProps) {
+// The reference's stat card: a neon icon tile, a label, a big value. Clicking it
+// filters the table, so the tile is the button.
+function SummaryStat({ title, value, icon, tint, emails, selected, onSelect }: SummaryStatProps) {
   const stat = (
     <div
       role="button"
       tabIndex={0}
       aria-pressed={selected}
-      className={selected ? 'summary-stat selected' : 'summary-stat'}
+      className={`nc-stat nc-stat-filter${selected ? ' is-selected' : ''}`}
       onClick={onSelect}
       onKeyDown={activateOnKey(onSelect)}
     >
-      <Statistic title={title} value={String(value)} prefix={prefix} />
+      <span className={`nc-stat-icon ${tint}`}>{icon}</span>
+      <span className="nc-stat-label">{title}</span>
+      <span className="nc-stat-value">{value}</span>
     </div>
   );
   if (!emails) return stat;
@@ -356,7 +397,8 @@ export default function ClientsPage() {
     update,
     remove,
     bulkDelete,
-    transferToAdmin,bulkAdjust,
+    transferToAdmin,
+    bulkAdjust,
     bulkEnable,
     bulkDisable,
     bulkAddToGroup,
@@ -418,6 +460,7 @@ export default function ClientsPage() {
     {},
   );
   const [bulkAddOpen, setBulkAddOpen] = useState(false);
+  const [bulkAdjustIsAll, setBulkAdjustIsAll] = useState(false);
   const [bulkAdjustOpen, setBulkAdjustOpen] = useState(false);
   const [subLinksOpen, setSubLinksOpen] = useState(false);
   const [bulkGroupOpen, setBulkGroupOpen] = useState(false);
@@ -790,10 +833,10 @@ export default function ClientsPage() {
   );
 
   const onEdit = useCallback((email: string) => hydrateForm(email, 'edit'), [hydrateForm]);
-  const {admin: currentAdmin}=useAdmin();
-  const canTransferClients=isOwner(currentAdmin);
-  const [transferClient,setTransferClient]=useState<ClientRecord|null>(null);
-  const [transferLoading,setTransferLoading]=useState(false);
+  const { admin: currentAdmin } = useAdmin();
+  const canTransferClients = isOwner(currentAdmin);
+  const [transferClient, setTransferClient] = useState<ClientRecord | null>(null);
+  const [transferLoading, setTransferLoading] = useState(false);
   const onTransfer = useCallback((email: string) => {
     const row = rowsByEmail.current.get(email);
     if (row) setTransferClient(row);
@@ -1265,7 +1308,8 @@ export default function ClientsPage() {
             onShowInfo={onShowInfo}
             onResetTraffic={onResetTraffic}
             onEdit={onEdit}
-            onTransfer={canTransferClients?onTransfer:undefined} onClone={onClone}
+            onTransfer={canTransferClients ? onTransfer : undefined}
+            onClone={onClone}
             onDelete={onDelete}
           />
         ),
@@ -1277,28 +1321,41 @@ export default function ClientsPage() {
         onHeaderCell: headerCellFor('email', clientLabel),
         render: (_v, record) => (
           <div className="email-cell">
-            <span className="email-line">
-              <span className="email" title={record.email}>
-                {record.email}
-              </span>
-              {/* A row click is mouse-only; with the actions hidden this is the keyboard path. */}
-              {actionsHidden && (
-                <Button
-                  type="text"
-                  size="small"
-                  className="email-cell-info"
-                  icon={<InfoCircleOutlined aria-hidden />}
-                  aria-label={t('pages.clients.clientInfo')}
-                  onClick={() => onShowInfo(record.email)}
-                />
-              )}
+            <span
+              className="nc-av"
+              style={{ background: clientAccent(record.email) }}
+              aria-hidden="true"
+            >
+              {(record.email || '?').trim().charAt(0).toUpperCase()}
             </span>
-            {record.subId && (
-              <span className="sub" title={record.subId}>
-                {record.subId}
+            <div className="email-lines">
+              <span className="email-line">
+                <span className="email" title={record.email}>
+                  {record.email}
+                </span>
+                {/* A row click is mouse-only; with the actions hidden this is the keyboard path. */}
+                {actionsHidden && (
+                  <Button
+                    type="text"
+                    size="small"
+                    className="email-cell-info"
+                    icon={<InfoCircleOutlined aria-hidden />}
+                    aria-label={t('pages.clients.clientInfo')}
+                    onClick={() => onShowInfo(record.email)}
+                  />
+                )}
               </span>
-            )}
-            <ClientCardComment comment={record.comment} className="sub" />
+              {(record.subId || record.comment) && (
+                <span className="email-meta">
+                  {record.subId && (
+                    <span className="sub" title={record.subId}>
+                      {record.subId}
+                    </span>
+                  )}
+                  <ClientCardComment comment={record.comment} className="sub" />
+                </span>
+              )}
+            </div>
           </div>
         ),
       },
@@ -1379,14 +1436,14 @@ export default function ClientsPage() {
           if (bucket === 'depleted') {
             statusBadge = (
               <Tooltip title={lastOnlineTitle}>
-                <Tag color="red" className="client-inline-tag">
+                <Tag color="red" className="client-inline-tag nc-pill nc-pill-warn">
                   {t('depleted')}
                 </Tag>
               </Tooltip>
             );
           } else if (record.enable && isOnline(record.email)) {
             statusBadge = (
-              <Tag color="green" className="dot-tag client-inline-tag">
+              <Tag color="green" className="dot-tag client-inline-tag nc-pill nc-pill-on">
                 <span className="online-dot" />
                 {t('pages.clients.online')}
               </Tag>
@@ -1395,14 +1452,16 @@ export default function ClientsPage() {
             statusBadge = <Tag className="client-inline-tag">{t('disabled')}</Tag>;
           } else if (bucket === 'expiring') {
             statusBadge = (
-              <Tag color="orange" className="client-inline-tag">
+              <Tag color="orange" className="client-inline-tag nc-pill nc-pill-warn">
                 {t('depletingSoon')}
               </Tag>
             );
           } else {
             statusBadge = (
               <Tooltip title={lastOnlineTitle}>
-                <Tag className="client-inline-tag">{t('pages.clients.offline')}</Tag>
+                <Tag className="client-inline-tag nc-pill nc-pill-off">
+                  {t('pages.clients.offline')}
+                </Tag>
               </Tooltip>
             );
           }
@@ -1447,7 +1506,9 @@ export default function ClientsPage() {
     onShowInfo,
     onResetTraffic,
     onEdit,
-    onTransfer,canTransferClients,onClone,
+    onTransfer,
+    canTransferClients,
+    onClone,
     onDelete,
     clientBucket,
     isOnline,
@@ -1487,15 +1548,16 @@ export default function ClientsPage() {
   const rowClassName = useCallback(
     (record: ClientRecord) => {
       const bucket = clientBucket(record);
-      if (bucket === 'depleted') return 'client-row-depleted';
-      if (bucket === 'expiring') return 'client-row-expiring';
-      return '';
+      if (bucket === 'depleted') return 'nc-row-accent client-row-depleted';
+      if (bucket === 'expiring') return 'nc-row-accent client-row-expiring';
+      return 'nc-row-accent';
     },
     [clientBucket],
   );
 
   const onRow = useCallback<NonNullable<TableProps<ClientRecord>['onRow']>>(
     (record) => ({
+      style: { ['--row-accent' as string]: protocolHue(record as Record<string, unknown>) },
       onClick: (e) => {
         if (isRowInfoClick(e)) onShowInfo(record.email);
       },
@@ -1579,87 +1641,80 @@ export default function ClientsPage() {
                   }
                 />
               ) : (
-                <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
-                  <Col span={24}>
-                    <Card size="small" hoverable className="summary-card">
-                      <Row gutter={[16, 12]}>
-                        <Col xs={12} sm={8} md={4}>
-                          <SummaryStat
-                            title={t('clients')}
-                            value={summary.total}
-                            prefix={<TeamOutlined aria-hidden />}
-                            onSelect={() => selectBucket(null)}
-                          />
-                        </Col>
-                        <Col xs={12} sm={8} md={4}>
-                          <SummaryStat
-                            title={t('online')}
-                            value={summary.onlineCount}
-                            emails={summary.online}
-                            prefix={<span className="dot dot-blue" />}
-                            selected={isOnlyBucket('online')}
-                            onSelect={() => selectBucket('online')}
-                          />
-                        </Col>
-                        <Col xs={12} sm={8} md={4}>
-                          <SummaryStat
-                            title={t('depleted')}
-                            value={summary.depletedCount}
-                            emails={summary.depleted}
-                            prefix={<span className="dot dot-red" />}
-                            selected={isOnlyBucket('depleted')}
-                            onSelect={() => selectBucket('depleted')}
-                          />
-                        </Col>
-                        <Col xs={12} sm={8} md={4}>
-                          <SummaryStat
-                            title={t('depletingSoon')}
-                            value={summary.expiringCount}
-                            emails={summary.expiring}
-                            prefix={<span className="dot dot-orange" />}
-                            selected={isOnlyBucket('expiring')}
-                            onSelect={() => selectBucket('expiring')}
-                          />
-                        </Col>
-                        <Col xs={12} sm={8} md={4}>
-                          <SummaryStat
-                            title={t('disabled')}
-                            value={summary.deactiveCount}
-                            emails={summary.deactive}
-                            prefix={<span className="dot dot-gray" />}
-                            selected={isOnlyBucket('deactive')}
-                            onSelect={() => selectBucket('deactive')}
-                          />
-                        </Col>
-                        <Col xs={12} sm={8} md={4}>
-                          <SummaryStat
-                            title={t('subscription.active')}
-                            value={summary.active}
-                            prefix={<span className="dot dot-green" />}
-                            selected={isOnlyBucket('active')}
-                            onSelect={() => selectBucket('active')}
-                          />
-                        </Col>
-                      </Row>
-                    </Card>
-                  </Col>
+                <div className="nc-page">
+                  <ClientsHero total={summary.total} online={summary.onlineCount} />
 
-                  <Col span={24}>
+                  <div className="nc-stats nc-stats-6">
+                    <SummaryStat
+                      title={t('clients')}
+                      value={summary.total}
+                      icon={<TeamOutlined />}
+                      tint="nc-tint-blue"
+                      onSelect={() => selectBucket(null)}
+                    />
+                    <SummaryStat
+                      title={t('online')}
+                      value={summary.onlineCount}
+                      icon={<WifiOutlined />}
+                      tint="nc-tint-teal"
+                      emails={summary.online}
+                      selected={isOnlyBucket('online')}
+                      onSelect={() => selectBucket('online')}
+                    />
+                    <SummaryStat
+                      title={t('depleted')}
+                      value={summary.depletedCount}
+                      icon={<ExclamationCircleOutlined />}
+                      tint="nc-tint-pink"
+                      emails={summary.depleted}
+                      selected={isOnlyBucket('depleted')}
+                      onSelect={() => selectBucket('depleted')}
+                    />
+                    <SummaryStat
+                      title={t('depletingSoon')}
+                      value={summary.expiringCount}
+                      icon={<ClockCircleOutlined />}
+                      tint="nc-tint-amber"
+                      emails={summary.expiring}
+                      selected={isOnlyBucket('expiring')}
+                      onSelect={() => selectBucket('expiring')}
+                    />
+                    <SummaryStat
+                      title={t('disabled')}
+                      value={summary.deactiveCount}
+                      icon={<StopOutlined />}
+                      tint="nc-tint-slate"
+                      emails={summary.deactive}
+                      selected={isOnlyBucket('deactive')}
+                      onSelect={() => selectBucket('deactive')}
+                    />
+                    <SummaryStat
+                      title={t('subscription.active')}
+                      value={summary.active}
+                      icon={<CheckCircleOutlined />}
+                      tint="nc-tint-teal2"
+                      selected={isOnlyBucket('active')}
+                      onSelect={() => selectBucket('active')}
+                    />
+                  </div>
+
+                  <ClientsActions
+                    onAdd={onAdd}
+                    onImport={onImportClients}
+                    onExport={onExportClients}
+                    onResetTraffic={onResetAllTraffics}
+                    onAdjustAll={() => {
+                      setBulkAdjustIsAll(true);
+                      openToolbarDialog(setBulkAdjustOpen);
+                    }}
+                  />
+                  <div className="nc-full">
                     <Card
                       size="small"
                       hoverable
                       title={
                         <div className="card-toolbar">
-                          {selectedRowKeys.length === 0 ? (
-                            <Button
-                              type="primary"
-                              icon={<PlusOutlined aria-hidden />}
-                              onClick={onAdd}
-                              aria-label={t('pages.clients.addClients')}
-                            >
-                              {!isMobile && t('pages.clients.addClients')}
-                            </Button>
-                          ) : (
+                          {selectedRowKeys.length > 0 && (
                             <Tag
                               color="blue"
                               closable
@@ -1735,24 +1790,6 @@ export default function ClientsPage() {
                                         icon: <UsergroupAddOutlined aria-hidden />,
                                         label: t('pages.clients.bulk'),
                                         onClick: () => openToolbarDialog(setBulkAddOpen),
-                                      },
-                                      {
-                                        key: 'export',
-                                        icon: <DownloadOutlined aria-hidden />,
-                                        label: t('pages.clients.exportClients'),
-                                        onClick: onExportClients,
-                                      },
-                                      {
-                                        key: 'import',
-                                        icon: <UploadOutlined aria-hidden />,
-                                        label: t('pages.clients.importClients'),
-                                        onClick: onImportClients,
-                                      },
-                                      {
-                                        key: 'resetAll',
-                                        icon: <RetweetOutlined aria-hidden />,
-                                        label: t('pages.clients.resetAllTraffics'),
-                                        onClick: onResetAllTraffics,
                                       },
                                       { type: 'divider' as const },
                                       {
@@ -2142,6 +2179,20 @@ export default function ClientsPage() {
                                               ),
                                               onClick: () => onDelete(row.email),
                                             },
+                                            ...(canTransferClients
+                                              ? [
+                                                  {
+                                                    key: 'transfer',
+                                                    label: (
+                                                      <>
+                                                        <UserSwitchOutlined />{' '}
+                                                        {t('pages.clients.transferToAdmin')}
+                                                      </>
+                                                    ),
+                                                    onClick: () => onTransfer(row.email),
+                                                  },
+                                                ]
+                                              : []),
                                           ],
                                         }}
                                       >
@@ -2180,8 +2231,8 @@ export default function ClientsPage() {
                         </Spin>
                       )}
                     </Card>
-                  </Col>
-                </Row>
+                  </div>
+                </div>
               )}
             </Spin>
           </Layout.Content>
@@ -2252,19 +2303,25 @@ export default function ClientsPage() {
           <ClientBulkAdjustModal
             open={bulkAdjustOpen}
             count={selectedRowKeys.length}
-            onOpenChange={setBulkAdjustOpen}
-            onSubmit={async (addDays, addBytes, flow, limitHwid, adTag, externalLinks) => {
+            isAll={bulkAdjustIsAll}
+            totalCount={summary.total}
+            onOpenChange={(v) => {
+              setBulkAdjustOpen(v);
+              if (!v) setBulkAdjustIsAll(false);
+            }}
+            onSubmit={async (addDays, addBytes, flow, limitHwid, adTag, all, skipUnlimited) => {
               const msg = await bulkAdjust(
-                [...selectedRowKeys],
+                all ? [] : [...selectedRowKeys],
                 addDays,
                 addBytes,
                 flow,
                 limitHwid,
                 adTag,
-                externalLinks,
+                all,
+                skipUnlimited,
               );
               if (msg?.success) {
-                setSelectedRowKeys([]);
+                if (!all) setSelectedRowKeys([]);
                 return msg.obj ?? { adjusted: 0 };
               }
               return null;

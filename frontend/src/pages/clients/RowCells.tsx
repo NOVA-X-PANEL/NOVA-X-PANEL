@@ -9,6 +9,7 @@ import {
   InfoCircleOutlined,
   QrcodeOutlined,
   RetweetOutlined,
+  UserSwitchOutlined,
 } from '@ant-design/icons';
 
 import { formatInboundLabel } from '@/lib/inbounds/label';
@@ -27,7 +28,7 @@ interface ClientRowActionsProps {
   onShowInfo: (email: string) => void;
   onResetTraffic: (email: string) => void;
   onEdit: (email: string) => void;
-  onTransfer?:(email:string)=>void;
+  onTransfer?: (email: string) => void;
   onClone: (email: string) => void;
   onDelete: (email: string) => void;
 }
@@ -43,13 +44,14 @@ export const ClientRowActions = memo(function ClientRowActions({
   onShowInfo,
   onResetTraffic,
   onEdit,
-  onTransfer,onClone,
+  onTransfer,
+  onClone,
   onDelete,
 }: ClientRowActionsProps) {
   const { t } = useTranslation();
   return (
     <div className="client-actions-cell-inner">
-      <div className="client-actions-grid">
+      <div className={onTransfer ? 'client-actions-grid has-transfer' : 'client-actions-grid'}>
         <Tooltip title={t('pages.clients.qrCode')}>
           <Button
             size="small"
@@ -80,7 +82,18 @@ export const ClientRowActions = memo(function ClientRowActions({
             onClick={() => onClone(email)}
           />
         </Tooltip>
-        {onTransfer && <Button size="small" onClick={()=>onTransfer(email)}>{t('pages.clients.transferToAdmin')}</Button>}
+        {onTransfer && (
+          <Tooltip title={t('pages.clients.transferToAdmin')}>
+            <Button
+              size="small"
+              type="text"
+              style={ICON_BUTTON_STYLE}
+              icon={<UserSwitchOutlined />}
+              aria-label={t('pages.clients.transferToAdmin')}
+              onClick={() => onTransfer(email)}
+            />
+          </Tooltip>
+        )}
         <Tooltip title={t('pages.inbounds.resetTraffic')}>
           <Button
             size="small"

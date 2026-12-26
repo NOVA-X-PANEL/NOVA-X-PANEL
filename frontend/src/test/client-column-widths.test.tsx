@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Table } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import ClientColumnPicker from '@/pages/clients/ClientColumnPicker';
@@ -43,10 +43,10 @@ function ResizableClientsTable({ rtl = false }: { rtl?: boolean }) {
   const columns = useMemo<ColumnsType<Row>>(
     () => [
       {
-        title: 'Actions & Enabled',
-        key: 'actionsEnable',
-        width: widthFor('actionsEnable'),
-        onHeaderCell: headerCellFor('actionsEnable', 'Actions & Enabled'),
+        title: 'Actions',
+        key: 'actions',
+        width: widthFor('actions'),
+        onHeaderCell: headerCellFor('actions', 'Actions'),
         render: () => 'act',
       },
       {
@@ -119,7 +119,7 @@ describe('clients resizable column widths', () => {
   it('persists only the dragged column once on pointerup and keeps Client fluid', () => {
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
     const first = render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
+    mockHeaderWidths({ actions: 138, email: 320, inboundIds: 196 });
 
     const inboundsHandle = screen.getByRole('button', { name: 'Resize Attached inbounds column' });
     fireEvent.pointerDown(inboundsHandle, { button: 0, pointerId: 1, clientX: 500 });
@@ -155,6 +155,16 @@ describe('clients resizable column widths', () => {
     first.unmount();
   });
 
+  it('migrates merged widths and gives explicit individual widths precedence', () => {
+    localStorage.setItem(
+      'clientsColumnWidths',
+      JSON.stringify({ actionsEnable: 300, statusSpeed: 260, speed: 142 }),
+    );
+    const { result } = renderHook(useClientColumnWidths);
+    expect(result.current.customWidths).toEqual({ actions: 226, speed: 142 });
+    expect(result.current.widthFor('enable')).toBe(CLIENT_COLUMN_SIZING.enable.defaultWidth);
+  });
+
   it('clamps to minWidth and MAX_COLUMN_WIDTH and filters corrupt stored entries', () => {
     localStorage.setItem(
       'clientsColumnWidths',
@@ -178,7 +188,7 @@ describe('clients resizable column widths', () => {
 
     localStorage.setItem('clientsColumnWidths', '{not-json');
     render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
+    mockHeaderWidths({ actions: 138, email: 320, inboundIds: 196 });
 
     const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
     fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 500 });
@@ -199,7 +209,7 @@ describe('clients resizable column widths', () => {
   it('ignores stray clicks, double-clicks on pristine table, second pointers, and cleans up on unmount or blur', () => {
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
     const view = render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
+    mockHeaderWidths({ actions: 138, email: 320, inboundIds: 196 });
 
     const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
 
@@ -250,7 +260,7 @@ describe('clients resizable column widths', () => {
     });
 
     const ltr = render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
+    mockHeaderWidths({ actions: 138, email: 320, inboundIds: 196 });
 
     const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
     fireEvent.keyDown(emailHandle, { key: 'ArrowRight' });
@@ -261,16 +271,16 @@ describe('clients resizable column widths', () => {
     ltr.unmount();
 
     render(<ResizableClientsTable rtl />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
+    mockHeaderWidths({ actions: 138, email: 320, inboundIds: 196 });
     const rtlHandle = screen.getByRole('button', { name: 'Resize Client column' });
     // In RTL, ArrowLeft widens the trailing edge.
     fireEvent.keyDown(rtlHandle, { key: 'ArrowLeft' });
     expect(screen.getByTestId('email-width').textContent).toBe('336');
   });
 
-  it('keeps Actions & Enabled and Traffic minimums above their non-shrinkable cell content', () => {
+  it('keeps Actions and Traffic minimums above their non-shrinkable cell content', () => {
     // Actions: 70px 3x22 grid + 28px switch + 8px gap + 12px cell padding >= 118px.
-    expect(CLIENT_COLUMN_SIZING.actionsEnable.minWidth).toBeGreaterThanOrEqual(120);
+    expect(CLIENT_COLUMN_SIZING.actions.minWidth).toBeGreaterThanOrEqual(176);
     // Traffic: non-compact ClientTrafficCell (228px) + 16px table-cell padding = 244px.
     expect(CLIENT_COLUMN_SIZING.traffic.minWidth).toBeGreaterThanOrEqual(244);
   });

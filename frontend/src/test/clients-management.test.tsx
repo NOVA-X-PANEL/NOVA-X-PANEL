@@ -31,7 +31,7 @@ const rows = ['unlimited', 'limited', 'other'].map((name, i) => ({
   totalGB: i === 0 ? 0 : 1024 ** 3,
 }));
 
-async function openClients(mobile = false) {
+async function openClients(mobile = false, items = rows) {
   if (mobile) {
     const match = window.matchMedia.bind(window);
     vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
@@ -42,7 +42,13 @@ async function openClients(mobile = false) {
   }
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
     if (url.startsWith(api + '/list/paged?'))
-      return new Msg(true, '', { items: rows, page: 1, pageSize: 25, total: 3, filtered: 3 });
+      return new Msg(true, '', {
+        items,
+        page: 1,
+        pageSize: Math.max(25, items.length),
+        total: items.length,
+        filtered: items.length,
+      });
     if (url.endsWith('/server/status')) return new Msg(true, '', {});
     if (url === '/panel/api/setting/all') return new Msg(true, '', {});
     return new Msg(true, '', []);
@@ -50,7 +56,8 @@ async function openClients(mobile = false) {
   const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
     if (url.endsWith('/onlines')) return new Msg(true, '', []);
     if (url === api + '/bulkAdjust') return new Msg(true, '', { adjusted: 1 });
-    if (url === '/panel/api/setting/defaultSettings') return new Msg(true, '', { pageSize: 25 });
+    if (url === '/panel/api/setting/defaultSettings')
+      return new Msg(true, '', { pageSize: Math.max(25, items.length) });
     return new Msg(true, '', {});
   });
   renderWithProviders(
@@ -61,7 +68,10 @@ async function openClients(mobile = false) {
     </MemoryRouter>,
   );
   const email = await screen.findByText(rows[0]!.email, {}, { timeout: 8000 });
-  return { post, row: within(email.closest<HTMLElement>(mobile ? '.client-card' : 'tr')!) };
+  return {
+    post,
+    row: within(email.closest<HTMLElement>(mobile ? '.client-card' : '.ant-table-row')!),
+  };
 }
 
 afterEach(() => {
@@ -87,6 +97,30 @@ describe('Clients management', () => {
     const modal = within(await screen.findByRole('dialog', {}, { timeout: 8000 }));
     expect(modal.getByText('Transfer to Admin')).toBeTruthy();
     expect(modal.getByRole('combobox')).toBeTruthy();
+  });
+
+  it('keeps the single-line actions separate from enable and status separate from speed', async () => {
+    const { row } = await openClients();
+    const actions = row.getByRole('button', { name: /^Clone$/i }).closest('td')!;
+    expect(actions.querySelectorAll('.nx-client-action-bar button')).toHaveLength(6);
+    expect(row.getByRole('switch').closest('td')).toBe(actions.nextElementSibling);
+    const headers = screen.getAllByRole('columnheader').map((th) => th.textContent);
+    expect(headers.slice(1, 5)).toEqual(['Actions', 'Enabled', 'Online', 'Client']);
+    expect(headers).toContain('Speed');
+  });
+
+  it('renders only the viewport for large lists but selects the entire page', async () => {
+    const items = Array.from({ length: 100 }, (_, i) => ({
+      ...rows[0]!,
+      id: i + 1,
+      email: i ? `demo-${i}@example.test` : rows[0]!.email,
+    }));
+    const { row } = await openClients(false, items);
+    expect(document.querySelectorAll('.ant-table-row').length).toBeLessThan(items.length);
+    const all = document.querySelector<HTMLInputElement>('thead input[type=checkbox]')!;
+    fireEvent.click(all);
+    expect((row.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/100 selected|selected.*100/i)).toBeTruthy();
   });
 
   it('keeps defaults editable without granting transfer to an operator', async () => {

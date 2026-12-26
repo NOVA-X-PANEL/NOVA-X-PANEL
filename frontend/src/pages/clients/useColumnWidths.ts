@@ -6,12 +6,14 @@ const COLUMN_WIDTHS_KEY = 'clientsColumnWidths';
 export const MAX_COLUMN_WIDTH = 800;
 
 export const CLIENT_COLUMN_SIZING = {
-  actionsEnable: { defaultWidth: 148, minWidth: 120 },
-  email: { defaultWidth: 210, minWidth: 156 },
+  actions: { defaultWidth: 188, minWidth: 176 },
+  enable: { defaultWidth: 74, minWidth: 60 },
+  email: { defaultWidth: 210, minWidth: 192 },
   group: { defaultWidth: 96, minWidth: 72 },
-  inboundIds: { defaultWidth: 196, minWidth: 110 },
+  inboundIds: { defaultWidth: 134, minWidth: 110 },
   expiryTime: { defaultWidth: 116, minWidth: 84 },
-  statusSpeed: { defaultWidth: 210, minWidth: 148 },
+  online: { defaultWidth: 92, minWidth: 72 },
+  speed: { defaultWidth: 136, minWidth: 94 },
   traffic: { defaultWidth: 244, minWidth: 244 },
   remaining: { defaultWidth: 90, minWidth: 68 },
 } as const;
@@ -32,7 +34,19 @@ function readCustomColumnWidths(): CustomColumnWidths {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(COLUMN_WIDTHS_KEY) || '{}');
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    // Older builds stored one width for each pair of merged columns.
     const out: CustomColumnWidths = {};
+    const legacy = raw as Record<string, unknown>;
+    if (typeof legacy.actionsEnable === 'number' && Number.isFinite(legacy.actionsEnable))
+      out.actions = clampWidth(
+        'actions',
+        legacy.actionsEnable - CLIENT_COLUMN_SIZING.enable.defaultWidth,
+      );
+    if (typeof legacy.statusSpeed === 'number' && Number.isFinite(legacy.statusSpeed))
+      out.speed = clampWidth(
+        'speed',
+        legacy.statusSpeed - CLIENT_COLUMN_SIZING.online.defaultWidth,
+      );
     for (const [k, v] of Object.entries(raw)) {
       if (isClientColumnKey(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
         out[k] = clampWidth(k, v);

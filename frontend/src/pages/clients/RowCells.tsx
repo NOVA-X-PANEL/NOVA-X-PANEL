@@ -1,7 +1,6 @@
 import { memo } from 'react';
-import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Popover, Switch, Tag, Tooltip } from 'antd';
+import { Popover, Tag } from 'antd';
 import {
   CopyOutlined,
   DeleteOutlined,
@@ -13,17 +12,10 @@ import {
 } from '@ant-design/icons';
 
 import { formatInboundLabel } from '@/lib/inbounds/label';
-import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
-import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
-import { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
-
-const ICON_BUTTON_STYLE = { fontSize: 15 } as const;
+import type { InboundOption } from '@/hooks/useClients';
 
 interface ClientRowActionsProps {
   email: string;
-  enabled?: boolean;
-  toggling?: boolean;
-  onToggleEnable?: (email: string, next: boolean) => void;
   onShowQr: (email: string) => void;
   onShowInfo: (email: string) => void;
   onResetTraffic: (email: string) => void;
@@ -33,13 +25,10 @@ interface ClientRowActionsProps {
   onDelete: (email: string) => void;
 }
 
-// Keep actions keyed by email so traffic pushes do not realign every row tooltip.
-// The page resolves the live row when an operator invokes an action.
+// A native control keeps the icon, keyboard access and label without mounting
+// a separate overlay and gesture handler for every button on every row.
 export const ClientRowActions = memo(function ClientRowActions({
   email,
-  enabled = false,
-  toggling = false,
-  onToggleEnable,
   onShowQr,
   onShowInfo,
   onResetTraffic,
@@ -49,94 +38,47 @@ export const ClientRowActions = memo(function ClientRowActions({
   onDelete,
 }: ClientRowActionsProps) {
   const { t } = useTranslation();
+  const action = (
+    kind: string,
+    label: string,
+    icon: React.ReactNode,
+    run: (email: string) => void,
+  ) => (
+    <button
+      type="button"
+      className={`nx-row-btn nx-btn-${kind}`}
+      title={label}
+      aria-label={label}
+      onClick={() => run(email)}
+    >
+      {icon}
+    </button>
+  );
   return (
-    <div className="client-actions-cell-inner">
-      <div className={onTransfer ? 'client-actions-grid has-transfer' : 'client-actions-grid'}>
-        <Tooltip title={t('pages.clients.qrCode')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<QrcodeOutlined aria-hidden />}
-            aria-label={t('pages.clients.qrCode')}
-            onClick={() => onShowQr(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.clients.clientInfo')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<InfoCircleOutlined aria-hidden />}
-            aria-label={t('pages.clients.clientInfo')}
-            onClick={() => onShowInfo(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.inbounds.clone')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<CopyOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.clone')}
-            onClick={() => onClone(email)}
-          />
-        </Tooltip>
-        {onTransfer && (
-          <Tooltip title={t('pages.clients.transferToAdmin')}>
-            <Button
-              size="small"
-              type="text"
-              style={ICON_BUTTON_STYLE}
-              icon={<UserSwitchOutlined />}
-              aria-label={t('pages.clients.transferToAdmin')}
-              onClick={() => onTransfer(email)}
-            />
-          </Tooltip>
-        )}
-        <Tooltip title={t('pages.inbounds.resetTraffic')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<RetweetOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.resetTraffic')}
-            onClick={() => onResetTraffic(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('edit')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<EditOutlined aria-hidden />}
-            aria-label={t('edit')}
-            onClick={() => onEdit(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('delete')}>
-          <Button
-            size="small"
-            type="text"
-            danger
-            style={ICON_BUTTON_STYLE}
-            icon={<DeleteOutlined aria-hidden />}
-            aria-label={t('delete')}
-            onClick={() => onDelete(email)}
-          />
-        </Tooltip>
-      </div>
-      {onToggleEnable && (
-        <Tooltip title={t('pages.clients.enabled')}>
-          <Switch
-            checked={enabled}
-            size="small"
-            loading={toggling}
-            aria-label={t('pages.clients.enabled')}
-            onChange={(next) => onToggleEnable(email, next)}
-          />
-        </Tooltip>
+    <div className="nx-client-action-bar">
+      {action('qr', t('pages.clients.qrCode'), <QrcodeOutlined aria-hidden />, onShowQr)}
+      {action(
+        'info',
+        t('pages.clients.clientInfo'),
+        <InfoCircleOutlined aria-hidden />,
+        onShowInfo,
       )}
+      {action('clone', t('pages.inbounds.clone'), <CopyOutlined aria-hidden />, onClone)}
+      {action(
+        'reset',
+        t('pages.inbounds.resetTraffic'),
+        <RetweetOutlined aria-hidden />,
+        onResetTraffic,
+      )}
+      {action('edit', t('edit'), <EditOutlined aria-hidden />, onEdit)}
+      {action('delete', t('delete'), <DeleteOutlined aria-hidden />, onDelete)}
+      {onTransfer &&
+        action(
+          'transfer',
+          t('pages.clients.transferToAdmin'),
+          <UserSwitchOutlined aria-hidden />,
+          onTransfer,
+        )}
     </div>
   );
 });
@@ -159,7 +101,7 @@ interface ClientInboundChipsProps {
 }
 
 // Attachments never change on a traffic push either, so the same memoisation
-// applies: one Tooltip per visible chip plus a Popover for the overflow.
+// applies: only mount a Popover for overflow.
 export const ClientInboundChips = memo(function ClientInboundChips({
   ids,
   inboundsById,
@@ -175,15 +117,15 @@ export const ClientInboundChips = memo(function ClientInboundChips({
   const chip = (id: number, inPopover = false) => {
     const proto = (inboundsById[id]?.protocol || '').toLowerCase();
     return (
-      <Tooltip key={id} title={label(id)}>
-        <Tag
-          color={protocolColors[proto] ?? 'default'}
-          className={inPopover ? undefined : 'client-inbound-chip'}
-          style={inPopover ? POPOVER_CHIP_STYLE : undefined}
-        >
-          {label(id)}
-        </Tag>
-      </Tooltip>
+      <Tag
+        key={id}
+        title={label(id)}
+        color={protocolColors[proto] ?? 'default'}
+        className={inPopover ? undefined : 'client-inbound-chip'}
+        style={inPopover ? POPOVER_CHIP_STYLE : undefined}
+      >
+        {label(id)}
+      </Tag>
     );
   };
 
@@ -206,29 +148,3 @@ export const ClientInboundChips = memo(function ClientInboundChips({
     </div>
   );
 });
-
-interface ClientStatusSpeedCellProps {
-  statusBadge: ReactNode;
-  speed?: ClientSpeedEntry;
-}
-
-export function ClientStatusSpeedCell({ statusBadge, speed }: ClientStatusSpeedCellProps) {
-  const formatSpeed = useSpeedFormatter();
-  const active = isActiveSpeed(speed);
-
-  return (
-    <div className="client-status-speed-cell">
-      <div className="client-status-speed-badge">{statusBadge}</div>
-      {active ? (
-        <div className="client-speed-stack">
-          <span className="client-speed-line client-speed-up">↑ {formatSpeed(speed.up)}</span>
-          <span className="client-speed-line client-speed-down">↓ {formatSpeed(speed.down)}</span>
-        </div>
-      ) : (
-        <span className="client-speed-idle" aria-hidden="true">
-          —
-        </span>
-      )}
-    </div>
-  );
-}

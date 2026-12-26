@@ -121,9 +121,13 @@ describe('clients table row cells', () => {
 
     // Queried by position rather than label: the suite loads the real en-US
     // bundle, so the aria-labels are translated strings, not keys. Order is
-    // QR, info, clone (top row), reset traffic, edit, delete (bottom row).
+    // QR, info, clone, reset traffic, edit, delete.
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(6);
+    for (const button of buttons) {
+      expect(button.title).toBeTruthy();
+      expect(button.getAttribute('aria-label')).toBe(button.title);
+    }
     await userEvent.click(buttons[0]);
     await userEvent.click(buttons[4]);
 
@@ -142,7 +146,8 @@ describe('clients table row cells', () => {
         onResetTraffic={noop}
         onEdit={noop}
         onDelete={noop}
-        onClone={vi.fn()} onTransfer={onTransfer}
+        onClone={vi.fn()}
+        onTransfer={onTransfer}
       />,
     );
 

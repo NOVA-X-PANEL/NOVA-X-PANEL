@@ -128,7 +128,7 @@ const BulkAttachInboundsModal = lazy(() => import('./BulkAttachInboundsModal'));
 const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
-import { ClientInboundChips, ClientRowActions, ClientStatusSpeedCell } from './RowCells';
+import { ClientInboundChips, ClientRowActions } from './RowCells';
 import { isRowInfoClick } from './rowClick';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
@@ -694,6 +694,17 @@ export default function ClientsPage() {
   // Sort is server-side now; the page already arrives in the requested
   // order, so we just hand it through.
   const sortedClients = filteredClients;
+  // Bound DOM work on large pages, including every live counter refresh.
+  // Leave paging and selection on the full data set.
+  const virtualRows = !isMobile && sortedClients.length >= 50;
+  const [bodyHeight, setBodyHeight] = useState(340);
+  useEffect(() => {
+    if (!virtualRows) return;
+    const resize = () => setBodyHeight(Math.max(220, window.innerHeight - 550));
+    resize();
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, [virtualRows]);
 
   function remainingLabel(row: ClientRecord) {
     const total = row.totalGB || 0;
@@ -1245,7 +1256,7 @@ export default function ClientsPage() {
   };
 
   const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
-  const actionsHidden = hiddenColumns.includes('actionsEnable');
+  const actionsHidden = hiddenColumns.includes('actions');
 
   const {
     hasCustomWidths,
@@ -1282,28 +1293,27 @@ export default function ClientsPage() {
   );
 
   const baseColumns = useMemo<ColumnsType<ClientRecord>>(() => {
-    const actionsLabel = t('pages.clients.actionsAndEnabled');
+    const actionsLabel = t('pages.clients.actions');
     const clientLabel = t('pages.clients.client');
     const groupLabel = t('pages.clients.group');
     const inboundsLabel = t('pages.clients.attachedInbounds');
     const expiresLabel = t('pages.clients.expires');
-    const statusSpeedLabel = t('pages.clients.statusAndSpeed');
+    const onlineLabel = t('pages.clients.online');
+    const enabledLabel = t('pages.clients.enabled');
+    const speedLabel = t('pages.inbounds.speed');
     const trafficLabel = t('pages.clients.traffic');
     const remainingLabelText = t('pages.clients.remaining');
 
     return [
       {
         title: actionsLabel,
-        key: 'actionsEnable',
-        width: widthFor('actionsEnable'),
-        onHeaderCell: headerCellFor('actionsEnable', actionsLabel),
+        key: 'actions',
+        width: widthFor('actions'),
+        onHeaderCell: headerCellFor('actions', actionsLabel),
         className: 'client-actions-cell',
         render: (_v, record) => (
           <ClientRowActions
             email={record.email}
-            enabled={!!record.enable}
-            toggling={togglingEmail === record.email}
-            onToggleEnable={onToggleEnableByEmail}
             onShowQr={onShowQr}
             onShowInfo={onShowInfo}
             onResetTraffic={onResetTraffic}
@@ -1313,6 +1323,72 @@ export default function ClientsPage() {
             onDelete={onDelete}
           />
         ),
+      },
+      {
+        title: enabledLabel,
+        key: 'enable',
+        width: widthFor('enable'),
+        align: 'center',
+        onHeaderCell: headerCellFor('enable', enabledLabel),
+        render: (_v, record) => (
+          <div className="nx-switch-wrap">
+            <Switch
+              className="nx-client-switch"
+              aria-label={enabledLabel}
+              size="small"
+              checked={!!record.enable}
+              loading={togglingEmail === record.email}
+              onChange={(next) => onToggleEnableByEmail(record.email, next)}
+            />
+          </div>
+        ),
+      },
+      {
+        title: onlineLabel,
+        key: 'online',
+        width: widthFor('online'),
+        onHeaderCell: headerCellFor('online', onlineLabel),
+        className: 'client-status-speed-col',
+        render: (_v, record) => {
+          const bucket = clientBucket(record);
+          const lastOnline = record.traffic?.lastOnline ?? 0;
+          const lastSubFetch = record.traffic?.lastSubFetch ?? 0;
+          const lastOnlineTitle = `${t('lastOnline')}: ${lastOnline > 0 ? IntlUtil.formatDate(lastOnline, datepicker) : '-'}\n${t('lastSubFetch')}: ${lastSubFetch > 0 ? IntlUtil.formatDate(lastSubFetch, datepicker) : '-'}`;
+          let statusBadge: ReactNode;
+          if (bucket === 'depleted') {
+            statusBadge = (
+              <Tag
+                title={lastOnlineTitle}
+                color="red"
+                className="client-inline-tag nc-pill nc-pill-warn"
+              >
+                {t('depleted')}
+              </Tag>
+            );
+          } else if (record.enable && isOnline(record.email)) {
+            statusBadge = (
+              <Tag color="green" className="dot-tag client-inline-tag nc-pill nc-pill-on">
+                <span className="online-dot" />
+                {t('pages.clients.online')}
+              </Tag>
+            );
+          } else if (!record.enable) {
+            statusBadge = <Tag className="client-inline-tag">{t('disabled')}</Tag>;
+          } else if (bucket === 'expiring') {
+            statusBadge = (
+              <Tag color="orange" className="client-inline-tag nc-pill nc-pill-warn">
+                {t('depletingSoon')}
+              </Tag>
+            );
+          } else {
+            statusBadge = (
+              <Tag title={lastOnlineTitle} className="client-inline-tag nc-pill nc-pill-off">
+                {t('pages.clients.offline')}
+              </Tag>
+            );
+          }
+          return statusBadge;
+        },
       },
       {
         title: clientLabel,
@@ -1408,69 +1484,6 @@ export default function ClientsPage() {
         },
       },
       {
-        title: expiresLabel,
-        key: 'expiryTime',
-        width: widthFor('expiryTime'),
-        onHeaderCell: headerCellFor('expiryTime', expiresLabel),
-        className: 'client-nowrap-col',
-        render: (_v, record) => (
-          <Tooltip title={expiryLabel(record)}>
-            <Tag color={expiryColor(record)} className="client-inline-tag">
-              {record.expiryTime ? expiryRelative(record) : '∞'}
-            </Tag>
-          </Tooltip>
-        ),
-      },
-      {
-        title: statusSpeedLabel,
-        key: 'statusSpeed',
-        width: widthFor('statusSpeed'),
-        onHeaderCell: headerCellFor('statusSpeed', statusSpeedLabel),
-        className: 'client-status-speed-col',
-        render: (_v, record) => {
-          const bucket = clientBucket(record);
-          const lastOnline = record.traffic?.lastOnline ?? 0;
-          const lastSubFetch = record.traffic?.lastSubFetch ?? 0;
-          const lastOnlineTitle = `${t('lastOnline')}: ${lastOnline > 0 ? IntlUtil.formatDate(lastOnline, datepicker) : '-'}\n${t('lastSubFetch')}: ${lastSubFetch > 0 ? IntlUtil.formatDate(lastSubFetch, datepicker) : '-'}`;
-          let statusBadge: ReactNode;
-          if (bucket === 'depleted') {
-            statusBadge = (
-              <Tooltip title={lastOnlineTitle}>
-                <Tag color="red" className="client-inline-tag nc-pill nc-pill-warn">
-                  {t('depleted')}
-                </Tag>
-              </Tooltip>
-            );
-          } else if (record.enable && isOnline(record.email)) {
-            statusBadge = (
-              <Tag color="green" className="dot-tag client-inline-tag nc-pill nc-pill-on">
-                <span className="online-dot" />
-                {t('pages.clients.online')}
-              </Tag>
-            );
-          } else if (!record.enable) {
-            statusBadge = <Tag className="client-inline-tag">{t('disabled')}</Tag>;
-          } else if (bucket === 'expiring') {
-            statusBadge = (
-              <Tag color="orange" className="client-inline-tag nc-pill nc-pill-warn">
-                {t('depletingSoon')}
-              </Tag>
-            );
-          } else {
-            statusBadge = (
-              <Tooltip title={lastOnlineTitle}>
-                <Tag className="client-inline-tag nc-pill nc-pill-off">
-                  {t('pages.clients.offline')}
-                </Tag>
-              </Tooltip>
-            );
-          }
-          return (
-            <ClientStatusSpeedCell statusBadge={statusBadge} speed={clientSpeed[record.email]} />
-          );
-        },
-      },
-      {
         title: trafficLabel,
         key: 'traffic',
         width: widthFor('traffic'),
@@ -1486,6 +1499,21 @@ export default function ClientsPage() {
         ),
       },
       {
+        title: speedLabel,
+        key: 'speed',
+        width: widthFor('speed'),
+        onHeaderCell: headerCellFor('speed', speedLabel),
+        align: 'center',
+        render: (_v, record) => {
+          const speed = clientSpeed[record.email];
+          return isActiveSpeed(speed) ? (
+            <ClientSpeedTag speed={speed} tableCell />
+          ) : (
+            <span className="cell-empty">—</span>
+          );
+        },
+      },
+      {
         title: remainingLabelText,
         key: 'remaining',
         width: widthFor('remaining'),
@@ -1494,6 +1522,22 @@ export default function ClientsPage() {
         render: (_v, record) => (
           <Tag color={remainingColor(record)} className="client-inline-tag">
             {remainingLabel(record)}
+          </Tag>
+        ),
+      },
+      {
+        title: expiresLabel,
+        key: 'expiryTime',
+        width: widthFor('expiryTime'),
+        onHeaderCell: headerCellFor('expiryTime', expiresLabel),
+        className: 'client-nowrap-col',
+        render: (_v, record) => (
+          <Tag
+            title={expiryLabel(record)}
+            color={expiryColor(record)}
+            className="client-inline-tag"
+          >
+            {record.expiryTime ? expiryRelative(record) : '∞'}
           </Tag>
         ),
       },
@@ -1576,6 +1620,8 @@ export default function ClientsPage() {
   };
 
   const rowSelection = {
+    // Otherwise virtual tables split the flexible client width with the checkbox.
+    columnWidth: 32,
     selectedRowKeys,
     preserveSelectedRowKeys: true,
     onChange: (keys: React.Key[]) => setSelectedRowKeys(keys as string[]),
@@ -1648,14 +1694,14 @@ export default function ClientsPage() {
                     <SummaryStat
                       title={t('clients')}
                       value={summary.total}
-                      icon={<TeamOutlined />}
+                      icon={<TeamOutlined aria-hidden />}
                       tint="nc-tint-blue"
                       onSelect={() => selectBucket(null)}
                     />
                     <SummaryStat
                       title={t('online')}
                       value={summary.onlineCount}
-                      icon={<WifiOutlined />}
+                      icon={<WifiOutlined aria-hidden />}
                       tint="nc-tint-teal"
                       emails={summary.online}
                       selected={isOnlyBucket('online')}
@@ -1664,7 +1710,7 @@ export default function ClientsPage() {
                     <SummaryStat
                       title={t('depleted')}
                       value={summary.depletedCount}
-                      icon={<ExclamationCircleOutlined />}
+                      icon={<ExclamationCircleOutlined aria-hidden />}
                       tint="nc-tint-pink"
                       emails={summary.depleted}
                       selected={isOnlyBucket('depleted')}
@@ -1673,7 +1719,7 @@ export default function ClientsPage() {
                     <SummaryStat
                       title={t('depletingSoon')}
                       value={summary.expiringCount}
-                      icon={<ClockCircleOutlined />}
+                      icon={<ClockCircleOutlined aria-hidden />}
                       tint="nc-tint-amber"
                       emails={summary.expiring}
                       selected={isOnlyBucket('expiring')}
@@ -1682,7 +1728,7 @@ export default function ClientsPage() {
                     <SummaryStat
                       title={t('disabled')}
                       value={summary.deactiveCount}
-                      icon={<StopOutlined />}
+                      icon={<StopOutlined aria-hidden />}
                       tint="nc-tint-slate"
                       emails={summary.deactive}
                       selected={isOnlyBucket('deactive')}
@@ -1691,7 +1737,7 @@ export default function ClientsPage() {
                     <SummaryStat
                       title={t('subscription.active')}
                       value={summary.active}
-                      icon={<CheckCircleOutlined />}
+                      icon={<CheckCircleOutlined aria-hidden />}
                       tint="nc-tint-teal2"
                       selected={isOnlyBucket('active')}
                       onSelect={() => selectBucket('active')}
@@ -2004,6 +2050,7 @@ export default function ClientsPage() {
                       {!isMobile ? (
                         <Table<ClientRecord>
                           columns={columns}
+                          rowHoverable={false}
                           components={tableComponents}
                           dataSource={sortedClients}
                           loading={transitioning}
@@ -2014,7 +2061,10 @@ export default function ClientsPage() {
                           pagination={tablePagination}
                           size="small"
                           tableLayout="fixed"
-                          scroll={{ x: tableScrollX }}
+                          virtual={virtualRows}
+                          scroll={
+                            virtualRows ? { x: tableScrollX, y: bodyHeight } : { x: tableScrollX }
+                          }
                           onChange={onTableChange}
                           locale={{
                             emptyText: (
@@ -2185,7 +2235,7 @@ export default function ClientsPage() {
                                                     key: 'transfer',
                                                     label: (
                                                       <>
-                                                        <UserSwitchOutlined />{' '}
+                                                        <UserSwitchOutlined aria-hidden />{' '}
                                                         {t('pages.clients.transferToAdmin')}
                                                       </>
                                                     ),

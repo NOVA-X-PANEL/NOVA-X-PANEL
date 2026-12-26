@@ -312,7 +312,7 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
   expect(actionsCell).not.toBeNull();
   const actionsCellRect = actionsCell!.getBoundingClientRect();
   const actionButtons = Array.from(
-    actionsCell!.querySelectorAll<HTMLElement>('.client-actions-grid button'),
+    actionsCell!.querySelectorAll<HTMLElement>('.nx-client-action-bar button'),
   );
   expect(actionButtons).toHaveLength(6);
   for (const btn of actionButtons) {
@@ -320,11 +320,13 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
     expect(rect.left).toBeGreaterThanOrEqual(actionsCellRect.left - 1);
     expect(rect.right).toBeLessThanOrEqual(actionsCellRect.right + 1);
   }
-  const enableSwitch = actionsCell!.querySelector<HTMLElement>('button[role="switch"]');
+  const enableCell = actionsCell!.nextElementSibling!;
+  const enableRect = enableCell.getBoundingClientRect();
+  const enableSwitch = enableCell.querySelector<HTMLElement>('button[role="switch"]');
   expect(enableSwitch).not.toBeNull();
   const switchRect = enableSwitch!.getBoundingClientRect();
-  expect(switchRect.left).toBeGreaterThanOrEqual(actionsCellRect.left - 1);
-  expect(switchRect.right).toBeLessThanOrEqual(actionsCellRect.right + 1);
+  expect(switchRect.left).toBeGreaterThanOrEqual(enableRect.left - 1);
+  expect(switchRect.right).toBeLessThanOrEqual(enableRect.right + 1);
 
   for (const cell of Array.from(
     firstRow!.querySelectorAll<HTMLElement>(
@@ -520,12 +522,12 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
     window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId }));
   };
 
-  dragToMin('actionsEnable', 1);
+  dragToMin('actions', 1);
   dragToMin('traffic', 2);
 
   await waitFor(() => {
     const saved = JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}');
-    expect(saved).toEqual({ actionsEnable: 120, traffic: 244 });
+    expect(saved).toEqual({ actions: 176, traffic: 244 });
   });
 
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
@@ -539,7 +541,7 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
   expect(actionsCell).not.toBeNull();
   const actionsRect = actionsCell!.getBoundingClientRect();
   const actionButtons = Array.from(
-    actionsCell!.querySelectorAll<HTMLElement>('.client-actions-grid button'),
+    actionsCell!.querySelectorAll<HTMLElement>('.nx-client-action-bar button'),
   );
   expect(actionButtons).toHaveLength(6);
   for (const btn of actionButtons) {
@@ -547,11 +549,13 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
     expect(r.left).toBeGreaterThanOrEqual(actionsRect.left - 1);
     expect(r.right).toBeLessThanOrEqual(actionsRect.right + 1);
   }
-  const enableSwitch = actionsCell!.querySelector<HTMLElement>('button[role="switch"]');
+  const enableCell = actionsCell!.nextElementSibling!;
+  const enableRect = enableCell.getBoundingClientRect();
+  const enableSwitch = enableCell.querySelector<HTMLElement>('button[role="switch"]');
   expect(enableSwitch).not.toBeNull();
   const switchRect = enableSwitch!.getBoundingClientRect();
-  expect(switchRect.left).toBeGreaterThanOrEqual(actionsRect.left - 1);
-  expect(switchRect.right).toBeLessThanOrEqual(actionsRect.right + 1);
+  expect(switchRect.left).toBeGreaterThanOrEqual(enableRect.left - 1);
+  expect(switchRect.right).toBeLessThanOrEqual(enableRect.right + 1);
 
   const trafficInner = firstRow!.querySelector<HTMLElement>('.client-traffic-cell');
   const trafficCell = trafficInner?.closest<HTMLElement>('td') ?? null;

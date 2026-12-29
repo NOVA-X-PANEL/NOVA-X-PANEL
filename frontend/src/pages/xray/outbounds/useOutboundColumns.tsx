@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dropdown, Tag, Tooltip } from 'antd';
+import OpenVPNStatusTag from './OpenVPNStatusTag';
 import {
   RetweetOutlined,
   MoreOutlined,
@@ -45,7 +46,7 @@ interface OutboundColumnsParams {
   testMode: OutboundTestMode;
   rows: OutboundRow[];
   outboundsTraffic: OutboundTrafficRow[];
-  outboundTestStates: Record<number, OutboundTestState>;
+  outboundTestStates: Record<string, OutboundTestState>;
   openEdit: (idx: number) => void;
   setFirst: (idx: number) => void;
   moveUp: (idx: number) => void;
@@ -53,6 +54,7 @@ interface OutboundColumnsParams {
   confirmDelete: (idx: number) => void;
   onResetTraffic: (tag: string) => void;
   onTest: (index: number, mode: string) => void;
+  reconnectOpenVPN: (tag: string) => void;
 }
 
 export function useOutboundColumns({
@@ -67,6 +69,7 @@ export function useOutboundColumns({
   confirmDelete,
   onResetTraffic,
   onTest,
+  reconnectOpenVPN,
 }: OutboundColumnsParams): ColumnsType<OutboundRow> {
   const { t, i18n } = useTranslation();
   const [showEgressIp, setShowEgressIp] = useState(false);
@@ -84,7 +87,7 @@ export function useOutboundColumns({
               <Button
                 shape="circle"
                 size="small"
-                icon={<EditOutlined />}
+                icon={<EditOutlined aria-hidden />}
                 aria-label={t('edit')}
                 onClick={() => openEdit(index)}
               />
@@ -92,13 +95,26 @@ export function useOutboundColumns({
                 trigger={['click']}
                 menu={{
                   items: [
+                    ...(_record.openvpnStatus && _record.tag
+                      ? [
+                          {
+                            key: 'openvpn-reconnect',
+                            label: t('pages.xray.openvpnReconnect'),
+                            disabled: ['disabled', 'notApplied'].includes(
+                              _record.openvpnStatus.state,
+                            ),
+                            onClick: () => reconnectOpenVPN(_record.tag ?? ''),
+                          },
+                        ]
+                      : []),
                     ...(index > 0
                       ? [
                           {
                             key: 'top',
                             label: (
                               <>
-                                <VerticalAlignTopOutlined /> {t('pages.xray.outbound.moveToTop')}
+                                <VerticalAlignTopOutlined aria-hidden />{' '}
+                                {t('pages.xray.outbound.moveToTop')}
                               </>
                             ),
                             onClick: () => setFirst(index),
@@ -109,7 +125,7 @@ export function useOutboundColumns({
                       key: 'up',
                       label: (
                         <>
-                          <ArrowUpOutlined /> {t('pages.inbounds.form.moveUp')}
+                          <ArrowUpOutlined aria-hidden /> {t('pages.inbounds.form.moveUp')}
                         </>
                       ),
                       disabled: index === 0,
@@ -119,7 +135,7 @@ export function useOutboundColumns({
                       key: 'down',
                       label: (
                         <>
-                          <ArrowDownOutlined /> {t('pages.inbounds.form.moveDown')}
+                          <ArrowDownOutlined aria-hidden /> {t('pages.inbounds.form.moveDown')}
                         </>
                       ),
                       disabled: index === rows.length - 1,
@@ -129,7 +145,7 @@ export function useOutboundColumns({
                       key: 'reset',
                       label: (
                         <>
-                          <RetweetOutlined /> {t('pages.inbounds.resetTraffic')}
+                          <RetweetOutlined aria-hidden /> {t('pages.inbounds.resetTraffic')}
                         </>
                       ),
                       onClick: () => onResetTraffic(rows[index].tag || ''),
@@ -139,7 +155,7 @@ export function useOutboundColumns({
                       danger: true,
                       label: (
                         <>
-                          <DeleteOutlined /> {t('delete')}
+                          <DeleteOutlined aria-hidden /> {t('delete')}
                         </>
                       ),
                       onClick: () => confirmDelete(index),
@@ -150,7 +166,7 @@ export function useOutboundColumns({
                 <Button
                   shape="circle"
                   size="small"
-                  icon={<MoreOutlined />}
+                  icon={<MoreOutlined aria-hidden />}
                   aria-label={t('more')}
                 />
               </Dropdown>
@@ -169,6 +185,7 @@ export function useOutboundColumns({
             </Tooltip>
             <div className="protocol-line">
               <Tag color="green">{record.protocol}</Tag>
+              {record.openvpnStatus && <OpenVPNStatusTag status={record.openvpnStatus} />}
               {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].some(
                 (id) => isOutboundProtocol(record, id),
               ) && (
@@ -235,7 +252,7 @@ export function useOutboundColumns({
         align: 'left',
         width: 210,
         render: (_v, record) => {
-          const egress = testResult(outboundTestStates, record.key)?.egress;
+          const egress = testResult(outboundTestStates, record.testKey)?.egress;
           const addresses = [
             egress?.ipv4 ? { label: 'v4', value: egress.ipv4 } : null,
             egress?.ipv6 ? { label: 'v6', value: egress.ipv6 } : null,
@@ -273,7 +290,7 @@ export function useOutboundColumns({
         align: 'left',
         width: 160,
         render: (_v, record) => {
-          const egress = testResult(outboundTestStates, record.key)?.egress;
+          const egress = testResult(outboundTestStates, record.testKey)?.egress;
           if (!egress?.country) {
             return (
               <Tooltip title={t('pages.xray.outbound.egressHint')}>
@@ -314,10 +331,10 @@ export function useOutboundColumns({
         align: 'left',
         width: 140,
         render: (_v, record) => {
-          const r = testResult(outboundTestStates, record.key);
+          const r = testResult(outboundTestStates, record.testKey);
           if (!r)
-            return isTesting(outboundTestStates, record.key) ? (
-              <LoadingOutlined />
+            return isTesting(outboundTestStates, record.testKey) ? (
+              <LoadingOutlined aria-label={t('loading')} />
             ) : (
               <span className="empty">—</span>
             );
@@ -336,9 +353,9 @@ export function useOutboundColumns({
             <Button
               type="primary"
               shape="circle"
-              loading={isTesting(outboundTestStates, record.key)}
-              disabled={isUntestable(record) || isTesting(outboundTestStates, record.key)}
-              icon={<ThunderboltOutlined />}
+              loading={isTesting(outboundTestStates, record.testKey)}
+              disabled={isUntestable(record) || isTesting(outboundTestStates, record.testKey)}
+              icon={<ThunderboltOutlined aria-hidden />}
               aria-label={t('check')}
               onClick={() => onTest(record.key, testMode)}
             />
@@ -347,6 +364,15 @@ export function useOutboundColumns({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, i18n.language, testMode, rows, outboundTestStates, outboundsTraffic, showEgressIp],
+    [
+      t,
+      i18n.language,
+      testMode,
+      rows,
+      outboundTestStates,
+      outboundsTraffic,
+      showEgressIp,
+      reconnectOpenVPN,
+    ],
   );
 }

@@ -218,7 +218,8 @@ func TestOpenVPNEnforceDeviceLimits(t *testing.T) {
 		}
 		defer conn2.Close()
 
-		_, _ = conn2.Write([]byte(">INFO:OpenVPN Management Interface\r\n"))
+		// The one-way kill command closes immediately. Sending an unread banner
+		// races the read on Windows, where the close can reset the socket.
 		n2, _ := conn2.Read(buf)
 		cmd := string(buf[:n2])
 		killedCommands = append(killedCommands, strings.TrimSpace(cmd))

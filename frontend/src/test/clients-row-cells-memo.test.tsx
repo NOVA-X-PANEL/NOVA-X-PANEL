@@ -107,6 +107,7 @@ describe('clients table row cells', () => {
               onShowInfo={noop}
               onResetTraffic={noop}
               onEdit={onEdit}
+              onClone={noop}
               onDelete={noop}
             />
           );
@@ -120,11 +121,15 @@ describe('clients table row cells', () => {
 
     // Queried by position rather than label: the suite loads the real en-US
     // bundle, so the aria-labels are translated strings, not keys. Order is
-    // QR, info, reset traffic, edit, delete.
+    // QR, info, clone, reset traffic, edit, delete.
     const buttons = screen.getAllByRole('button');
-    expect(buttons).toHaveLength(5);
+    expect(buttons).toHaveLength(6);
+    for (const button of buttons) {
+      expect(button.title).toBeTruthy();
+      expect(button.getAttribute('aria-label')).toBe(button.title);
+    }
     await userEvent.click(buttons[0]);
-    await userEvent.click(buttons[3]);
+    await userEvent.click(buttons[4]);
 
     expect(onShowQr).toHaveBeenCalledExactlyOnceWith('alice@x');
     expect(onEdit).toHaveBeenCalledExactlyOnceWith('alice@x');
@@ -141,6 +146,7 @@ describe('clients table row cells', () => {
         onResetTraffic={noop}
         onEdit={noop}
         onDelete={noop}
+        onClone={vi.fn()}
         onTransfer={onTransfer}
       />,
     );

@@ -1,15 +1,24 @@
+import {LockOutlined,UserOutlined,WifiOutlined} from '@ant-design/icons';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, QRCode, Tag } from 'antd';
-import {
-  CopyOutlined,
-  DownloadOutlined,
-  LockOutlined,
-  UserOutlined,
-  WifiOutlined,
-} from '@ant-design/icons';
+import { Button, QRCode, Segmented, Tag } from 'antd';
+import { CopyOutlined, DownloadOutlined } from '@ant-design/icons';
 
 import SubQrButton from './SubQrButton';
 
+type SubLinkKind = 'SUB' | 'JSON' | 'CLASH';
+
+interface SubLinkRow {
+  kind: SubLinkKind;
+  color: string;
+  url: string;
+  title: string;
+  downloadable: boolean;
+}
+
+type SubPageFormat = NonNullable<SubPageData['subFormat']>;
+
+const neonStyle={borderColor:'rgba(8,145,178,.5)',boxShadow:'0 0 10px rgba(8,145,178,.2)'};
 export interface OpenVPNSubData {
   enabled?: boolean;
   name?: string;
@@ -18,132 +27,56 @@ export interface OpenVPNSubData {
 }
 
 interface SubLinksTabProps {
+openvpn?:OpenVPNSubData|null;
   subUrl: string;
   subJsonUrl: string;
   subClashUrl: string;
-  openvpn?: OpenVPNSubData | null;
+  format?: SubPageFormat;
   onCopy: (value: string) => void;
 }
 
 const appendRawView = (url: string) => `${url}${url.includes('?') ? '&' : '?'}view=raw`;
 
-const neonStyle = {
-  borderColor: 'rgba(8, 145, 178, 0.5)',
-  boxShadow: '0 0 10px rgba(8, 145, 178, 0.2)',
+// The server names the format of the route that rendered the page; aliases
+// such as /mihomo/ and /clash-legacy/ never match a row URL, so paths cannot.
+const QR_KIND_BY_FORMAT: Record<SubPageFormat, SubLinkKind> = {
+  raw: 'SUB',
+  json: 'JSON',
+  clash: 'CLASH',
 };
 
 export default function SubLinksTab({
   subUrl,
   subJsonUrl,
   subClashUrl,
-  openvpn,
+  openvpn,format='raw',
   onCopy,
 }: SubLinksTabProps) {
   const { t } = useTranslation();
+  const subLabel = t('pages.settings.subSettings');
+  const rows: SubLinkRow[] = [
+    { kind: 'SUB' as const, color: 'green', url: subUrl, title: subLabel, downloadable: false },
+    {
+      kind: 'JSON' as const,
+      color: 'purple',
+      url: subJsonUrl,
+      title: `${subLabel} JSON`,
+      downloadable: true,
+    },
+    {
+      kind: 'CLASH' as const,
+      color: 'gold',
+      url: subClashUrl,
+      title: 'Clash / Mihomo',
+      downloadable: true,
+    },
+  ].filter((row) => row.url);
+
+  const [selectedKind, setSelectedKind] = useState<SubLinkKind>(QR_KIND_BY_FORMAT[format]);
+  const activeRow = rows.find((row) => row.kind === selectedKind) ?? rows[0];
 
   return (
     <div className="sub-rows">
-      <Tag color="green" className="sub-row-tag">
-        SUB
-      </Tag>
-      <div className="sub-row-main">
-        <a href={subUrl} target="_blank" rel="noopener noreferrer" className="sub-row-title">
-          {t('pages.settings.subSettings')}
-        </a>
-        <div className="sub-row-url" dir="ltr" title={subUrl}>
-          {subUrl}
-        </div>
-      </div>
-      <div className="sub-row-actions">
-        <Button
-          icon={<CopyOutlined />}
-          onClick={() => onCopy(subUrl)}
-          aria-label={t('copy')}
-          title={t('copy')}
-        />
-        <SubQrButton value={subUrl} label={t('pages.settings.subSettings')} onCopy={onCopy} />
-      </div>
-
-      {subJsonUrl && (
-        <>
-          <Tag color="purple" className="sub-row-tag">
-            JSON
-          </Tag>
-          <div className="sub-row-main">
-            <a
-              href={subJsonUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="sub-row-title"
-            >
-              {t('pages.settings.subSettings')} JSON
-            </a>
-            <div className="sub-row-url" dir="ltr" title={subJsonUrl}>
-              {subJsonUrl}
-            </div>
-          </div>
-          <div className="sub-row-actions">
-            <Button
-              href={appendRawView(subJsonUrl)}
-              target="_blank"
-              rel="noopener noreferrer"
-              icon={<DownloadOutlined />}
-              aria-label={t('download')}
-              title={t('download')}
-            />
-            <Button
-              icon={<CopyOutlined />}
-              onClick={() => onCopy(subJsonUrl)}
-              aria-label={t('copy')}
-              title={t('copy')}
-            />
-            <SubQrButton
-              value={subJsonUrl}
-              label={`${t('pages.settings.subSettings')} JSON`}
-              onCopy={onCopy}
-            />
-          </div>
-        </>
-      )}
-
-      {subClashUrl && (
-        <>
-          <Tag color="gold" className="sub-row-tag">
-            CLASH
-          </Tag>
-          <div className="sub-row-main">
-            <a
-              href={subClashUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="sub-row-title"
-            >
-              Clash / Mihomo
-            </a>
-            <div className="sub-row-url" dir="ltr" title={subClashUrl}>
-              {subClashUrl}
-            </div>
-          </div>
-          <div className="sub-row-actions">
-            <Button
-              href={appendRawView(subClashUrl)}
-              target="_blank"
-              rel="noopener noreferrer"
-              icon={<DownloadOutlined />}
-              aria-label={t('download')}
-              title={t('download')}
-            />
-            <Button
-              icon={<CopyOutlined />}
-              onClick={() => onCopy(subClashUrl)}
-              aria-label={t('copy')}
-              title={t('copy')}
-            />
-            <SubQrButton value={subClashUrl} label="Clash / Mihomo" onCopy={onCopy} />
-          </div>
-        </>
-      )}
-
       {openvpn?.enabled && (
         <div
           className="sub-openvpn-cyber-card"
@@ -466,12 +399,45 @@ export default function SubLinksTab({
           </div>
         </div>
       )}
-
-      {subUrl && (
+      {rows.map((row) => (
+        <div key={row.kind} className="sub-row">
+          <Tag color={row.color} className="sub-row-tag">
+            {row.kind}
+          </Tag>
+          <div className="sub-row-main">
+            <a href={row.url} target="_blank" rel="noopener noreferrer" className="sub-row-title">
+              {row.title}
+            </a>
+            <div className="sub-row-url" dir="ltr" title={row.url}>
+              {row.url}
+            </div>
+          </div>
+          <div className="sub-row-actions">
+            {row.downloadable && (
+              <Button
+                href={appendRawView(row.url)}
+                target="_blank"
+                rel="noopener noreferrer"
+                icon={<DownloadOutlined aria-hidden />}
+                aria-label={t('download')}
+                title={t('download')}
+              />
+            )}
+            <Button
+              icon={<CopyOutlined aria-hidden />}
+              onClick={() => onCopy(row.url)}
+              aria-label={t('copy')}
+              title={t('copy')}
+            />
+            <SubQrButton value={row.url} label={row.title} onCopy={onCopy} />
+          </div>
+        </div>
+      ))}
+      {activeRow && (
         <div className="sub-qr-card">
           <div className="sub-qr-code">
             <QRCode
-              value={subUrl}
+              value={activeRow.url}
               size={112}
               type="svg"
               bordered={false}
@@ -479,9 +445,18 @@ export default function SubLinksTab({
               bgColor="#ffffff"
             />
           </div>
-          <div>
+          <div className="sub-qr-body">
             <div className="sub-qr-title">{t('subscription.scanTitle')}</div>
             <div className="sub-muted">{t('subscription.scanHint')}</div>
+            {rows.length > 1 && (
+              <Segmented<SubLinkKind>
+                size="small"
+                className="sub-qr-segmented"
+                value={activeRow.kind}
+                onChange={setSelectedKind}
+                options={rows.map((row) => ({ value: row.kind, label: row.kind }))}
+              />
+            )}
           </div>
         </div>
       )}

@@ -133,7 +133,9 @@ export function ClientsActions({
               className={`nc-action-flat${a.cls ? ` ${a.cls}` : ''}`}
               onClick={a.onClick}
             >
-              <span className="nc-action-flat-icon">{a.icon}</span>
+              <span className="nc-action-flat-icon" aria-hidden="true">
+                {a.icon}
+              </span>
               <span>{a.label}</span>
             </button>
           ))}
@@ -144,7 +146,7 @@ export function ClientsActions({
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
           >
-            <span className="nc-action-flat-icon">
+            <span className="nc-action-flat-icon" aria-hidden="true">
               <SettingOutlined />
             </span>
             <span>{t('pages.clients.defaultLimits')}</span>
